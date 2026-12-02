@@ -30,6 +30,11 @@ router.delete('/claude/accounts/:id', asyncHandler(async (req, res) => { res.jso
 router.get('/claude/accounts/:id/login', asyncHandler(async (req, res) => { res.json(claudeAccounts.loginStatus(String(req.params.id))); }));
 router.post('/claude/accounts/:id/login', asyncHandler(async (req, res) => { res.json(claudeAccounts.startLogin(String(req.params.id))); }));
 router.post('/claude/accounts/:id/login/code', asyncHandler(async (req, res) => { res.json(claudeAccounts.submitCode(String(req.params.id), req.body.code)); }));
-router.delete('/claude/accounts/:id/login', asyncHandler(async (req, res) => { res.json(claudeAccounts.cancelLogin(String(req.params.id))); }));
+router.get('/claude/accounts/:id/reset', asyncHandler(async (req, res) => { res.json(await claudeAccounts.resetStatus(String(req.params.id))); }));
+router.post('/claude/accounts/:id/reset', asyncHandler(async (req, res) => {
+  if (req.body?.confirmed !== true) throw new AppError('请确认使用重置卡后重试', { code: 'INVALID_RESET_REQUEST', statusCode: 400 });
+  res.json(await claudeAccounts.useReset(String(req.params.id), req.body?.grantId, req.body?.requestId));
+}));
+router.delete('/claude/accounts/:id/login',asyncHandler(async (req, res) => { res.json(claudeAccounts.cancelLogin(String(req.params.id))); }));
 /** JWT-protected account selector used by the single chat composer and manager. */
 export const agentConnectionsRoutes = router;

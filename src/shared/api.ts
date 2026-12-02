@@ -306,6 +306,9 @@ export const api = {
     claudeLoginStatus: (id: string) => get('/api/agent-connections/claude/accounts/' + encodeURIComponent(id) + '/login'),
     claudeLoginCode: (id: string, code: string) => post('/api/agent-connections/claude/accounts/' + encodeURIComponent(id) + '/login/code', { code }),
     cancelClaudeLogin: (id: string) => del('/api/agent-connections/claude/accounts/' + encodeURIComponent(id) + '/login'),
+    claudeResetStatus: (id: string) => get('/api/agent-connections/claude/accounts/' + encodeURIComponent(id) + '/reset'),
+    useClaudeReset: (id: string, grantId: string, requestId: string) =>
+      post('/api/agent-connections/claude/accounts/' + encodeURIComponent(id) + '/reset', { confirmed: true, grantId, requestId }),
   },
   codexConnections: {
     list: () => get('/api/codex-connections'),
@@ -338,6 +341,8 @@ export const api = {
     }),
     refresh: () => post('/api/auth/refresh'),
     user: () => get('/api/auth/user'),
+    // Revokes this sign-in on the server so a copied token stops working too.
+    logout: () => post('/api/auth/logout'),
   },
 
   // Protected endpoints
@@ -733,10 +738,10 @@ export const api = {
   },
 
   browserUse: {
-    status: () => get('/api/browser-use/status'),
+    status: (signal?: AbortSignal) => get('/api/browser-use/status', { signal }),
     settings: () => get('/api/browser-use/settings'),
     saveSettings: (settings: unknown) => put('/api/browser-use/settings', settings),
-    sessions: () => get('/api/browser-use/sessions'),
+    sessions: (signal?: AbortSignal) => get('/api/browser-use/sessions', { signal }),
     stopSession: (sessionId: string) => post(`/api/browser-use/sessions/${sessionId}/stop`),
     deleteSession: (sessionId: string) => del(`/api/browser-use/sessions/${sessionId}`),
     installRuntime: () => post('/api/browser-use/runtime/install'),

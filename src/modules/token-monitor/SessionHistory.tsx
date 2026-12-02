@@ -5,6 +5,15 @@ import { formatTokenSpeed } from '@/shared/utils';
 
 type HistorySortMode = 'recent' | 'usage' | 'speed';
 
+const tokenShareFormat = new Intl.NumberFormat(undefined, { style: 'percent' });
+
+function providerLabel(provider: string): string {
+  if (provider === 'antigravity') return 'AGY';
+  if (provider === 'codex') return 'Codex';
+  if (provider === 'claude') return 'Claude';
+  return provider;
+}
+
 function sameModels(previous: string[], incoming: string[]) {
   return previous.length === incoming.length && previous.every((model, index) => model === incoming[index]);
 }
@@ -64,19 +73,29 @@ export function SessionHistory({
     void poll();
     return () => { cancelled = true; controller.abort(); clearTimeout(timer); };
   }, [revision]);
-  // Reuse the search text and tool list while query, selection and reply details change.
-  const { providers, rows } = useMemo(() => ({
-    providers: [...new Set(sessions?.map(session => session.provider) || [])].sort(),
-    rows: sessions?.map(session => ({
-      session,
-      tokenLabel: session.totals?.total.toLocaleString() ?? '未记录',
-      speedLabel: formatTokenSpeed(session.speed),
-      searchText: [
-        session.sessionId, session.title, session.provider, session.provider === 'antigravity' ? 'AGY' : '',
-        session.configuredModel, ...session.recordedModels, ...session.reportedModels,
-      ].join(' ').toLowerCase(),
-    })),
-  }), [sessions]);
+  // Build subtotals from the full index, including archives, before applying the text search.
+  const { providers, rows, providerTotals, recordedTotal } = useMemo(() => {
+    const providerTotals = new Map<string, number | null>();
+    let recordedTotal = 0;
+    const rows = sessions?.map(session => {
+      const previous = providerTotals.get(session.provider) ?? null;
+      const total = session.totals?.total;
+      providerTotals.set(session.provider, total === undefined ? previous : (previous ?? 0) + total);
+      recordedTotal += total ?? 0;
+      return {
+        session,
+        tokenLabel: total?.toLocaleString() ?? '未记录',
+        speedLabel: formatTokenSpeed(session.speed),
+        searchText: [
+          session.sessionId, session.title, session.provider, providerLabel(session.provider),
+          session.configuredModel, ...session.recordedModels, ...session.reportedModels,
+        ].join(' ').toLowerCase(),
+      };
+    });
+    return { providers: [...providerTotals.keys()].sort(), rows, providerTotals, recordedTotal };
+  }, [sessions]);
+  const subtotal = providerTotals.get(provider) ?? null;
+  const share = subtotal !== null && recordedTotal > 0 ? subtotal / recordedTotal : null;
   const filtered = useMemo(() => {
     const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
     const matches = rows?.filter(({ session, searchText }) => (!provider || session.provider === provider)
@@ -97,7 +116,7 @@ export function SessionHistory({
       <label className="flex min-w-0 flex-[2_1_9rem] items-center gap-2 text-xs">按工具筛选
         <select aria-label="按工具筛选历史会话" value={provider} onChange={event => setProvider(event.target.value)} className="min-w-0 flex-1 rounded border border-border bg-background p-2 text-sm">
           <option value="">全部工具</option>
-          {providers.map(value => <option key={value} value={value}>{value === 'antigravity' ? 'AGY' : value === 'codex' ? 'Codex' : value === 'claude' ? 'Claude' : value}</option>)}
+          {providers.map(value => <option key={value} value={value}>{providerLabel(value)}</option>)}
         </select>
       </label>
       <label className="flex min-w-0 flex-[1_1_8rem] items-center gap-2 text-xs">排序
@@ -111,6 +130,16 @@ export function SessionHistory({
         </select>
       </label>
     </div>
+    {provider && <dl aria-label="工具 Token 小计" className="mb-2 flex flex-wrap gap-x-4 gap-y-1 border-b border-border pb-2 text-xs">
+      <div className="flex items-baseline gap-2">
+        <dt>{providerLabel(provider)} 已记录 Token</dt>
+        <dd className="font-mono font-medium">{subtotal?.toLocaleString() ?? '未记录'}</dd>
+      </div>
+      {share !== null && <div className="flex items-baseline gap-2 text-muted-foreground">
+        <dt>占全部已记录 Token</dt>
+        <dd className="font-mono">{share > 0 && share < 0.005 ? '<1%' : tokenShareFormat.format(share)}</dd>
+      </div>}
+    </dl>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!sessions && !error && <p role="status" className="text-xs">正在扫描历史用量…</p>}
     <div ref={listRef} className="max-h-72 space-y-2 overflow-y-auto">

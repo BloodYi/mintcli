@@ -17,7 +17,27 @@ type LiveClaudeCliSession = {
  * Claude Code keeps one file per running session here, named `<pid>.json`.
  * The directory belongs to the CLI, not to CloudCLI: it is only ever read.
  */
-const registryDirectory = () => path.join(os.homedir(), '.claude', 'sessions');
+const legacyRegistryDirectory = () => path.join(os.homedir(), '.claude', 'sessions');
+
+/**
+ * Every profile the CLI can run under keeps its own registry: the legacy
+ * `~/.claude`, an explicit `CLAUDE_CONFIG_DIR`, and each native account profile
+ * (`<accounts root>/accounts/<id>`), which is where chat and Shell runs live.
+ */
+async function registryDirectories(): Promise<string[]> {
+  const directories = [legacyRegistryDirectory()];
+  const override = process.env.CLAUDE_CONFIG_DIR?.trim();
+  if (override && path.isAbsolute(override)) directories.push(path.join(override, 'sessions'));
+  const accountsRoot = path.join(process.env.CLAUDE_ACCOUNTS_ROOT || path.join(os.homedir(), 'unified', 'claude'), 'accounts');
+  try {
+    for (const entry of await fsp.readdir(accountsRoot, { withFileTypes: true })) {
+      if (entry.isDirectory()) directories.push(path.join(accountsRoot, entry.name, 'sessions'));
+    }
+  } catch {
+    // No account profiles yet.
+  }
+  return [...new Set(directories)];
+}
 
 /**
  * Upper bound on registry files inspected per poll.
@@ -103,19 +123,23 @@ async function readLiveBusySession(filePath: string): Promise<LiveClaudeCliSessi
  * is recomputed on every read instead of being cached or persisted.
  */
 export async function listBusyClaudeCliSessions(): Promise<LiveClaudeCliSession[]> {
-  let entries: string[];
-  try {
-    entries = await fsp.readdir(registryDirectory());
-  } catch {
-    // No registry directory at all is the normal case for an install that has
-    // never run the CLI, and an unreadable one is not worth failing a poll for.
-    return [];
+  const registryFiles: string[] = [];
+  for (const directory of await registryDirectories()) {
+    if (registryFiles.length >= MAX_REGISTRY_FILES) break;
+    try {
+      for (const entry of await fsp.readdir(directory)) {
+        if (entry.endsWith('.json')) registryFiles.push(path.join(directory, entry));
+      }
+    } catch {
+      // A profile that never ran the CLI has no registry directory.
+    }
   }
+  const sessions = await Promise.all(registryFiles.slice(0, MAX_REGISTRY_FILES).map(readLiveBusySession));
 
-  const registryFiles = entries.filter((entry) => entry.endsWith('.json')).slice(0, MAX_REGISTRY_FILES);
-  const sessions = await Promise.all(
-    registryFiles.map((entry) => readLiveBusySession(path.join(registryDirectory(), entry))),
-  );
-
-  return sessions.filter((session): session is LiveClaudeCliSession => session !== null);
+  // The same session cannot be reported twice, even if two profiles list it.
+  const unique = new Map<string, LiveClaudeCliSession>();
+  for (const session of sessions) {
+    if (session && !unique.has(session.providerSessionId)) unique.set(session.providerSessionId, session);
+  }
+  return [...unique.values()];
 }

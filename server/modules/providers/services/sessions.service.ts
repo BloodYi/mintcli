@@ -6,6 +6,7 @@ import path from 'node:path';
 import { projectsDb, sessionsDb, userPreferencesDb } from '@/modules/database/index.js';
 import { broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
+import { resolveAntigravityTranscriptPath } from '@/modules/providers/list/antigravity/antigravity.provider.js';
 import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
 import type {
@@ -786,20 +787,89 @@ export const sessionsService = {
       });
     }
 
-    const handoff = sessionsDb.getSessionHandoff(sessionId);
-    if (handoff) {
-      const native = session.provider_session_id
-        ? await providerRegistry.resolveProvider(session.provider).sessions.fetchHistory(sessionId, {
-            limit: null, offset: 0, projectPath: session.project_path ?? '', providerSessionId: session.provider_session_id,
-          })
-        : { messages: [] };
-      const messages = [...handoff.messages.map(message => ({ ...message, sessionId })), ...native.messages.map(message => ({
-        ...message, sessionId,
-        content: message.role === 'user' && handoff.promptPrefix && message.content?.startsWith(handoff.promptPrefix)
-          ? message.content.slice(handoff.promptPrefix.length) : message.content,
-      }))];
-      const { page, hasMore } = sliceTailPage(messages, options.limit ?? null, options.offset ?? 0);
-      return { messages: page, total: messages.length, hasMore, offset: options.offset ?? 0, limit: options.limit ?? null };
+    const requestedLimit = options.limit ?? null;
+    const requestedOffset = options.offset ?? 0;
+    const normalizedOffset = Math.max(0, requestedOffset);
+
+    const resolveTranscriptPath = async (
+      provider: LLMProvider,
+      providerSessionId: string,
+    ): Promise<string | null> => {
+      if (provider === 'claude' || provider === 'codex') {
+        return session.jsonl_path;
+      }
+      if (provider === 'antigravity') {
+        return resolveAntigravityTranscriptPath(providerSessionId);
+      }
+      return null;
+    };
+
+    const loadCachedFullNativeHistory = async (
+      provider: LLMProvider,
+      providerSessionId: string,
+    ): Promise<FetchHistoryResult | null> => {
+      const providerSessions = providerRegistry.resolveProvider(provider).sessions;
+      const projectPath = session.project_path ?? '';
+      const transcriptPath = await resolveTranscriptPath(provider, providerSessionId);
+      return sessionHistoryCache.getFullHistory({
+        sessionId,
+        transcriptPath,
+        loadFull: () => providerSessions.fetchHistory(sessionId, {
+          limit: null,
+          offset: 0,
+          projectPath,
+          providerSessionId,
+        }),
+      });
+    };
+
+    if (sessionsDb.hasSessionHandoff(sessionId)) {
+      const handoff = sessionsDb.getSessionHandoff(sessionId);
+      if (handoff) {
+        let nativeMessages: NormalizedMessage[] = [];
+        if (session.provider_session_id) {
+          const provider = session.provider as LLMProvider;
+          const cachedNative = await loadCachedFullNativeHistory(provider, session.provider_session_id);
+          if (cachedNative) {
+            nativeMessages = cachedNative.messages;
+          } else {
+            const directNative = await providerRegistry.resolveProvider(provider).sessions.fetchHistory(sessionId, {
+              limit: null,
+              offset: 0,
+              projectPath: session.project_path ?? '',
+              providerSessionId: session.provider_session_id,
+            });
+            nativeMessages = directNative.messages;
+          }
+        }
+
+        const handoffCount = handoff.messages.length;
+        const total = handoffCount + nativeMessages.length;
+        const end = Math.max(0, total - normalizedOffset);
+        const start = requestedLimit === null ? 0 : Math.max(0, end - Math.max(0, requestedLimit));
+        const hasMore = requestedLimit !== null && start > 0;
+        const page: NormalizedMessage[] = [];
+
+        const handoffEnd = Math.min(end, handoffCount);
+        for (let index = start; index < handoffEnd; index += 1) {
+          page.push({ ...handoff.messages[index], sessionId });
+        }
+
+        const nativeStart = Math.max(0, start - handoffCount);
+        const nativeEnd = Math.max(0, end - handoffCount);
+        for (let index = nativeStart; index < nativeEnd; index += 1) {
+          const message = nativeMessages[index];
+          page.push({
+            ...message,
+            sessionId,
+            content: message.role === 'user' && handoff.promptPrefix && message.content?.startsWith(handoff.promptPrefix)
+              ? message.content.slice(handoff.promptPrefix.length)
+              : message.content,
+          });
+        }
+
+        return { messages: page, total, hasMore, offset: requestedOffset, limit: requestedLimit };
+      }
     }
 
     // App-created sessions that never produced a provider transcript yet
@@ -809,8 +879,8 @@ export const sessionsService = {
         messages: [],
         total: 0,
         hasMore: false,
-        offset: options.offset ?? 0,
-        limit: options.limit ?? null,
+        offset: requestedOffset,
+        limit: requestedLimit,
       };
     }
 
@@ -818,33 +888,18 @@ export const sessionsService = {
     const providerSessions = providerRegistry.resolveProvider(provider).sessions;
     const providerSessionId = session.provider_session_id;
     const projectPath = session.project_path ?? '';
-    const requestedLimit = options.limit ?? null;
-    const requestedOffset = options.offset ?? 0;
 
-    // Claude and Codex history readers parse `jsonl_path` itself, so a page
-    // can be sliced from the stat-validated full-transcript cache instead of
-    // re-parsing the whole file per request. Cursor and OpenCode read their
-    // messages from elsewhere (store.db / shared SQLite), so that file's stat
-    // says nothing about their history — they stay on the direct path.
-    const transcriptPath = provider === 'claude' || provider === 'codex'
-      ? session.jsonl_path
-      : null;
-    const fullHistory = await sessionHistoryCache.getFullHistory({
-      sessionId,
-      transcriptPath,
-      loadFull: () => providerSessions.fetchHistory(sessionId, {
-        limit: null,
-        offset: 0,
-        projectPath,
-        providerSessionId,
-      }),
-    });
+    // Claude, Codex, and local Antigravity history readers parse a single file
+    // per session, so pages can be sliced from the stat-validated cache instead
+    // of re-reading and re-parsing the whole transcript on every request.
+    // Cursor and OpenCode read from shared databases and stay on the direct path.
+    const fullHistory = await loadCachedFullNativeHistory(provider, providerSessionId);
 
     let result: FetchHistoryResult;
     if (fullHistory) {
       // Providers slice with this same helper, so a cached page is identical
       // to what a direct `(limit, offset)` read would have returned.
-      const { page, hasMore } = sliceTailPage(fullHistory.messages, requestedLimit, Math.max(0, requestedOffset));
+      const { page, hasMore } = sliceTailPage(fullHistory.messages, requestedLimit, normalizedOffset);
       result = {
         ...fullHistory,
         messages: page,

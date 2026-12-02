@@ -73,16 +73,24 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Do not use tools", claude_prompt)
         self.assertNotIn("Output only your reply", claude_prompt)
 
-        native_prompt = app._prompt_with_saved_history(req, [], claude_agy=False)
-        self.assertIn("Do not use tools", native_prompt)
+        acp_prompt = app._prompt_with_saved_history(req, [], claude_agy=False, agent_acp=True)
+        self.assertEqual(acp_prompt, "检查当前目录的文件")
+        self.assertNotIn("Do not use tools", acp_prompt)
+        self.assertNotIn("Output only your reply", acp_prompt)
+
+        legacy_prompt = app._prompt_with_saved_history(req, [], claude_agy=False, agent_acp=False)
+        self.assertNotIn("Do not use tools", legacy_prompt)
+        self.assertIn(app.DIRECT_EXECUTION_INSTRUCTION, legacy_prompt)
 
     def test_claude_agy_system_append_keeps_download_instruction_and_custom_system(self):
         default_append = app._claude_agy_system_append(None)
+        self.assertIn(app.DIRECT_EXECUTION_INSTRUCTION, default_append)
         self.assertIn(app.DOWNLOAD_LINK_INSTRUCTION, default_append)
         self.assertNotIn("Do not use tools", default_append)
 
         custom_append = app._claude_agy_system_append("Always reply in Chinese.")
         self.assertIn("Always reply in Chinese.", custom_append)
+        self.assertIn(app.DIRECT_EXECUTION_INSTRUCTION, custom_append)
         self.assertIn(app.DOWNLOAD_LINK_INSTRUCTION, custom_append)
 
     def test_history_truncates_oversized_latest_message_instead_of_dropping_all(self):
@@ -1066,6 +1074,91 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured_kwargs["model"], "gemini-4-neon-medium")
         self.assertEqual(captured_kwargs["prompt"], "hello native")
         self.assertTrue(any(ev.get("event") == "delta" and ev.get("delta") == "native acp reply" for ev in events))
+
+    async def test_native_chat_and_replay_execute_directly_without_no_tool_wrapper(self):
+        acp_sid = "55555555-6666-7777-8888-999999999999"
+        stable_cid = "mintcli-claude-switchback"
+        with tempfile.TemporaryDirectory(prefix="mintcli-native-direct-test-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            messages_dir = root / "messages"
+            messages_dir.mkdir()
+            (messages_dir / f"{stable_cid}.json").write_text(
+                json.dumps([
+                    {"id": "u1", "role": "user", "content": "关闭服务并释放算力", "created_at": 1700000000.0},
+                    {
+                        "id": "a1",
+                        "role": "assistant",
+                        "content": "已全部释放",
+                        "tool": "Bash: stop gpu",
+                        "steps": [{"type": "tool_use", "toolName": "Bash: stop gpu", "status": "completed"}],
+                        "status": "complete",
+                        "created_at": 1700000001.0,
+                        "routeInfo": {"transport": "claude_agy"},
+                    },
+                ]),
+                encoding="utf-8",
+            )
+            captured_calls = []
+
+            async def fake_stream_acp(**kwargs):
+                captured_calls.append(kwargs)
+                info = kwargs["route_info_factory"]("req-native", kwargs["model"])
+                yield {"event": "init", "conversation_id": acp_sid, "model": kwargs["model"], "transport": "acp", "route_info": info}
+                yield {"event": "delta", "delta": "已直接启动后台抢卡任务"}
+                yield {"event": "result", "response": "已直接启动后台抢卡任务", "route_info": info}
+                yield {"event": "metadata", "route_info": info}
+
+            manager = detached_chat.TurnManager(messages_dir, app.logger)
+            with patch.object(app, "MESSAGES_DIR", messages_dir), \
+                 patch.object(app, "HOME", str(home)), \
+                 patch.object(app, "SCRATCH", root), \
+                 patch.object(app, "web_turns", manager), \
+                 patch.object(app, "_within_allowed", return_value=str(root)), \
+                 patch.object(app, "_agy_environment", return_value={"HOME": str(home)}), \
+                 patch.object(app, "save_conversation_async", new=AsyncMock()), \
+                 patch.object(app, "set_conversation_needs_replay_async", new=AsyncMock()), \
+                 patch.object(app, "stream_agy_acp", side_effect=fake_stream_acp):
+                # 1. Brand-new native agycli chat
+                t1 = "d" * 32
+                r1 = await app.chat(app.ChatRequest(
+                    messages=[app.Message(role="user", content="自动化抢a100，只抢a100，直到抢到。")],
+                    model="gemini-4-carbon-low",
+                    use_claude_agy=False,
+                    cwd=str(root),
+                    turn_id=t1,
+                ))
+                async for _ in r1.body_iterator:
+                    pass
+                await manager.turns[t1].task
+
+                # 2. Switch back from Claude -> agy to native agycli (replay_native=True)
+                t2 = "e" * 32
+                r2 = await app.chat(app.ChatRequest(
+                    messages=[app.Message(role="user", content="自动化抢a100，只抢a100，直到抢到。")],
+                    conversation_id=stable_cid,
+                    model="gemini-4-carbon-low",
+                    use_claude_agy=False,
+                    cwd=str(root),
+                    turn_id=t2,
+                ))
+                async for _ in r2.body_iterator:
+                    pass
+                await manager.turns[t2].task
+
+            fresh_call, replay_call = captured_calls
+            self.assertEqual(fresh_call["prompt"], "自动化抢a100，只抢a100，直到抢到。")
+            self.assertNotIn("Do not use tools", fresh_call["prompt"])
+            self.assertNotIn("Output only your reply", fresh_call["prompt"])
+            self.assertIn(app.DIRECT_EXECUTION_INSTRUCTION, fresh_call["system_append"])
+            self.assertIn(app.DOWNLOAD_LINK_INSTRUCTION, fresh_call["system_append"])
+
+            self.assertIsNone(replay_call["conversation_id"])
+            self.assertIn("--- Prior conversation ---", replay_call["prompt"])
+            self.assertIn("Bash: stop gpu", replay_call["prompt"])
+            self.assertNotIn("Do not use tools", replay_call["prompt"])
+            self.assertNotIn("Output only your reply", replay_call["prompt"])
+            self.assertIn(app.DIRECT_EXECUTION_INSTRUCTION, replay_call["system_append"])
 
     async def test_acp_info_endpoint_caches_and_refreshes(self):
         calls = 0

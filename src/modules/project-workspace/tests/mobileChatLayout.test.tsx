@@ -50,8 +50,8 @@ const activeAccount: AgentConnectionChoice = {
   accountId: 'a',
   provider: 'antigravity',
   kind: 'antigravity',
-  name: 'july9577qi@gmail.com',
-  email: 'july9577qi@gmail.com',
+  name: 'agy-user3@example.com',
+  email: 'agy-user3@example.com',
   current: true,
   authorized: true,
 };
@@ -82,12 +82,6 @@ describe('Mobile chat floating header, separate sheets, and popover viewport cla
         mobileControlsOpen={false}
         onStartNewSession={onStartNewSession}
         onRenameSession={vi.fn(async () => true)}
-        agyUseClaude={true}
-        onToggleAgyUseClaude={vi.fn()}
-        agyArmor={true}
-        onToggleAgyArmor={vi.fn()}
-        agyTransam={true}
-        onToggleAgyTransam={vi.fn()}
       />,
     );
 
@@ -101,16 +95,13 @@ describe('Mobile chat floating header, separate sheets, and popover viewport cla
 
     // Top-center pill displays the active account short name and opens the dedicated Account sheet.
     const accountPill = screen.getByRole('button', { name: '切换账号与查看额度' });
-    expect(accountPill.textContent).toContain('july9577qi');
+    expect(accountPill.textContent).toContain('agy-user3');
     fireEvent.click(accountPill);
     expect(onOpenMobileAccount).toHaveBeenCalledTimes(1);
     expect(onOpenMobileControls).not.toHaveBeenCalled();
 
-    // Top-right button opens the separate Workspace & Tools sheet and shows both Armor (amber) & Claude->agy (emerald) dots.
+    // Top-right button opens the separate Workspace & Tools sheet.
     const controlsBtn = screen.getByRole('button', { name: '打开控制菜单' });
-    expect(controlsBtn.querySelector('.bg-amber-500')).not.toBeNull();
-    expect(controlsBtn.querySelector('.bg-rose-500')).not.toBeNull();
-    expect(controlsBtn.querySelector('.bg-emerald-500')).not.toBeNull();
     fireEvent.click(controlsBtn);
     expect(onOpenMobileControls).toHaveBeenCalledTimes(1);
 
@@ -132,10 +123,10 @@ describe('Mobile chat floating header, separate sheets, and popover viewport cla
     expect(onAccountSlotChange).toHaveBeenCalledWith(expect.any(HTMLDivElement));
   });
 
-  it('keeps MobileWorkspaceSheet focused on views, mode switch, tools slot, and quick actions', () => {
+  it('keeps workspace views and tools in the mobile sheet and links to plugin settings', () => {
     const setActiveTab = vi.fn();
     const onOpenChange = vi.fn();
-    const onToggleAgyUseClaude = vi.fn();
+    const onShowSettings = vi.fn();
     const onToolsSlotChange = vi.fn();
 
     render(
@@ -148,10 +139,8 @@ describe('Mobile chat floating header, separate sheets, and popover viewport cla
         selectedSession={session}
         shouldShowTasksTab={false}
         shouldShowBrowserTab={false}
-        agyUseClaude={false}
-        onToggleAgyUseClaude={onToggleAgyUseClaude}
         onStartNewSession={vi.fn()}
-        onShowSettings={vi.fn()}
+        onShowSettings={onShowSettings}
         onOpenQuickSettings={vi.fn()}
         onToolsSlotChange={onToolsSlotChange}
         onExportSlotChange={vi.fn()}
@@ -164,10 +153,10 @@ describe('Mobile chat floating header, separate sheets, and popover viewport cla
     expect(screen.getByText('GitHub')).toBeTruthy();
     expect(screen.getByText('Token Monitor')).toBeTruthy();
 
-    // Claude -> agy switch works.
-    const claudeAgySwitch = screen.getByRole('switch', { name: '切换 Claude Code → agy' });
-    fireEvent.click(claudeAgySwitch);
-    expect(onToggleAgyUseClaude).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('switch')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Plugins' }));
+    expect(onShowSettings).toHaveBeenCalledWith('plugins');
+    expect(onOpenChange).toHaveBeenCalledWith(false);
 
     // Dedicated tools slot receives a mounted DOM element (for 代理节点 & 监控窗口).
     expect(onToolsSlotChange).toHaveBeenCalledWith(expect.any(HTMLDivElement));

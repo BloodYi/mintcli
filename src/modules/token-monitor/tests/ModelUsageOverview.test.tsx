@@ -143,6 +143,36 @@ it('renders all-model token usage, tok/s speed, scope toggle and speed sorting',
   expect(within(section).getByText('gemini-4-neon')).toBeTruthy();
 });
 
+it('filters model names within the selected tool and attribution scope while keeping the aggregate', () => {
+  render(<ModelUsageOverview data={samplePayload} />);
+  const section = within(screen.getByRole('group', { name: '全部模型用量与速度统计' }));
+  const search = section.getByRole('searchbox', { name: '搜索模型用量' });
+  const heading = section.getByText(/3 个模型 · 总计 7,900/);
+
+  fireEvent.change(search, { target: { value: '  GEMINI-4  ' } });
+  expect(section.getByText('gemini-4-neon')).toBeTruthy();
+  expect(section.queryByText('gpt-6.2-sol')).toBeNull();
+  expect(section.getByText(/3 个模型 · 总计 7,900/)).toBe(heading);
+
+  fireEvent.change(section.getByRole('combobox', { name: '按工具筛选模型统计' }), {
+    target: { value: 'codex' },
+  });
+  expect(section.getByRole('status').textContent).toContain('暂无匹配');
+  expect(section.getByText(/2 个模型 · 总计 5,900/)).toBeTruthy();
+
+  fireEvent.change(search, { target: { value: 'LEGACY' } });
+  expect(section.getByText('legacy-requested-only')).toBeTruthy();
+  fireEvent.change(section.getByRole('combobox', { name: '模型归因口径' }), {
+    target: { value: 'reported' },
+  });
+  expect(section.queryByText('legacy-requested-only')).toBeNull();
+  expect(section.getByRole('status').textContent).toContain('暂无匹配');
+  expect(section.getByText(/1 个模型 · 总计 5,500/)).toBeTruthy();
+
+  fireEvent.change(search, { target: { value: '' } });
+  expect(section.getByText('gpt-6.2-sol')).toBeTruthy();
+});
+
 it('renders session tok/s speed in MonitorButton, inspector dialog, and per-reply annotations', async () => {
   vi.mocked(api.tokenMonitor.sessions).mockResolvedValue(Response.json(samplePayload));
   vi.mocked(api.tokenMonitor.snapshot).mockResolvedValue(
@@ -216,7 +246,7 @@ it('renders ThinkTranslateOverview failover diagnostics and AGY channel/plugin a
     Response.json({
       ...samplePayload,
       thinkTranslate: {
-        configuredAccountId: 'agy:user-a@example.com',
+        configuredAccountId: 'agy:agy-user@example.com',
         configuredModel: 'gemini-4-hydrogen-medium',
         totalCalls: 4,
         cachedCalls: 1,
@@ -239,7 +269,7 @@ it('renders ThinkTranslateOverview failover diagnostics and AGY channel/plugin a
         ],
         cooldowns: [
           {
-            accountId: 'agy:user-a@example.com',
+            accountId: 'agy:agy-user@example.com',
             model: '',
             reason: '翻译模型额度已耗尽（HTTP 429，约 163h 后重置）',
             remainingSeconds: 18000,
@@ -249,7 +279,7 @@ it('renders ThinkTranslateOverview failover diagnostics and AGY channel/plugin a
           {
             timestamp: '2026-11-25T16:58:00Z',
             platform: 'agy',
-            accountLabel: 'agy:user-b@example.com',
+            accountLabel: 'agy:agy-user2@example.com',
             requestedModel: 'gemini-3.8-flash-low',
             reportedModel: 'gemini-3.8-flash-low',
             tokens: { input: 6000, output: 120, cacheRead: 2000, cacheWrite: 0, reasoning: 0, total: 8120 },
@@ -320,5 +350,5 @@ it('renders ThinkTranslateOverview failover diagnostics and AGY channel/plugin a
   await within(dialog).findByText(/思考翻译模型监控/);
   expect(within(dialog).getByText(/已自动旁路额度受限的翻译账号/)).toBeTruthy();
   expect(within(dialog).getByText(/容灾成功/)).toBeTruthy();
-  expect(within(dialog).getByText(/mintcli 适配版 v1\.19\.0/)).toBeTruthy();
+  expect(within(dialog).getByText(/mintcli 适配版 v1\.21\.0/)).toBeTruthy();
 });

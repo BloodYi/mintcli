@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useState } from 'react';
 
+import { useAgyApiConnection, useThinkTranslateConfig } from '@/modules/antigravity';
 import { ChatInterface } from '@/modules/chat';
 import { FileTree } from '@/modules/file-tree';
 import { StandaloneShell } from '@/modules/standalone-shell';
@@ -9,7 +10,7 @@ import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { TaskMasterPanel, useTaskMasterProjectSync, useTasksSettings } from '@/modules/task-master';
 import type { AgentConnectionChoice, AppTab, DirectoryRevealRequest, LLMProvider, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
-import { useSetUiPreference, useUiPreferences } from '@/shared/context/UiPreferencesContext';
+import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
 import { readSelectedProvider } from '@/shared/selectedProvider';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
 import { useFileOpenResolver } from '@/modules/project-workspace/hooks/useFileOpenResolver';
@@ -64,14 +65,15 @@ function WorkspaceMain({
   onRenameSession,
 }: WorkspaceMainProps) {
   const preferences = useUiPreferences();
-  const setUiPreference = useSetUiPreference();
+  // Keep the desktop chat's translation cache keyed to the current server configuration.
+  useThinkTranslateConfig(!isMobile && activeTab === 'chat' && !isLoading && Boolean(selectedProject));
   const handleStartNewSession = useCallback(() => {
     if (selectedProject) onProjectSelect(selectedProject);
   }, [onProjectSelect, selectedProject]);
-  const { showRawParameters, showThinking, sendByCtrlEnter, agyUseClaude, agyArmor, agyTransam, agyFast, agyThinkTranslate } = preferences;
+  const { showRawParameters, showThinking, sendByCtrlEnter, agyUseClaude, agyArmor, agyTransam, agyFast } = preferences;
   const [storedProvider, setStoredProvider] = useState<LLMProvider>(readSelectedProvider);
   const [activeConnection, setActiveConnection] = useState<AgentConnectionChoice | null>(null);
-  const [agyUsingApiConnection, setAgyUsingApiConnection] = useState(false);
+  const { usingApiConnection: agyUsingApiConnection, setUsingApiConnection: setAgyUsingApiConnection } = useAgyApiConnection();
   const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
   const [mobileAccountSlot, setMobileAccountSlot] = useState<HTMLDivElement | null>(null);
@@ -102,38 +104,19 @@ function WorkspaceMain({
     window.dispatchEvent(new CustomEvent('mintcli:open-quick-settings'));
   }, []);
 
+  const handleOpenPlugins = useCallback(() => {
+    onShowSettings('plugins');
+  }, [onShowSettings]);
+
+  useEffect(() => {
+    if (!selectedProject || isLoading) setAgyUsingApiConnection(false);
+  }, [isLoading, selectedProject, setAgyUsingApiConnection]);
+
   useEffect(() => subscribeToUserPreferences(() => {
     setStoredProvider(readSelectedProvider());
   }), []);
 
   const activeProvider = selectedSession?.__provider ?? storedProvider;
-  const showAgyClaudeToggle = activeTab === 'chat' && activeProvider === 'antigravity';
-
-  const handleToggleAgyUseClaude = useCallback(() => {
-    if (agyUsingApiConnection) return;
-    setUiPreference('agyUseClaude', !agyUseClaude);
-  }, [agyUseClaude, agyUsingApiConnection, setUiPreference]);
-
-  const handleToggleAgyArmor = useCallback(() => {
-    setUiPreference('agyArmor', !agyArmor);
-  }, [agyArmor, setUiPreference]);
-
-  const handleToggleAgyTransam = useCallback(() => {
-    setUiPreference('agyTransam', !agyTransam);
-  }, [agyTransam, setUiPreference]);
-
-  const handleToggleAgyFast = useCallback(() => {
-    setUiPreference('agyFast', !agyFast);
-  }, [agyFast, setUiPreference]);
-
-  const handleToggleAgyThinkTranslate = useCallback(() => {
-    const next = !agyThinkTranslate;
-    setUiPreference('agyThinkTranslate', next);
-    if (next && !showThinking) {
-      setUiPreference('showThinking', true);
-    }
-  }, [agyThinkTranslate, setUiPreference, showThinking]);
-
   const { tasksEnabled, isTaskMasterInstalled } = useTasksSettings();
   const browserUseEnabled = useBrowserUseEnabled();
 
@@ -232,18 +215,7 @@ function WorkspaceMain({
         mobileControlsOpen={isMobileControlsOpen}
         onStartNewSession={isMobile ? handleStartNewSession : undefined}
         onRenameSession={onRenameSession}
-        agyUseClaude={agyUseClaude}
-        agyUseClaudeDisabled={agyUsingApiConnection}
-        onToggleAgyUseClaude={showAgyClaudeToggle ? handleToggleAgyUseClaude : undefined}
-        agyArmor={agyArmor}
-        onToggleAgyArmor={showAgyClaudeToggle ? handleToggleAgyArmor : undefined}
-        agyTransam={agyTransam}
-        onToggleAgyTransam={showAgyClaudeToggle ? handleToggleAgyTransam : undefined}
-        agyFast={agyFast}
-        agyFastDisabled={agyUsingApiConnection}
-        onToggleAgyFast={showAgyClaudeToggle ? handleToggleAgyFast : undefined}
-        agyThinkTranslate={agyThinkTranslate}
-        onToggleAgyThinkTranslate={activeTab === 'chat' ? handleToggleAgyThinkTranslate : undefined}
+        onOpenPlugins={handleOpenPlugins}
       />
 
       {isMobile && (
@@ -262,18 +234,6 @@ function WorkspaceMain({
             selectedSession={selectedSession}
             shouldShowTasksTab={shouldShowTasksTab}
             shouldShowBrowserTab={shouldShowBrowserTab}
-            agyUseClaude={agyUseClaude}
-            agyUseClaudeDisabled={agyUsingApiConnection}
-            onToggleAgyUseClaude={showAgyClaudeToggle ? handleToggleAgyUseClaude : undefined}
-            agyArmor={agyArmor}
-            onToggleAgyArmor={showAgyClaudeToggle ? handleToggleAgyArmor : undefined}
-            agyTransam={agyTransam}
-            onToggleAgyTransam={showAgyClaudeToggle ? handleToggleAgyTransam : undefined}
-            agyFast={agyFast}
-            agyFastDisabled={agyUsingApiConnection}
-            onToggleAgyFast={showAgyClaudeToggle ? handleToggleAgyFast : undefined}
-            agyThinkTranslate={agyThinkTranslate}
-            onToggleAgyThinkTranslate={activeTab === 'chat' ? handleToggleAgyThinkTranslate : undefined}
             onStartNewSession={handleStartNewSession}
             onShowSettings={onShowSettings}
             onOpenQuickSettings={handleOpenQuickSettings}

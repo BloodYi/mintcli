@@ -143,6 +143,50 @@
     }
   },
   "appearanceSettings": {
+    "animatedThemes": {
+      "title": "動態主題背景",
+      "bella": "貝拉 · 2026 冒險動態主題",
+      "mygo": "MyGO!!!!! · 動態主題",
+      "builtinReady": "已內建 B 站動態主題頭圖與底欄（支援上傳圖片/影片替換）",
+      "useTheme": "啟用主題",
+      "activeTheme": "目前主題",
+      "restoreBuiltin": "恢復預設",
+      "import": "自訂背景",
+      "replace": "更換背景",
+      "importing": "正在儲存背景…",
+      "importFailed": "儲存失敗，請選擇 64MB 以內的 PNG/JPG/WebP/GIF/MP4/WebM 檔案。",
+      "localStorage": "切換主題後自動套用動態頭圖與光效；自訂背景僅儲存在目前瀏覽器。",
+      "appearanceLabel": "動態主題明暗模式",
+      "intensityLabel": "動態背景亮度",
+      "intensity": {
+        "standard": "標準",
+        "subtle": "柔和",
+        "off": "關閉"
+      }
+    },
+    "skins": {
+      "bella": "貝拉 · 新版動態主題",
+      "mygo": "MyGO!!!!! · 新版動態主題",
+      "agyGoogle": "Google 晨曦",
+      "agyClaude": "Claude 暖紙",
+      "agyNebula": "星雲 Nebula",
+      "agyEverforest": "森語 Everforest",
+      "agyKanagawa": "浮世繪 Kanagawa",
+      "agyBauhaus": "包浩斯 Bauhaus",
+      "dynamicBadge": "動態",
+      "sakura": "零二 · 櫻花",
+      "miku": "初音未來",
+      "rem": "雷姆",
+      "bewlyBlue": "B 站藍",
+      "sources": "主題來源"
+    },
+    "companion": {
+      "title": "桌邊搭子（微進度陪伴）",
+      "description": "在輸入框桌邊顯示工作狀態小搭子，統一適配 Antigravity、Codex 與 Claude Code",
+      "dynamic": "動態動畫",
+      "static": "靜態換裝",
+      "off": "關閉"
+    },
     "darkMode": {
       "label": "深色模式",
       "description": "切換淺色和深色佈景主題"
@@ -532,6 +576,33 @@
     }
   },
   "pluginSettings": {
+    "installedTitle": "已安裝外掛",
+    "agy": {
+      "title": "AGY 外掛",
+      "armor": "Armor 破甲",
+      "armorDescription": "設定 Antigravity 聊天的 Armor 功能。",
+      "transamDescription": "為 Antigravity 聊天啟用 TRANS-AM 敘事引擎。",
+      "fastDescription": "載入 agy-fast MCP 工具和啟動快照。",
+      "nativeAccountRequired": "目前為第三方 API 連線，此功能需要原生 Antigravity 帳號。",
+      "fastSettings": "更新與設定",
+      "fastAutoUpdate": "自動檢查並更新適配",
+      "fastTools": "已適配的工具",
+      "fastChecking": "正在檢查更新…",
+      "fastCheckUpdate": "檢查更新",
+      "fastUpdating": "正在更新…",
+      "fastUpdate": "更新並適配",
+      "fastSync": "同步適配",
+      "translation": "思考翻譯",
+      "translationDescription": "自動翻譯思考內容。也可在每則思考旁手動翻譯。",
+      "translationSettings": "翻譯帳號與模型",
+      "translationAccount": "翻譯帳號",
+      "translationActiveAccount": "跟隨目前使用的帳號",
+      "translationModel": "翻譯模型",
+      "translationDefaultModel": "預設模型",
+      "translationLoading": "載入中…",
+      "translationRefresh": "重新整理帳號與模型",
+      "claudeDescription": "由 Claude Code 執行工具，由 Antigravity 提供模型。"
+    },
     "title": "外掛",
     "description": "透過自訂外掛擴充介面。從 git 安裝或直接將資料夾放入 ~/.claude-code-ui/plugins/",
     "installPlaceholder": "https://github.com/user/my-plugin",

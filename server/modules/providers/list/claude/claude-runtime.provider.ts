@@ -250,38 +250,102 @@ function resolveToolApproval(requestId: string, decision: ToolApprovalDecision) 
   }
 }
 
-// Match stored permission entries against a tool + input combo.
-// This only supports exact tool names and the Bash(command:*) shorthand
-// used by the UI; it intentionally does not implement full glob semantics,
-// introduced to stay consistent with the UI's "Allow rule" format.
-function matchesToolPermission(entry: string, toolName: string, input: unknown) {
-  if (!entry || !toolName) {
-    return false;
+const BASH_PREFIX_RULE = /^Bash\((.+):\*\)$/;
+// Redirections that only touch file descriptors or /dev/null cannot write a file.
+const HARMLESS_REDIRECT = /^(?:&>{1,2}\s*\/dev\/null|[0-9]?>&[0-9-]|[0-9]?>{1,2}\s*\/dev\/null|<\s*\/dev\/null)/;
+
+function bashCommandOf(input: unknown) {
+  if (typeof input === 'string') return input.trim();
+  if (input && typeof input === 'object' && typeof (input as AnyRecord).command === 'string') {
+    return ((input as AnyRecord).command as string).trim();
   }
+  return '';
+}
 
-  if (entry === toolName) {
-    return true;
-  }
-
-  const bashMatch = entry.match(/^Bash\((.+):\*\)$/);
-  if (toolName === 'Bash' && bashMatch) {
-    const allowedPrefix = bashMatch[1];
-    let command = '';
-
-    if (typeof input === 'string') {
-      command = input.trim();
-    } else if (input && typeof input === 'object' && typeof (input as AnyRecord).command === 'string') {
-      command = (input as AnyRecord).command.trim();
+/**
+ * Splits a shell command into the simple commands it runs (`a && b | c` → a, b, c),
+ * honouring quotes. Returns null when the command can run something not visible as
+ * its own segment — command/process substitution, heredocs, or a redirection that
+ * writes a file — so a prefix rule can never vouch for it.
+ */
+export function splitBashCommand(command: string): string[] | null {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index];
+    const next = command[index + 1];
+    if (quote === "'") {
+      current += char;
+      if (char === "'") quote = null;
+      continue;
     }
-
-    if (!command) {
-      return false;
+    if (char === '\\') {
+      current += char + (next ?? '');
+      index += 1;
+      continue;
     }
-
-    return command.startsWith(allowedPrefix);
+    if (char === '`' || (char === '$' && next === '(')) return null;
+    if (quote === '"') {
+      current += char;
+      if (char === '"') quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if ((char === '<' || char === '>') && next === '(') return null;
+    if (char === '<' || char === '>' || (char === '&' && next === '>') || (/[0-9]/.test(char) && (next === '>' || next === '<') && /(^|\s)$/.test(current))) {
+      const harmless = command.slice(index).match(HARMLESS_REDIRECT);
+      if (!harmless) return null;
+      current += harmless[0];
+      index += harmless[0].length - 1;
+      continue;
+    }
+    if (char === ';' || char === '&' || char === '|' || char === '\n' || char === '\r') {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += char;
   }
+  if (quote) return null;
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
 
-  return false;
+const prefixCovers = (prefix: string, segment: string) =>
+  segment === prefix || (segment.startsWith(prefix) && /\s/.test(segment[prefix.length] ?? ''));
+
+/**
+ * Whether stored allow entries cover this call. Exact tool names match outright; a
+ * `Bash(prefix:*)` rule only covers a command when every simple command in it starts
+ * with an allowed prefix as a whole word, so `git status; rm -rf ~` is never covered
+ * by `Bash(git status:*)`. This runs only after the CLI's own rules asked for approval.
+ */
+export function isToolCoveredByAllowRules(entries: string[], toolName: string, input: unknown) {
+  if (!toolName) return false;
+  if (entries.includes(toolName)) return true;
+  if (toolName !== 'Bash') return false;
+  const prefixes = entries.map((entry) => entry.match(BASH_PREFIX_RULE)?.[1]?.trim()).filter((prefix): prefix is string => Boolean(prefix));
+  if (prefixes.length === 0) return false;
+  const segments = splitBashCommand(bashCommandOf(input));
+  return Boolean(segments?.length) && segments!.every((segment) => prefixes.some((prefix) => prefixCovers(prefix, segment)));
+}
+
+/** Whether a deny entry hits this call; any segment (or the raw command) matching denies it. */
+export function isToolHitByDenyRules(entries: string[], toolName: string, input: unknown) {
+  if (!toolName) return false;
+  if (entries.includes(toolName)) return true;
+  if (toolName !== 'Bash') return false;
+  const prefixes = entries.map((entry) => entry.match(BASH_PREFIX_RULE)?.[1]?.trim()).filter((prefix): prefix is string => Boolean(prefix));
+  if (prefixes.length === 0) return false;
+  const command = bashCommandOf(input);
+  if (!command) return false;
+  const pieces = [command, ...(splitBashCommand(command) ?? command.split(/[;&|\n\r]+|\$\(|`/).map((piece) => piece.trim()))];
+  return pieces.some((piece) => prefixes.some((prefix) => piece.startsWith(prefix)));
 }
 
 /**
@@ -335,6 +399,13 @@ function mapCliOptionsToSDK(options: AnyRecord = {}) {
 
   if (settings.skipPermissions && permissionMode !== 'plan') {
     sdkOptions.permissionMode = 'bypassPermissions';
+  }
+
+  const runningAsRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  if (sdkOptions.permissionMode === 'bypassPermissions' && runningAsRoot) {
+    // Claude Code CLI refuses --dangerously-skip-permissions under root/sudo.
+    // Downgrade the CLI permissionMode to 'acceptEdits' and let canUseTool auto-approve.
+    sdkOptions.permissionMode = 'acceptEdits';
   }
 
   let allowedTools = [...(settings.allowedTools || [])];
@@ -1003,7 +1074,7 @@ function createHeldPromptStream(messages: unknown[]) {
  * @param {string} cwd - Current working directory for project-specific configs
  * @returns {Object|null} MCP servers object or null if none found
  */
-async function loadMcpConfig(cwd: string | undefined): Promise<AnyRecord | null> {
+export async function loadMcpConfig(cwd: string | undefined): Promise<AnyRecord | null> {
   try {
     const claudeConfigPath = path.join(os.homedir(), '.claude.json');
 
@@ -1035,12 +1106,14 @@ async function loadMcpConfig(cwd: string | undefined): Promise<AnyRecord | null>
       // Global MCP servers loaded
     }
 
-    // Add/override with project-specific MCP servers
-    if (claudeConfig.claudeProjects && cwd) {
-      const projectConfig = claudeConfig.claudeProjects[cwd];
-      if (projectConfig && projectConfig.mcpServers && typeof projectConfig.mcpServers === 'object') {
-        mcpServers = { ...mcpServers, ...projectConfig.mcpServers };
-        // Project MCP servers merged
+    // Add/override with local-scope servers. The MCP settings page and the CLI keep them under
+    // `projects[<path>]`; `claudeProjects` is only read for configs written by older builds.
+    if (cwd) {
+      for (const table of [claudeConfig.claudeProjects, claudeConfig.projects]) {
+        const projectConfig = table && typeof table === 'object' ? table[cwd] : null;
+        if (projectConfig && projectConfig.mcpServers && typeof projectConfig.mcpServers === 'object') {
+          mcpServers = { ...mcpServers, ...projectConfig.mcpServers };
+        }
       }
     }
 
@@ -1161,6 +1234,7 @@ async function queryClaudeSDK(
     pendingStartupInjectors.set(sessionKey()!, startupInjector);
   }
 
+  let stderrTail = '';
   try {
     const resolvedModel = await context.resolveResumeModel(sessionId, options.model);
     let effortModels: ProviderModelsDefinition = CLAUDE_PREDEFINED_MODELS;
@@ -1176,6 +1250,15 @@ async function queryClaudeSDK(
       model: resolvedModel || options.model,
       effortModels,
     });
+
+    const runningAsRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+    const bypassUnderRoot = runningAsRoot && (
+      options.permissionMode === 'bypassPermissions'
+      || (Boolean(options.toolsSettings?.skipPermissions) && options.permissionMode !== 'plan')
+    );
+    sdkOptions.stderr = (chunk: string) => {
+      stderrTail = (stderrTail + chunk).slice(-2000);
+    };
 
     const mcpServers = await loadMcpConfig(options.cwd);
     if (mcpServers) {
@@ -1218,20 +1301,16 @@ async function queryClaudeSDK(
       const requiresInteraction = TOOLS_REQUIRING_INTERACTION.has(toolName);
 
       if (!requiresInteraction) {
-        if (sdkOptions.permissionMode === 'bypassPermissions') {
+        if (sdkOptions.permissionMode === 'bypassPermissions' || bypassUnderRoot) {
           return { behavior: 'allow', updatedInput: input };
         }
 
-        const isDisallowed = (sdkOptions.disallowedTools || []).some((entry: string) =>
-          matchesToolPermission(entry, toolName, input)
-        );
+        const isDisallowed = isToolHitByDenyRules(sdkOptions.disallowedTools || [], toolName, input);
         if (isDisallowed) {
           return { behavior: 'deny', message: 'Tool disallowed by settings' };
         }
 
-        const isAllowed = (sdkOptions.allowedTools || []).some((entry: string) =>
-          matchesToolPermission(entry, toolName, input)
-        );
+        const isAllowed = isToolCoveredByAllowRules(sdkOptions.allowedTools || [], toolName, input);
         if (isAllowed) {
           return { behavior: 'allow', updatedInput: input };
         }
@@ -1608,7 +1687,7 @@ async function queryClaudeSDK(
     // Complete
 
   } catch (error) {
-    console.error('SDK query error:', error);
+    console.error('SDK query error:', error, stderrTail.trim() ? `\n[Claude stderr] ${stderrTail.trim()}` : '');
 
     // Clean up session on error — only while this run still owns the map entry
     // (a superseding run may have replaced it).
@@ -1631,9 +1710,13 @@ async function queryClaudeSDK(
 
     // Check if Claude CLI is installed for a clearer error message
     const installed = await context.isProviderInstalled();
+    // A bare "exited with code 1" says nothing; the CLI's last stderr lines usually say why.
+    const stderrHint = stderrTail.trim().split('\n').slice(-6).join('\n').slice(-600);
     const errorContent = !installed
       ? 'Claude Code is not installed. Please install it first: https://docs.anthropic.com/en/docs/claude-code'
-      : (error as Error).message;
+      : stderrHint && !(error as Error).message?.includes(stderrHint)
+        ? `${(error as Error).message}\n${stderrHint}`
+        : (error as Error).message;
 
     // Send error to WebSocket, then the terminal complete. A run that already
     // reported completion and then failed during its post-turn hold still

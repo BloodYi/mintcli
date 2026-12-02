@@ -746,3 +746,20 @@ test('other shells and initial commands only get the COLORFGBG hint', () => {
     );
   });
 });
+
+test('a Claude terminal runs as the selected account while other programs keep the server environment', async () => {
+  const { calls, dependencies } = spawnRecorder();
+  const accountEnv = { PATH: process.env.PATH ?? '', CLAUDE_CONFIG_DIR: '/fixture/accounts/a', HTTPS_PROXY: 'http://127.0.0.1:9' };
+  const withAccount = { ...dependencies, claudeAccountEnv: () => accountEnv };
+  launch(withAccount, { provider: 'claude' });
+  launch(withAccount, { provider: 'plain-shell', initialCommand: 'ls', isPlainShell: true });
+  launch(withAccount, { provider: 'claude', initialCommand: 'claude /login' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const [claude, plain, login] = calls;
+  assert.match(claude.command, /^claude\b/);
+  assert.equal(claude.env.CLAUDE_CONFIG_DIR, '/fixture/accounts/a');
+  assert.equal(claude.env.HTTPS_PROXY, 'http://127.0.0.1:9');
+  assert.equal(claude.env.TERM, 'xterm-256color');
+  assert.equal(plain.env.CLAUDE_CONFIG_DIR, process.env.CLAUDE_CONFIG_DIR);
+  assert.equal(login.env.CLAUDE_CONFIG_DIR, process.env.CLAUDE_CONFIG_DIR);
+});

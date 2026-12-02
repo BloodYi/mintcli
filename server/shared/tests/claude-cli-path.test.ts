@@ -1,11 +1,29 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 
 import {
   resolveClaudeCodeExecutablePath,
   resolveBundledClaudeExecutablePath,
   type ResolveClaudeCodeExecutablePathDependencies,
 } from '@/shared/claude-cli-path.js';
+
+// These tests describe the unmanaged resolver. A mintcli host exports the
+// managed-CLI switch, which would otherwise make its real install win.
+const hostManagedCliEnv = {
+  MINTCLI_MANAGED_CLIS: process.env.MINTCLI_MANAGED_CLIS,
+  MINTCLI_CLI_ROOT: process.env.MINTCLI_CLI_ROOT,
+};
+before(() => {
+  delete process.env.MINTCLI_MANAGED_CLIS;
+  delete process.env.MINTCLI_CLI_ROOT;
+});
+after(() => {
+  for (const [key, value] of Object.entries(hostManagedCliEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
 
 test('resolveClaudeCodeExecutablePath resolves the npm Claude wrapper to its native exe on Windows', () => {
   const wrapperDir = 'C:\\nvm4w\\nodejs';

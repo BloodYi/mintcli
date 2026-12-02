@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { api, readApiJson } from '@/shared/api';
 import { MonitorButton } from '@/modules/token-monitor';
 import { QuotaWindow } from '@/shared/ui/QuotaWindow';
+import { ClaudeResetButton } from '@/modules/agent-connections/ClaudeResetButton';
 type Quota = { resetCredits?: CodexResetCredits | null; connectionId: string; status: string; planType?: string; checkedAt?: number; reason?: string; source?: string; dashboardUrl?: string; windows: { bucket: string; model?: string; type?: string; minutes?: number | null; remainingPercent: number | null; resetsAt: number | null }[] };
 /** Used by AgentConnections. Guards identity across slow quota responses and keeps unavailable values distinct from zero. */
 export function AccountQuota({
@@ -109,15 +110,12 @@ export function AccountQuota({
                 />
               )}
               {id?.startsWith('claude:') && (
-                <a
-                  href="https://claude.ai/settings/usage"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-7 shrink-0 items-center rounded-full border border-border/70 bg-background px-2.5 text-[11px] font-medium text-foreground/85 hover:bg-muted/60"
-                  title="在 Claude 官方用量页使用重置卡；请核对登录账号，完成后刷新额度"
-                >
-                  使用重置卡 ↗
-                </a>
+                <ClaudeResetButton
+                  accountId={id.slice(7)}
+                  revision={revision}
+                  onReset={() => setRevision(value => value + 1)}
+                  embedded
+                />
               )}
             </div>
           )}
@@ -214,7 +212,7 @@ export function AccountQuota({
         <button type="button" disabled={busy || !id} className="h-7 shrink-0 rounded-md border border-border bg-background px-2 text-[11px] font-medium hover:bg-muted/60 disabled:opacity-50 sm:text-xs" onClick={() => setRevision(value => value + 1)}>刷新额度</button>
         {showUtilities && <EgressButton connectionId={id} />}
         {id?.startsWith('codex:') && <CodexResetButton connectionId={id.slice(6)} credits={current?.resetCredits} onReset={() => setRevision(value => value + 1)} />}
-        {id?.startsWith('claude:') && <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener noreferrer" className="inline-flex h-7 items-center rounded-md border border-border bg-background px-2 text-[11px] font-medium hover:bg-muted/60 sm:text-xs" title="在 Claude 官方用量页使用重置卡；请核对登录账号，完成后刷新额度">使用重置卡 ↗</a>}
+        {id?.startsWith('claude:') && <ClaudeResetButton accountId={id.slice(7)} revision={revision} onReset={() => setRevision(value => value + 1)} />}
         {showUtilities && <MonitorButton />}
       </div>
     </div>

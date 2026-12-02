@@ -11,6 +11,8 @@ export { providerModelsDb } from '@/modules/database/repositories/provider-model
 // projectsDb: used by Projects, Worktrees, Git, WebSocket, and notification modules to persist and resolve project records.
 export { projectsDb } from '@/modules/database/repositories/projects.db.js';
 export { pushSubscriptionsDb } from '@/modules/database/repositories/push-subscriptions.js';
+// revokedAuthSessionsDb: used by Auth to refuse tokens whose sign-in was logged out.
+export { revokedAuthSessionsDb } from '@/modules/database/repositories/revoked-auth-sessions.js';
 export { scanStateDb } from '@/modules/database/repositories/scan-state.db.js';
 // sessionDraftsDb: used by User for drafts and Scheduled Messages for server-owned queued turns.
 export { sessionDraftsDb } from '@/modules/database/repositories/session-drafts.db.js';

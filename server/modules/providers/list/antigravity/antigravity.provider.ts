@@ -7,12 +7,57 @@ import { probeCliVersion } from '@/shared/utils.js';
 import { antigravityBridge } from '@/modules/antigravity/index.js';
 import { sessionsDb } from '@/modules/database/index.js';
 import { connectionService, validateConnectionEndpoint, startApiRelay } from '@/modules/codex-connections/index.js';
+import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
 import type { IProvider, IProviderRuntime } from '@/shared/interfaces.js';
 import type { AnyRecord, CliVersionProbe, FetchHistoryOptions, NormalizedMessage, ProviderAuthStatus } from '@/shared/types.js';
 import { AppError, createNormalizedMessage, createCompleteMessage, sliceTailPage } from '@/shared/utils.js';
 
 const provider = 'antigravity';
 const endpoint = (id: string) => '/api/conversations/' + encodeURIComponent(id) + '/messages';
+
+let cachedAgyMessagesDirKey: string | null = null;
+let cachedAgyMessagesDir: string | null = null;
+
+function readEnvSetting(text: string, key: string): string {
+  const line = text.split(/\r?\n/).find((value) => value.trim().startsWith(`${key}=`));
+  if (!line) return '';
+  const value = line.trim().slice(key.length + 1).trim();
+  if (value.startsWith('"') && value.endsWith('"')) {
+    try { return JSON.parse(value) as string; } catch { return ''; }
+  }
+  return value.startsWith("'") && value.endsWith("'") ? value.slice(1, -1) : value.replace(/\s+#.*$/, '');
+}
+
+/**
+ * Resolves the local Antigravity message snapshot file for a conversation so
+ * `sessionHistoryCache` can validate cached transcripts with one `stat` call
+ * instead of re-downloading and re-normalizing multi-megabyte histories on
+ * every older-page scroll.
+ */
+export async function resolveAntigravityTranscriptPath(providerSessionId: string): Promise<string | null> {
+  const cleanId = providerSessionId.trim();
+  if (!cleanId || cleanId.includes('..') || cleanId.includes('/') || cleanId.includes('\\') || cleanId.includes('\0')) {
+    return null;
+  }
+
+  let messagesDir = process.env.AGY_MESSAGES_DIR?.trim() || '';
+  if (!messagesDir) {
+    const envFile = process.env.ANTIGRAVITY_ENV_FILE || '/home/ubuntu/.agychat.env';
+    if (cachedAgyMessagesDirKey !== envFile) {
+      cachedAgyMessagesDirKey = envFile;
+      cachedAgyMessagesDir = null;
+      try {
+        const text = await fs.readFile(envFile, 'utf8');
+        cachedAgyMessagesDir = readEnvSetting(text, 'AGY_MESSAGES_DIR').trim() || null;
+      } catch {
+        cachedAgyMessagesDir = null;
+      }
+    }
+    messagesDir = cachedAgyMessagesDir || '';
+  }
+
+  return messagesDir ? path.join(messagesDir, `${cleanId}.json`) : null;
+}
 async function json(response: Response): Promise<AnyRecord> {
   if (!response.ok) { const body = await response.json().catch(() => ({})) as AnyRecord; throw new AppError(body.detail || 'agy 操作失败，请刷新后重试', { code: 'AGY_NATIVE_ERROR', statusCode: response.status }); }
   return response.json() as Promise<AnyRecord>;
@@ -380,6 +425,7 @@ const runtime: IProviderRuntime = {
     const ready = new Promise<boolean>((resolve) => { resolveReady = resolve; });
     const runEntry: RunningAgyTurn = { turnId, controller, ready };
     running.set(appId, runEntry);
+    sessionHistoryCache.invalidate(appId);
     let cid = context.resolveProviderSessionId(appId);
     let message: AnyRecord = { id: turnId + ':assistant', role: 'assistant', content: '', status: 'streaming', steps: [] };
     const turnAssistants = new Map<string, AnyRecord>([[String(message.id), message]]);
@@ -574,6 +620,7 @@ const runtime: IProviderRuntime = {
       if (running.get(appId) === runEntry) {
         running.delete(appId);
       }
+      sessionHistoryCache.invalidate(appId);
       if (cid) {
         const session = sessionsDb.getSessionById(appId);
         sessionsDb.createSession(cid, provider, session?.project_path || options.cwd || '/home/ubuntu', undefined, undefined, new Date().toISOString());
@@ -659,6 +706,7 @@ export class AntigravityProvider implements IProvider {
       );
       if (response.status === 404) return false;
       await json(response);
+      sessionHistoryCache.invalidate(sessionId);
       return true;
     },
   };

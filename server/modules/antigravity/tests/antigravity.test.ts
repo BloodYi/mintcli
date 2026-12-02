@@ -183,7 +183,7 @@ test('records privacy-safe think-translate telemetry and quota-failover summary 
   await fs.writeFile(
     path.join(tmpRoot, 'think-translate.json'),
     JSON.stringify({
-      account_id: 'agy:user-a@example.com',
+      account_id: 'agy:agy-user@example.com',
       model: 'gemini-4-hydrogen-medium',
       target_lang: 'zh-CN',
       updated_at: '2026-11-25T05:34:42.430Z',
@@ -196,7 +196,7 @@ test('records privacy-safe think-translate telemetry and quota-failover summary 
         ok: true,
         translated: '不应落盘的译文正文',
         account_id: 'ultra-442715d6',
-        account_email: 'user-b@example.com',
+        account_email: 'agy-user2@example.com',
         model: 'gemini-3.8-flash-low',
         reported_model: 'gemini-3.8-flash-low',
         target_lang: 'zh-CN',
@@ -209,12 +209,12 @@ test('records privacy-safe think-translate telemetry and quota-failover summary 
     }
     if (target.startsWith('/api/think-translate/config')) {
       return Response.json({
-        account_id: 'user-a@example.com',
+        account_id: 'agy-user@example.com',
         model: 'gemini-4-hydrogen-medium',
         target_lang: 'zh-CN',
         cooldowns: [
           {
-            account_id: 'user-a@example.com',
+            account_id: 'agy-user@example.com',
             model: '',
             reason: '翻译模型额度已耗尽（HTTP 429，约 163h9m 后重置）',
             remaining_seconds: 21600,
@@ -236,7 +236,7 @@ test('records privacy-safe think-translate telemetry and quota-failover summary 
   assert.equal(summary.tokens.total, 12120);
   assert.equal(summary.speed, 60);
   assert.equal(summary.models[0]?.model, 'gemini-3.8-flash-low');
-  assert.equal(summary.cooldowns[0]?.accountId, 'agy:user-a@example.com');
+  assert.equal(summary.cooldowns[0]?.accountId, 'agy:agy-user@example.com');
 
   const rawTelemetry = await fs.readFile(path.join(tmpRoot, 'think-translate-telemetry.json'), 'utf8');
   assert.ok(!rawTelemetry.includes('Private English reasoning text'));

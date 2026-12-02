@@ -107,3 +107,27 @@ Codex generation speed excludes post-response local tool waits via `token_usage_
 - Rebuilt the MIT-licensed session-detail parser from verified official tag `v0.99.0` (`49831523e3bbb3ec57ad6d30001306390592c59b`). All 27 transitive inputs, the bundled CJS output, and the MIT license are byte-identical to `v0.98.0`.
 - Preserved all local mintcli adapter customizations from `1.17.0` and `1.19.0`: per-request generation speed (`tok/s`), cross-session per-model token attribution (`ModelUsageOverview`), Antigravity `Claude → agy` and `ACP` multi-turn accounting with non-additive legacy native snapshots, execution channel and plugin provenance badges, untitled project/Conversation label recovery, `AntigravityWorkspace` monitor mount, and isolated **思考翻译模型监控** (`ThinkTranslateOverview`).
 - Upstream `v0.99.0` additions — Antigravity ACP `conversation_summaries.db` pre-token activity projection and turn start/finish live status, T3 Code ACP live activity/titles/cross-provider grouping, Kiro thread grouping, Codex local Web Work usage tracking/settings, Hub/Worker fixed-range upload limit preservation and daily-session coverage checks, and Electron idle-heap/duplicate-window fixes — belong to the upstream desktop, collector, and Hub/Worker runtimes and are not claimed as web adapter features.
+
+### 0.100.1 `f05f1cfd` / mintcli adapter 1.21.0
+
+- The session inspector now offers compact token counts for the session totals, per-model breakdown and per-response usage table. Exact counts are the default and can be restored with the same control. History sorting, stored totals and raw usage fields still use exact values.
+- The MIT-licensed parser was rebuilt from the official tag. Three of its 27 transitive inputs changed. The Reasonix reader uses branch-specific identities, can select an opaque file reference, and evaluates token availability over the selected exchanges. The web history index continues to use mintcli's supported providers.
+- The standalone dashboard, 3D activity, live flow and velocity, tray, quota styling, AMP self-sync, Antigravity Desktop context and sign-in discovery, proxy changes, and Tokscale/Hub changes use the upstream desktop and scanner runtimes. The upstream Codex Work scanner can fall back to a configured thread model for attribution. mintcli retains its existing separation between requested models and response-reported evidence.
+
+### 0.101.0 `78df916f` / mintcli adapter 1.22.0
+
+- Filtering the history by tool shows its recorded Token subtotal and its share of all recorded Token usage. Both include archives and follow the complete history snapshot. Search narrows the list while the tool subtotal continues to describe the full index. Missing usage and recorded zero have distinct labels.
+- The official tag rebuild produced the same MIT session-detail bundle. All 27 bundle inputs and the upstream license match v0.100.1 byte for byte. The web subtotal uses mintcli's existing session accounting and reports Token counts.
+- Widget and dashboard loading states, reasoning-effort badges, Live Flow rendering, Edge Dock date ranges and cost totals, Windows Antigravity account probes, Tokscale Hermes and capability updates, and Hub sync changes belong to their respective upstream runtimes.
+
+### 0.102.0 `15216847` / mintcli adapter 1.23.0
+
+- The cross-session **全部模型 Token 用量与速度** panel now filters model names by case-insensitive substring. Search works with the selected tool, attribution and sort controls. The headline, counts, shares and speed still reflect the selected attribution scope and tool.
+- Rebuilt the MIT session-detail parser from the official tag. All 27 transitive inputs, the generated CJS bundle and the upstream license match v0.101.0 byte for byte.
+- The upstream Claude Desktop turn-state changes, day-bounded historical reconciliation and Mistral Vibe ingestion use the desktop collector. Desktop theme presets, account switching, New API limits, Copilot sign-in, Edge Dock, Live Flow and macOS widget changes use their own desktop and provider paths. The web adapter uses mintcli's live theme and provider controls.
+
+### 0.102.1 `a149efa8` / mintcli adapter 1.24.0
+
+- Rebuilt the MIT session-detail parser from the official tag. Two of its 27 inputs changed. Its Codex detail resolver searches the primary, configured and inherited homes in that order. Scoped homes keep their own lookup roots.
+- mintcli already uses the exact transcript path stored in its session index for details and per-reply evidence, including custom Codex homes and archives. This update keeps that lookup and validates the new parser and existing indexed reads.
+- The remaining changes concern upstream desktop collection and refresh, Goose reporting dates, Hub sharing consent, WorkBuddy and Bailian provider requests, and desktop presentation. The web adapter continues to use mintcli's own providers and full indexed history.

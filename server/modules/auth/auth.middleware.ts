@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
@@ -6,18 +6,20 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { AuthenticatedWebSocketUser } from '@/shared/types.js';
 import { IS_PLATFORM } from '@/shared/utils.js';
 
-import { appConfigDb, userDb } from '../database/index.js';
+import { appConfigDb, revokedAuthSessionsDb, userDb } from '../database/index.js';
 
 type DecodedAuthToken = {
   userId?: number;
   username?: string;
+  /** Sign-in id shared by a login's token and all its refreshes; absent on tokens issued before revocation existed. */
+  sid?: string;
   iat?: number;
   exp?: number;
   [key: string]: unknown;
 };
 
 type JwtAdapter = {
-  sign(payload: Record<string, unknown>, secret: string, options: { expiresIn: string }): string;
+  sign(payload: Record<string, unknown>, secret: string, options: { expiresIn: string | number }): string;
   verify(token: string, secret: string): string | DecodedAuthToken;
   TokenExpiredError: new (...args: any[]) => Error;
 };
@@ -36,7 +38,14 @@ type AuthenticatedHttpRequest = Request & {
     username: string;
     [key: string]: unknown;
   };
+  authSessionId?: string;
 };
+
+const TOKEN_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
+
+function isRevokedSession(decoded: DecodedAuthToken): boolean {
+  return typeof decoded.sid === 'string' && revokedAuthSessionsDb.isRevoked(decoded.sid);
+}
 
 // Use env var if set, otherwise auto-generate a unique secret per installation
 const JWT_SECRET: string = process.env.JWT_SECRET || appConfigDb.getOrCreateJwtSecret();
@@ -137,17 +146,28 @@ const authenticateToken: RequestHandler = async (
       return;
     }
 
+    if (isRevokedSession(decoded)) {
+      res.setHeader('X-Auth-Error', 'session-expired');
+      res.status(401).json({
+        error: 'Session ended. Please log in again.',
+        code: 'AUTH_TOKEN_EXPIRED',
+      });
+      return;
+    }
+
     // Auto-refresh: if token is past halfway through its lifetime, issue a new one
     if (decoded.exp && decoded.iat) {
       const now = Math.floor(Date.now() / 1000);
       const halfLife = (decoded.exp - decoded.iat) / 2;
       if (now > decoded.iat + halfLife) {
-        const newToken = generateToken(user);
+        // Keep the sign-in id so a later logout still covers the refreshed token.
+        const newToken = generateToken(user, decoded.sid);
         res.setHeader('X-Refreshed-Token', newToken);
       }
     }
 
     req.user = user;
+    req.authSessionId = decoded.sid;
     next();
   } catch (error) {
     if (error instanceof jwt.TokenExpiredError) {
@@ -171,16 +191,23 @@ const authenticateToken: RequestHandler = async (
   }
 };
 
-// Generate JWT token
-const generateToken = (user: TokenUserInput): string => {
+// Generate JWT token. A new sign-in gets a fresh session id; refreshes pass the existing one.
+const generateToken = (user: TokenUserInput, sessionId: string = randomUUID()): string => {
   return jwt.sign(
     {
       userId: Number(user.id),
       username: user.username,
+      sid: sessionId,
     },
     JWT_SECRET,
-    { expiresIn: '7d' },
+    { expiresIn: TOKEN_LIFETIME_SECONDS },
   );
+};
+
+// Ends a sign-in: every token carrying this session id is refused from now on.
+// The record only needs to outlive the newest token that could still carry it.
+const revokeAuthSession = (sessionId: string): void => {
+  revokedAuthSessionsDb.revoke(sessionId, Math.floor(Date.now() / 1000) + TOKEN_LIFETIME_SECONDS);
 };
 
 // WebSocket authentication function
@@ -216,7 +243,7 @@ const authenticateWebSocket = (token: string | null | undefined): AuthenticatedW
     }
     // Verify user actually exists in database (matches REST authenticateToken behavior)
     const user = userDb.getUserById(userId);
-    if (!user) {
+    if (!user || isRevokedSession(decoded)) {
       return null;
     }
     return { id: user.id, userId: user.id, username: user.username };
@@ -235,6 +262,7 @@ export {
   validateApiKey,
   authenticateToken,
   generateToken,
+  revokeAuthSession,
   authenticateWebSocket,
   JWT_SECRET,
 };

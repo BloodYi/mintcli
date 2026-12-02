@@ -178,3 +178,49 @@ test('files/content forces attachment, nosniff, and sandbox CSP on HTML and SVG 
     }
   });
 });
+
+test('files/content releases the opened file when the client disconnected while it was opening', async () => {
+  const loggedErrors: unknown[] = [];
+  const stream = Readable.from(['payload']);
+  let releaseOpen: () => void = () => undefined;
+  const opened = new Promise<void>((resolve) => { releaseOpen = resolve; });
+  let openStarted: () => void = () => undefined;
+  const openStartedPromise = new Promise<void>((resolve) => { openStarted = resolve; });
+  const services = createFakeServices({
+    openFile: async () => {
+      openStarted();
+      await opened;
+      return { contentType: 'text/plain', stream };
+    },
+  });
+
+  const app = express();
+  app.use('/api/file-tree', createFileTreeRouter(
+    services,
+    passUploadRequest,
+    { maximumFileSizeMegabytes: 200, maximumFileCount: 20 },
+    { error: (...args: unknown[]) => { loggedErrors.push(args); } },
+  ));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const { port } = server.address() as AddressInfo;
+    const controller = new AbortController();
+    const pending = fetch(`http://127.0.0.1:${port}/api/file-tree/projects/p/files/content?path=a.txt`, {
+      signal: controller.signal,
+    }).catch(() => undefined);
+    await openStartedPromise;
+    controller.abort();
+    await pending;
+    // Give the server a moment to observe the closed socket before the open resolves.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    releaseOpen();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.equal(stream.destroyed, true, 'the opened file stream must be released');
+    assert.deepEqual(loggedErrors, [], 'an aborted download is not a server error');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

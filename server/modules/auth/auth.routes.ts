@@ -5,7 +5,7 @@ import { AppError } from '@/shared/utils.js';
 
 import type { createAuthService } from './auth.service.js';
 
-type AuthenticatedRequest = express.Request & { user?: unknown };
+type AuthenticatedRequest = express.Request & { user?: unknown; authSessionId?: string };
 
 type AuthAttemptWindow = {
   failures: number[];
@@ -15,14 +15,19 @@ const AUTH_RATE_LIMIT_WINDOW_MS = 60_000;
 const AUTH_MAX_FAILED_ATTEMPTS = 10;
 const AUTH_MAX_TRACKED_KEYS = 2_048;
 
+/**
+ * The leftmost X-Forwarded-For entries are whatever the client chose to send;
+ * only the rightmost one was appended by the reverse proxy in front of us
+ * (Cloudflare tunnel or the DE nginx), so it is the only value a client cannot
+ * rotate to escape the limiter.
+ */
 function resolveClientRateKey(req: Request): string {
   const forwarded = req.headers['x-forwarded-for'];
-  const firstForwarded = typeof forwarded === 'string'
-    ? forwarded.split(',')[0]?.trim()
-    : Array.isArray(forwarded)
-      ? forwarded[0]?.trim()
-      : '';
-  return firstForwarded || req.ip || req.socket?.remoteAddress || 'unknown';
+  const forwardedChain = (Array.isArray(forwarded) ? forwarded.join(',') : forwarded ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  return forwardedChain.at(-1) || req.socket?.remoteAddress || req.ip || 'unknown';
 }
 
 export function createAuthRateLimiter(options: {
@@ -140,11 +145,12 @@ export function createAuthRouter(
   });
 
   router.post('/refresh', authenticateToken, (req, res) => {
-    res.json(service.refreshSession((req as AuthenticatedRequest).user));
+    const authenticated = req as AuthenticatedRequest;
+    res.json(service.refreshSession(authenticated.user, authenticated.authSessionId));
   });
 
-  router.post('/logout', authenticateToken, (_req, res) => {
-    res.json(service.logout());
+  router.post('/logout', authenticateToken, (req, res) => {
+    res.json(service.logout((req as AuthenticatedRequest).authSessionId));
   });
 
   return router;

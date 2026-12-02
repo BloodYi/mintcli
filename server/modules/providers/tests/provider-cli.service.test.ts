@@ -1,3 +1,5 @@
+// Must stay the first import: it clears host CLI settings before the modules under test load.
+import './host-cli-env.js';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -168,6 +170,8 @@ const createService = (overrides: Parameters<typeof createProviderCliService>[0]
   listBusyProviders: async () => [],
   platformMode: false,
   managedUpdates: false,
+  // Never reach a real Antigravity bridge; tests that need ACP data override this.
+  probeAntigravityAcp: async () => null,
   fetch: (async (input: string | URL | Request) => {
     unexpectedRegistryCalls.push(String(input));
     throw new Error('the registry must not be contacted in this test');

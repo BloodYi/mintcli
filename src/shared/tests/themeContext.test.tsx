@@ -58,6 +58,7 @@ beforeEach(() => {
   // outlives localStorage.clear() and would leak one test's writes into the next.
   resetUserPreferences();
   document.documentElement.classList.remove('dark');
+  delete document.documentElement.dataset.themeSkin;
   emulateSystemDarkAppearance(false);
 });
 
@@ -91,6 +92,57 @@ test('a stored theme is applied on the first render', () => {
 
   assert.equal(result.current.isDarkMode, true);
   assert.ok(document.documentElement.classList.contains('dark'));
+});
+
+test('character skins retain their original appearance and can be cleared by a built-in mode', () => {
+  writeUserPreference('theme', 'doki-sakura', false);
+  emulateSystemDarkAppearance(true);
+  const { result } = renderHook(() => useTheme(), { wrapper });
+
+  assert.equal(result.current.isDarkMode, false);
+  assert.equal(document.documentElement.dataset.themeSkin, 'doki-sakura');
+
+  act(() => result.current.setThemeMode('doki-miku'));
+  assert.equal(result.current.isDarkMode, true);
+  assert.equal(document.documentElement.dataset.themeSkin, 'doki-miku');
+  assert.equal(readUserPreference('theme', null), 'doki-miku');
+
+  act(() => result.current.setThemeMode('light'));
+  assert.equal(result.current.isDarkMode, false);
+  assert.equal(document.documentElement.dataset.themeSkin, undefined);
+});
+
+test('Bella and MyGO dynamic themes support switching between light, dark, and system appearances', () => {
+  writeUserPreference('theme', 'bella', false);
+  const { result } = renderHook(() => useTheme(), { wrapper });
+
+  assert.equal(result.current.isDarkMode, false);
+  assert.equal(document.documentElement.dataset.themeSkin, 'bella');
+
+  act(() => result.current.setSkinAppearance('dark'));
+  assert.equal(result.current.isDarkMode, true);
+  assert.equal(document.documentElement.dataset.themeSkin, 'bella');
+
+  act(() => result.current.setThemeMode('mygo'));
+  assert.equal(result.current.isDarkMode, true);
+  assert.equal(document.documentElement.dataset.themeSkin, 'mygo');
+
+  act(() => result.current.setSkinAppearance('light'));
+  assert.equal(result.current.isDarkMode, false);
+  assert.equal(document.documentElement.dataset.themeSkin, 'mygo');
+  assert.equal(readUserPreference('theme', null), 'mygo');
+});
+
+test('Bilibili Blue keeps its colours while it follows the OS appearance', () => {
+  writeUserPreference('theme', 'bewly-blue', false);
+  const { result } = renderHook(() => useTheme(), { wrapper });
+  assert.equal(result.current.isDarkMode, false);
+
+  act(() => changeSystemAppearance(true));
+
+  assert.equal(result.current.isDarkMode, true);
+  assert.equal(document.documentElement.dataset.themeSkin, 'bewly-blue');
+  assert.equal(readUserPreference('theme', null), 'bewly-blue');
 });
 
 test('toggling stores the theme the user picked', () => {

@@ -1,5 +1,6 @@
 export { UnifiedWorkspaceLayout } from '@/modules/antigravity/UnifiedWorkspaceLayout';
 export { AntigravityWorkspace } from '@/modules/antigravity/AntigravityWorkspace';
+export { AgyApiConnectionProvider, useAgyApiConnection } from '@/modules/antigravity/context/AgyApiConnectionContext';
 export { useAgyFastStatus } from '@/modules/antigravity/hooks/useAgyFastStatus';
 export {
   formatThinkTranslateAccountLabel,
@@ -9,4 +10,3 @@ export {
   translateThinkingText,
   useThinkTranslateConfig,
 } from '@/modules/antigravity/hooks/useThinkTranslate';
-

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Bot,
@@ -19,6 +19,7 @@ import { cn } from '@/shared/utils';
 import { Badge, Button } from '@/shared/ui';
 import { api, readApiJson, ApiRequestError } from '@/shared/api';
 import type { SettingsMainTab } from '@/shared/types';
+import BrowserSessionSpeech from '@/modules/browser-use/BrowserSessionSpeech';
 
 type BrowserUseStatus = {
   enabled: boolean;
@@ -104,7 +105,9 @@ function getDomain(url: string | null, t: TranslateFn): string {
 
 function formatAction(action: string | null, t: TranslateFn): string {
   if (!action) return t('browserUse.waitingAction');
-  return action.replace(/_/g, ' ').replace(/:/g, ': ');
+  const [name, detail] = action.split(/:(.+)/, 2);
+  const label = t(`browserUse.actions.${name}`, { defaultValue: name.replace(/_/g, ' ') });
+  return detail ? `${label}: ${detail}` : label;
 }
 
 function getStatusTone(status: BrowserUseSession['status']): string {
@@ -139,6 +142,7 @@ function getStatusDot(status: BrowserUseSession['status']): string {
 }
 
 const PROMPT_KEYS = ['browserUse.prompt1', 'browserUse.prompt2'];
+const SESSION_REFRESH_INTERVAL_MS = 4000;
 
 /** Used by the project-workspace module to render the Browser tab's session list and live preview. */
 export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUsePanelProps) {
@@ -151,6 +155,7 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
   const [isInstalling, setIsInstalling] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const refreshRequestRef = useRef<AbortController | null>(null);
 
   const selectedSession = useMemo(
     () => sessions.find((session) => session.id === selectedSessionId) || sessions[0] || null,
@@ -174,15 +179,20 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
     }
     : null;
 
-  const refresh = useCallback(async () => {
-    setIsRefreshing(true);
+  const refresh = useCallback(async (showIndicator = true) => {
+    if (!showIndicator && refreshRequestRef.current) return;
+    refreshRequestRef.current?.abort();
+    const request = new AbortController();
+    refreshRequestRef.current = request;
+    if (showIndicator) setIsRefreshing(true);
     try {
       const [statusResponse, sessionsResponse] = await Promise.all([
-        api.browserUse.status(),
-        api.browserUse.sessions(),
+        api.browserUse.status(request.signal),
+        api.browserUse.sessions(request.signal),
       ]);
       const statusData = await readApiJson<{ data: BrowserUseStatus }>(statusResponse);
       const sessionsData = await readApiJson<{ data: { sessions: BrowserUseSession[] } }>(sessionsResponse);
+      if (request.signal.aborted) return;
       const nextSessions = sessionsData.data.sessions;
       setStatus(statusData.data);
       setSessions(nextSessions);
@@ -193,15 +203,26 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
       ));
       setError(null);
     } catch (err) {
-      setError(localizeApiError(err, 'browserUse.loadFailed', t));
+      if (!request.signal.aborted) setError(localizeApiError(err, 'browserUse.loadFailed', t));
     } finally {
-      setIsRefreshing(false);
+      if (refreshRequestRef.current === request) {
+        refreshRequestRef.current = null;
+        setIsRefreshing(false);
+      }
     }
   }, [t]);
 
   useEffect(() => {
     if (!isVisible) return;
     void refresh();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') void refresh(false);
+    }, SESSION_REFRESH_INTERVAL_MS);
+    return () => {
+      window.clearInterval(interval);
+      refreshRequestRef.current?.abort();
+      refreshRequestRef.current = null;
+    };
   }, [isVisible, refresh]);
 
   const runAction = useCallback(async (action: () => Promise<void>) => {
@@ -372,6 +393,12 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
           <p className="mt-0.5 text-xs text-muted-foreground">{t('browserUse.subtitle')}</p>
         </div>
         <div className="flex items-center gap-1.5">
+          <BrowserSessionSpeech
+            key={selectedSession?.id ?? 'empty'}
+            status={selectedSession?.status}
+            hasScreenshot={Boolean(selectedSession?.screenshotDataUrl)}
+            title={selectedSession?.title}
+          />
           {onShowSettings && (
             <Button
               variant="ghost"

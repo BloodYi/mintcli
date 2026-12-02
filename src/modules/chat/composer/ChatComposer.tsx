@@ -31,6 +31,7 @@ import ComposerAttachment from '@/modules/chat/composer/ComposerAttachment';
 import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
 import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
 import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
+import DeskCompanion from '@/modules/chat/composer/DeskCompanion';
 import QueuedMessageCard from '@/modules/chat/composer/QueuedMessageCard';
 import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
 import { ScheduleMessagePopover } from '@/modules/chat/composer/ScheduleMessagePopover';
@@ -58,6 +59,8 @@ type ChatComposerProps = {
   availablePermissionModes: PermissionMode[];
   onSelectPermissionMode: (mode: PermissionMode) => void;
   providerLabel: string;
+  provider?: string;
+  activeConnectionId?: string | null;
   supportsFastMode?: boolean;
   fastMode?: boolean;
   fastModePending?: boolean;
@@ -142,6 +145,8 @@ export default function ChatComposer({
   availablePermissionModes,
   onSelectPermissionMode,
   providerLabel,
+  provider,
+  activeConnectionId,
   supportsFastMode,
   fastMode,
   fastModePending,
@@ -380,6 +385,10 @@ export default function ChatComposer({
           frequentCommands={frequentCommands}
         />
 
+        <div className="mb-1 flex justify-end px-1">
+          <DeskCompanion isLoading={isLoading} activity={activity} providerLabel={providerLabel} />
+        </div>
+
         <PromptInput
           onSubmit={onSubmit as (event: FormEvent<HTMLFormElement>) => void}
           status={isLoading ? 'streaming' : 'ready'}
@@ -469,7 +478,13 @@ export default function ChatComposer({
               <VoiceInputButton state={voiceState} onToggle={voiceToggle} errorMsg={voiceError} />
             )}
 
-            <TokenUsageSummary usage={tokenBudget} onClick={onShowTokenUsage} />
+            <TokenUsageSummary
+              usage={tokenBudget}
+              onClick={onShowTokenUsage}
+              provider={provider}
+              model={model}
+              connectionId={activeConnectionId}
+            />
 
             <PromptInputButton
               tooltip={{ content: t('input.showAllCommands') }}

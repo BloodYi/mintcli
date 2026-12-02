@@ -1,5 +1,7 @@
 import { memo } from 'react';
 
+import { AgyApiConnectionProvider } from '@/modules/antigravity';
+import { AnimatedThemeBackdrop, AnimatedThemesProvider } from '@/modules/animated-themes';
 import ProjectEffects from '@/modules/project-workspace/controllers/ProjectEffects';
 import type { ProjectWorkspaceShellProps } from '@/shared/types';
 import ProjectCommandPalette from '@/modules/project-workspace/ProjectCommandPalette';
@@ -15,26 +17,33 @@ function ProjectWorkspaceShell({
   navigate,
 }: ProjectWorkspaceShellProps) {
   return (
-    <div
-      className="fixed inset-0 flex bg-background"
-      style={{ bottom: 'var(--keyboard-height, 0px)' }}
-    >
-      <ProjectEffects navigate={navigate} />
-      <ProjectSidebarRegion isMobile={isMobile} />
+    <AnimatedThemesProvider>
+      <AgyApiConnectionProvider>
+        <div
+          className="project-workspace fixed inset-0 flex bg-background"
+          style={{ bottom: 'var(--keyboard-height, 0px)' }}
+        >
+          <AnimatedThemeBackdrop />
+          <ProjectEffects navigate={navigate} />
+          <div className="relative z-10 flex min-w-0 flex-1">
+            <ProjectSidebarRegion isMobile={isMobile} />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <ProjectMainRegion
-          isMobile={isMobile}
-          ws={ws}
-          sendMessage={sendMessage}
-          navigate={navigate}
-        />
-      </div>
+            <div className="flex min-w-0 flex-1 flex-col">
+              <ProjectMainRegion
+                isMobile={isMobile}
+                ws={ws}
+                sendMessage={sendMessage}
+                navigate={navigate}
+              />
+            </div>
 
-      <ProjectCommandPalette />
-      {/* Last flex child on purpose: when pinned it docks to the right of the main region. */}
-      <ProjectQuickSettingsRegion />
-    </div>
+            <ProjectCommandPalette />
+            {/* Last flex child on purpose: when pinned it docks to the right of the main region. */}
+            <ProjectQuickSettingsRegion />
+          </div>
+        </div>
+      </AgyApiConnectionProvider>
+    </AnimatedThemesProvider>
   );
 }
 

@@ -103,6 +103,11 @@ export function validateManifest(manifest) {
 
 const BUILD_TIMEOUT_MS = 60_000;
 
+// The server runs with NODE_ENV=production, which makes a bare `npm install` skip
+// devDependencies; plugin builds need them (tsc, bundlers), so include them explicitly.
+// --ignore-scripts still prevents dependency postinstall hooks from running.
+const NPM_INSTALL_ARGS = ['install', '--ignore-scripts', '--include=dev'];
+
 /** Run `npm run build` if the plugin's package.json declares a build script. */
 function runBuildIfNeeded(dir, packageJsonPath, onSuccess, onError) {
   try {
@@ -114,9 +119,11 @@ function runBuildIfNeeded(dir, packageJsonPath, onSuccess, onError) {
     return onSuccess(); // Unreadable package.json — skip build
   }
 
+  // stdout is never read, so it must not be a pipe: a chatty build would fill
+  // the pipe buffer and block until the timeout kills it.
   const buildProcess = spawn('npm', ['run', 'build'], {
     cwd: dir,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'ignore', 'pipe'],
   });
 
   let stderr = '';
@@ -356,12 +363,11 @@ export function installPluginFromGit(url) {
       }
 
       // Run npm install if package.json exists.
-      // --ignore-scripts prevents postinstall hooks from executing arbitrary code.
       const packageJsonPath = path.join(tempDir, 'package.json');
       if (fs.existsSync(packageJsonPath)) {
-        const npmProcess = spawn('npm', ['install', '--ignore-scripts'], {
+        const npmProcess = spawn('npm', NPM_INSTALL_ARGS, {
           cwd: tempDir,
-          stdio: ['ignore', 'pipe', 'pipe'],
+          stdio: ['ignore', 'ignore', 'ignore'],
         });
 
         npmProcess.on('close', (npmCode) => {
@@ -435,9 +441,9 @@ export function updatePluginFromGit(name) {
       // Re-run npm install if package.json exists
       const packageJsonPath = path.join(pluginDir, 'package.json');
       if (fs.existsSync(packageJsonPath)) {
-        const npmProcess = spawn('npm', ['install', '--ignore-scripts'], {
+        const npmProcess = spawn('npm', NPM_INSTALL_ARGS, {
           cwd: pluginDir,
-          stdio: ['ignore', 'pipe', 'pipe'],
+          stdio: ['ignore', 'ignore', 'ignore'],
         });
         npmProcess.on('close', (npmCode) => {
           if (npmCode !== 0) {

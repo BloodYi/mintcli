@@ -168,6 +168,50 @@
     }
   },
   "appearanceSettings": {
+    "animatedThemes": {
+      "title": "Dynamic Theme Backdrops",
+      "bella": "Bella · 2026 Adventure Dynamic Theme",
+      "mygo": "MyGO!!!!! · Dynamic Theme",
+      "builtinReady": "Built-in Bilibili-style header & dock artwork (optional image/video override)",
+      "useTheme": "Use theme",
+      "activeTheme": "Active",
+      "restoreBuiltin": "Reset",
+      "import": "Custom media",
+      "replace": "Replace media",
+      "importing": "Saving backdrop…",
+      "importFailed": "Failed to save. Choose a PNG/JPG/WebP/GIF/MP4/WebM file under 64 MB.",
+      "localStorage": "Dynamic header artwork and glow apply automatically; custom media stays in this browser.",
+      "appearanceLabel": "Dynamic theme appearance",
+      "intensityLabel": "Backdrop brightness",
+      "intensity": {
+        "standard": "Standard",
+        "subtle": "Subtle",
+        "off": "Off"
+      }
+    },
+    "skins": {
+      "bella": "Bella · Dynamic Theme",
+      "mygo": "MyGO!!!!! · Dynamic Theme",
+      "agyGoogle": "Google Dawn",
+      "agyClaude": "Claude Warm Paper",
+      "agyNebula": "Nebula (Catppuccin)",
+      "agyEverforest": "Everforest Matcha",
+      "agyKanagawa": "Kanagawa Ukiyo-e",
+      "agyBauhaus": "Bauhaus Print",
+      "dynamicBadge": "Dynamic",
+      "sakura": "Zero Two · Light Sakura",
+      "miku": "Hatsune Miku",
+      "rem": "Rem",
+      "bewlyBlue": "Bilibili Blue",
+      "sources": "Theme sources"
+    },
+    "companion": {
+      "title": "Desk Companion (Live Progress)",
+      "description": "Show a compact desk companion above the composer for Antigravity, Codex, and Claude Code",
+      "dynamic": "Animated",
+      "static": "Themed Static",
+      "off": "Off"
+    },
     "darkMode": {
       "label": "Dark Mode",
       "description": "Toggle between light and dark themes"
@@ -600,6 +644,33 @@
     }
   },
   "pluginSettings": {
+    "installedTitle": "Installed plugins",
+    "agy": {
+      "title": "AGY plugins",
+      "armor": "Antigravity Armor",
+      "armorDescription": "Configure Armor for Antigravity chat.",
+      "transamDescription": "Enable the TRANS-AM narrative engine for Antigravity chat.",
+      "fastDescription": "Load the agy-fast MCP tools and startup snapshot.",
+      "nativeAccountRequired": "Requires a native Antigravity account with this connection.",
+      "fastSettings": "Updates and settings",
+      "fastAutoUpdate": "Automatically check for and apply updates",
+      "fastTools": "Adapted tools",
+      "fastChecking": "Checking for updates…",
+      "fastCheckUpdate": "Check for updates",
+      "fastUpdating": "Updating…",
+      "fastUpdate": "Update and adapt",
+      "fastSync": "Sync adaptation",
+      "translation": "Thinking translation",
+      "translationDescription": "Automatically translate thinking. Manual translation is available from each thinking block.",
+      "translationSettings": "Translation account and model",
+      "translationAccount": "Translation account",
+      "translationActiveAccount": "Follow the active account",
+      "translationModel": "Translation model",
+      "translationDefaultModel": "Default model",
+      "translationLoading": "Loading…",
+      "translationRefresh": "Refresh accounts and models",
+      "claudeDescription": "Use Claude Code to run tools with an Antigravity model."
+    },
     "title": "Plugins",
     "description": "Extend the interface with custom plugins. Install from git or drop a folder in ~/.claude-code-ui/plugins/",
     "installPlaceholder": "https://github.com/user/my-plugin",
@@ -767,6 +838,23 @@
     }
   },
   "browserUse": {
+    "playMandarin": "Read in Mandarin",
+    "stopMandarin": "Stop reading",
+    "mandarinFailed": "Mandarin playback failed. Try again.",
+    "actions": {
+      "create": "Opened session",
+      "navigate": "Navigated",
+      "click": "Clicked",
+      "type": "Typed",
+      "fill_form": "Filled form",
+      "press_key": "Pressed key",
+      "select_option": "Selected option",
+      "wait_for": "Waited for page",
+      "expire": "Session expired",
+      "stop": "Stopped",
+      "shutdown": "Closed",
+      "tabs": "Managed tabs"
+    },
     "title": "Browser",
     "subtitle": "Monitor browser sessions opened by AI agents.",
     "openSettings": "Open Browser settings",

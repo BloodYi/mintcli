@@ -26,6 +26,7 @@ function createDependencies(overrides: Partial<AuthDependencies> = {}): AuthDepe
     hashPassword: async () => 'hashed-password',
     comparePassword: async () => false,
     generateToken: () => 'signed-token',
+    revokeSession: () => undefined,
     ...overrides,
   };
 }
@@ -162,6 +163,44 @@ test('auth router rate limits repeated failed login attempts per IP', async () =
   }
 });
 
+test('auth rate limiting cannot be escaped by rotating a spoofed X-Forwarded-For prefix', async () => {
+  const rateLimiter = createAuthRateLimiter({ windowMs: 60_000, maxFailures: 3, now: () => 1_000 });
+  const service = createAuthService(createDependencies({
+    users: {
+      hasUsers: () => true,
+      createUser: () => { throw new Error('unused'); },
+      getUserByUsername: () => ({ id: 1, username: 'alice', password_hash: 'hash' }),
+      updateLastLogin: () => undefined,
+    },
+    comparePassword: async () => false,
+  }));
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/auth', createAuthRouter(service, (_req, _res, next) => next(), rateLimiter));
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(err instanceof AppError ? err.statusCode : 500).json({});
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve) => server.once('listening', resolve));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const attempt = (spoofed: string) => fetch(`http://127.0.0.1:${port}/api/auth/login`, {
+      method: 'POST',
+      // The proxy appends the address it saw; the attacker controls everything before it.
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': `${spoofed}, 203.0.113.7` },
+      body: JSON.stringify({ username: 'alice', password: 'bad' }),
+    });
+    for (let i = 0; i < 3; i += 1) {
+      assert.equal((await attempt(`10.0.0.${i}`)).status, 401);
+    }
+    assert.equal((await attempt('10.0.0.99')).status, 429);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test('login rejects an invalid password without issuing a token', async () => {
   let tokenIssued = false;
   const service = createAuthService(createDependencies({
@@ -198,4 +237,21 @@ test('refreshSession issues a replacement token for the authenticated user', () 
 
   assert.deepEqual(result, { token: 'replacement-token' });
   assert.deepEqual(tokenUser, { id: 7, username: 'alice' });
+});
+
+test('logout revokes the caller\'s sign-in and refresh keeps the same sign-in id', () => {
+  const revoked: string[] = [];
+  const issuedFor: Array<string | undefined> = [];
+  const service = createAuthService(createDependencies({
+    generateToken: (_user, sessionId) => { issuedFor.push(sessionId); return 'signed-token'; },
+    revokeSession: (sessionId) => { revoked.push(sessionId); },
+  }));
+
+  service.refreshSession({ id: 1, username: 'alice' }, 'sign-in-1');
+  assert.deepEqual(issuedFor, ['sign-in-1']);
+
+  service.logout('sign-in-1');
+  // A legacy token without a sign-in id has nothing to revoke.
+  service.logout(undefined);
+  assert.deepEqual(revoked, ['sign-in-1']);
 });

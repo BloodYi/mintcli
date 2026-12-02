@@ -8,6 +8,40 @@ import { claudeRuntime } from '@/modules/providers/list/claude/claude-runtime.pr
 import type { IProviderRuntime } from '@/shared/interfaces.js';
 import type { AnyRecord } from '@/shared/types.js';
 
+const AUTH_ENV_KEY = /^(?:ANTHROPIC_(?:API_KEY|AUTH_TOKEN|BASE_URL|BEDROCK_BASE_URL|VERTEX_BASE_URL|FOUNDRY_[A-Z_]+)|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_(?:BEDROCK|VERTEX|FOUNDRY))$/;
+const AUTH_SETTING_KEYS = ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh'];
+type SettingSource = 'user' | 'project' | 'local';
+
+/** True when a settings file could replace the identity this run was bound to. Never writes the file. */
+export function settingsOverrideAuthorization(filePath: string) {
+  let parsed: unknown;
+  try { parsed = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')); } catch { return false; }
+  if (!parsed || typeof parsed !== 'object') return false;
+  const settings = parsed as AnyRecord;
+  if (AUTH_SETTING_KEYS.some(key => settings[key] !== undefined && settings[key] !== null && settings[key] !== '')) return true;
+  const env = settings.env && typeof settings.env === 'object' ? settings.env as AnyRecord : {};
+  return Object.keys(env).some(key => AUTH_ENV_KEY.test(key));
+}
+
+/**
+ * Loads user, project and local settings (CLAUDE.md, permissions, hooks, skills) like the CLI does,
+ * except a source whose settings would swap the bound subscription or API credential for another.
+ */
+export function safeSettingSources(configDir: string, cwd: string | undefined): SettingSource[] {
+  const files: [SettingSource, string | null][] = [
+    ['user', path.join(configDir, 'settings.json')],
+    ['project', cwd ? path.join(cwd, '.claude', 'settings.json') : null],
+    ['local', cwd ? path.join(cwd, '.claude', 'settings.local.json') : null],
+  ];
+  return files.flatMap(([source, file]) => {
+    if (file && settingsOverrideAuthorization(file)) {
+      console.warn(`[Claude] Skipping ${source} settings (${file}): it sets authorization that would replace the selected account.`);
+      return [];
+    }
+    return [source];
+  });
+}
+
 /** Used by the Claude provider to bind either one native identity or one API credential for the entire run. */
 export const claudeAccountRuntime: IProviderRuntime = {
   ...claudeRuntime,
@@ -29,7 +63,7 @@ export const claudeAccountRuntime: IProviderRuntime = {
         resolveResumeModel: async (_session, requested) => requested || model,
         getProviderModels: () => connectionService.apiModelCatalog(api.id),
         createQuery: ((input: AnyRecord) => factory({ ...input, options: { ...input.options,
-          model: input.options.model || model, settingSources: [],
+          model: input.options.model || model, settingSources: safeSettingSources(profile, input.options.cwd),
           env: { ...api.env, CLAUDE_CODE_ARTIFACT: '1', CLAUDE_CONFIG_DIR: profile,
             ANTHROPIC_BASE_URL: relay?.baseUrl || api.baseUrl!.replace(/\/v1$/, ''), ANTHROPIC_API_KEY: relay?.apiKey || api.apiKey!,
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1' },
@@ -44,7 +78,7 @@ export const claudeAccountRuntime: IProviderRuntime = {
         createQuery: ((input: AnyRecord) => {
           const native = factory({ ...input, options: { ...input.options, env: selected.env,
             // Authorization-bearing user/project settings cannot override the chosen subscription.
-            settingSources: [],
+            settingSources: safeSettingSources(selected.env.CLAUDE_CONFIG_DIR, input.options.cwd),
           } } as never);
           return new Proxy(native, { get(target, key) {
             if (key === Symbol.asyncIterator) return async function* () {

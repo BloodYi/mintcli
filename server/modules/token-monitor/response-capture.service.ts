@@ -29,7 +29,9 @@ export async function startResponseCapture(upstream: string, sessionId: string |
     const suffix = request.url.slice(prefix.length);
     // This listener is a per-turn relay to one fixed endpoint, never an open proxy.
     const isModelsRequest = request.method === 'GET' && /^\/models(?:\?|$)/.test(suffix);
-    if (!isModelsRequest && !/^\/responses(?:\/(?:compact|input_tokens))?(?:\?|$)/.test(suffix)) { reply.writeHead(404).end(); return; }
+    const isResponsesRequest = /^\/responses(?:\/(?:compact|input_tokens))?(?:\?|$)/.test(suffix);
+    const isImagesRequest = request.method === 'POST' && /^\/images\/(?:generations|edits)(?:\?|$)/.test(suffix);
+    if (!isModelsRequest && !isResponsesRequest && !isImagesRequest) { reply.writeHead(404).end(); return; }
     const controller = new AbortController();
     reply.on('close', () => { if (!reply.writableEnded) controller.abort(); });
     try {
@@ -70,8 +72,10 @@ export async function startResponseCapture(upstream: string, sessionId: string |
             itemIds: Array.isArray(data.output) ? data.output.map((item: { id?: unknown }) => item.id).filter((id: unknown) => typeof id === 'string').slice(0, 256) : [] });
         } catch { /* An unsupported provider event never changes the response stream. */ }
       };
+      // Image results can contain large base64 payloads. Forward them without inspecting or recording them.
+      const observeResponse = isResponsesRequest && response.ok;
       if (response.body) for await (const chunk of response.body) {
-        if (response.ok) {
+        if (observeResponse) {
           pending += decoder.decode(chunk, { stream: true });
           // Some Codex backends omit Content-Type. Sniff only the protocol prefix;
           // the original bytes still reach the CLI unchanged. Wait across split prefixes.
@@ -93,7 +97,7 @@ export async function startResponseCapture(upstream: string, sessionId: string |
         if (!reply.write(chunk)) await once(reply, 'drain', { signal: controller.signal });
       }
       pending += decoder.decode();
-      if (!oversized && response.ok) {
+      if (!oversized && observeResponse) {
         if (format === 'json') observe(pending);
         else if (format === 'sse' && pending.startsWith('data:')) observe(pending.slice(5).trim());
       }

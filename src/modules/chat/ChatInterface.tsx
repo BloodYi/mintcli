@@ -766,6 +766,8 @@ function ChatInterface({
           availablePermissionModes={availablePermissionModes}
           onSelectPermissionMode={selectPermissionMode}
           providerLabel={selectedProviderLabel}
+          provider={provider}
+          activeConnectionId={activeConnection?.id ?? null}
           supportsFastMode={supportsFastMode}
           fastMode={fastMode === true}
           fastModePending={fastModePending}

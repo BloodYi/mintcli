@@ -29,7 +29,7 @@ type MonitorUsageRow = {
 };
 
 /** Server snapshot for one session; configured and returned model identities remain separate. */
-type MonitorSnapshot = {
+export type MonitorSnapshot = {
   sessionId: string;
   provider: string;
   configuredModel: string | null;
@@ -58,15 +58,30 @@ type MonitorUpdate = { checkedAt: number; installedVersion: string; latestVersio
 
 type MonitorContextValue = { open: boolean; toggle: () => void; snapshot: MonitorSnapshot | null; warning: boolean };
 const MonitorContext = createContext<MonitorContextValue | null>(null);
-const count = (value: number) => value.toLocaleString();
 
-function TokenCounts({ tokens, native = false }: { tokens: MonitorTokens; native?: boolean }) {
+/** Exposes live session token monitor telemetry (tok/s, cache, breakdown) to composer widgets. */
+export function useTokenMonitor(): MonitorContextValue | null {
+  return useContext(MonitorContext);
+}
+const compactTokenCount = new Intl.NumberFormat(undefined, {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+});
+
+function TokenCounts({ tokens, native = false, count }: {
+  tokens: MonitorTokens;
+  native?: boolean;
+  count: (value: number) => string;
+}) {
   return <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3" aria-label="token 统计">
     {([['总计', tokens.total], [native ? '输入（原生）' : '输入（未缓存）', tokens.input], [native ? '输出（原生）' : '输出（含推理）', tokens.output], ['缓存读取', tokens.cacheRead], ['缓存写入', tokens.cacheWrite], [native ? '推理（原生）' : '推理（输出子集）', tokens.reasoning]] as const).map(([label, value]) => <div key={label} className="rounded-lg border border-border bg-muted/30 p-3"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 font-mono text-lg">{count(value)}</dd></div>)}
   </dl>;
 }
 
-function SessionModelBreakdown({ rows }: { rows: MonitorSessionModelUsage[] }) {
+function SessionModelBreakdown({ rows, count }: {
+  rows: MonitorSessionModelUsage[];
+  count: (value: number) => string;
+}) {
   if (!rows.length) return null;
   return (
     <details open={rows.length > 1} className="mt-3 rounded-lg border border-border bg-muted/20 p-3">
@@ -187,6 +202,9 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
   const [selection, setSelection] = useState<{ source: typeof sessionId; id: string } | null>(null);
   // Shares the single SessionHistory `/sessions` poll with ModelUsageOverview while the dialog is open.
   const [historyData, setHistoryData] = useState<MonitorSessionsPayload | null>(null);
+  // This display preference applies across inspected sessions while the monitor is mounted.
+  const [compactCounts, setCompactCounts] = useState(false);
+  const count = (value: number) => compactCounts ? compactTokenCount.format(value) : value.toLocaleString();
   const inspectedId = open && selection && selection.source === sessionId ? selection.id : sessionId;
   useEffect(() => {
     const listener = (event: Event) => {
@@ -244,7 +262,10 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
           {current?.alerts.map(alert => <p key={alert} role="alert" className="mb-2 text-sm text-amber-600">{alert}</p>)}
           {current?.status === 'unavailable' && <p role="status" className="mb-3 text-sm text-muted-foreground">{current.reason}</p>}
           {!current && !currentError && <p role="status">正在读取原始记录…</p>}
-          {current?.totals ? <><p className="mb-2 text-xs text-muted-foreground">{current.totalsScope === 'native' ? '原生累计快照' : current.totalsScope === 'session' ? '会话累计用量' : '最近记录用量（非完整会话）'} · 按提供商原始用量口径展示</p><TokenCounts tokens={current.totals} native={current.totalsScope === 'native'} />{!!current.modelUsage?.length && <SessionModelBreakdown rows={current.modelUsage} />}</> : current?.status === 'ok' && <p className="text-sm text-muted-foreground">原始记录尚未报告 token 用量。</p>}
+          {(current?.totals || !!current?.usage.length) && <button type="button" aria-pressed={compactCounts}
+            className="mb-2 rounded border border-border px-3 py-1 text-xs aria-pressed:bg-muted"
+            onClick={() => setCompactCounts(value => !value)}>缩写 Token 数量</button>}
+          {current?.totals ? <><p className="mb-2 text-xs text-muted-foreground">{current.totalsScope === 'native' ? '原生累计快照' : current.totalsScope === 'session' ? '会话累计用量' : '最近记录用量（非完整会话）'} · 按提供商原始用量口径展示</p><TokenCounts count={count} tokens={current.totals} native={current.totalsScope === 'native'} />{!!current.modelUsage?.length && <SessionModelBreakdown count={count} rows={current.modelUsage} />}</> : current?.status === 'ok' && <p className="text-sm text-muted-foreground">原始记录尚未报告 token 用量。</p>}
           {current?.usageNote && <p className="mt-2 text-xs text-muted-foreground">{current.usageNote}</p>}
           {current?.limited && <p className="mt-2 text-xs text-muted-foreground">回复正文仅读取最近 4 MiB，最多展示 30 条回复和 60 次用量；历史用量另行扫描完整记录。</p>}
           {!!current?.usage.length && <details className="mt-4"><summary className="cursor-pointer text-sm">{current.totalsScope === 'native' ? '原生累计快照' : '每次返回的 token 明细'}（{current.usage.length}）</summary><div className="mt-2 overflow-x-auto"><table className="w-full whitespace-nowrap text-left text-xs"><thead><tr>{['时间', '模型', '速度', '耗时', '输入', '输出', '缓存读', '缓存写', '推理', '总计'].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{current.usage.map((event, index) => <tr key={index} className="border-t border-border"><td className="p-2">{event.timestamp ? new Date(typeof event.timestamp === 'number' && event.timestamp < 1e12 ? event.timestamp * 1000 : event.timestamp).toLocaleTimeString() : '—'}</td><td className="max-w-40 truncate p-2 font-mono" title={event.model || event.requestedModel || ''}>{event.model || (event.requestedModel ? `${event.requestedModel}*` : '—')}</td><td className="p-2 font-mono text-emerald-700 dark:text-emerald-400">{formatTokenSpeed(event.tokensPerSec) || '—'}</td><td className="p-2 font-mono text-muted-foreground">{formatMonitorDuration(event.durationMs) || '—'}</td>{(['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'total'] as const).map(key => <td key={key} className="p-2 font-mono">{count(event.tokens[key])}</td>)}</tr>)}</tbody></table></div></details>}
@@ -253,7 +274,7 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
           {current?.status === 'ok' && !current.replies.length && <p className="text-sm text-muted-foreground">尚未记录到模型回复。</p>}
           {current && <p className="text-xs text-muted-foreground">更新于 {new Date(current.checkedAt).toLocaleTimeString()}</p>}
         </>}
-        <div className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground"><a href="https://github.com/Javis603/token-monitor" target="_blank" rel="noopener noreferrer" className="underline">Javis603/token-monitor</a> · <a href="https://github.com/junhoyeo/tokscale" target="_blank" rel="noopener noreferrer" className="underline">tokscale</a> · mintcli 适配版 v1.19.0{update && <> · 解析器 {update.installedVersion}<div className="mt-1 flex items-start gap-2"><p className="min-w-0 flex-1">{update.status !== 'ok' ? '上游版本检查暂不可用，稍后自动重试' : update.updateAvailable ? `发现上游新版本 ${update.latestVersion}，可更新适配器并检查接口兼容性` : `上游版本已检查：${update.latestVersion}`} · <a href={update.url} target="_blank" rel="noopener noreferrer" className="underline">查看更新</a></p><MonitorUpdater available={update.status === 'ok' && update.updateAvailable} /></div></>}</div>
+        <div className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground"><a href="https://github.com/Javis603/token-monitor" target="_blank" rel="noopener noreferrer" className="underline">Javis603/token-monitor</a> · <a href="https://github.com/junhoyeo/tokscale" target="_blank" rel="noopener noreferrer" className="underline">tokscale</a> · mintcli 适配版 v1.21.0{update && <> · 解析器 {update.installedVersion}<div className="mt-1 flex items-start gap-2"><p className="min-w-0 flex-1">{update.status !== 'ok' ? '上游版本检查暂不可用，稍后自动重试' : update.updateAvailable ? `发现上游新版本 ${update.latestVersion}，可更新适配器并检查接口兼容性` : `上游版本已检查：${update.latestVersion}`} · <a href={update.url} target="_blank" rel="noopener noreferrer" className="underline">查看更新</a></p><MonitorUpdater available={update.status === 'ok' && update.updateAvailable} /></div></>}</div>
       </DialogContent>
     </Dialog>
   </MonitorContext.Provider></ReplyModelProvider>;

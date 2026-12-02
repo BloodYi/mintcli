@@ -1623,12 +1623,30 @@ export type SidebarProjectListProps = SessionRowActions & {
 /**
  * The colour theme the user selected, persisted as the `theme` preference.
  *
- * `light` and `dark` pin the appearance; `system` follows the operating
- * system's light/dark setting and keeps following it while the app is open.
+ * The built-in modes and installed skins each resolve to a light or dark
+ * appearance. System-aware choices follow the operating system while open.
  * `system` is the default, and is also what an unrecognised stored value
  * resolves to.
  */
-export type ThemeMode = 'light' | 'dark' | 'system';
+export type ThemeMode = 'light' | 'dark' | 'system' | ThemeSkin;
+
+/** Names of the upstream skins available in the appearance picker and CSS. */
+export type ThemeSkin =
+  | 'bella'
+  | 'mygo'
+  | 'bewly-blue'
+  | 'doki-sakura'
+  | 'doki-miku'
+  | 'doki-rem'
+  | 'agy-google'
+  | 'agy-claude'
+  | 'agy-nebula'
+  | 'agy-everforest'
+  | 'agy-kanagawa'
+  | 'agy-bauhaus';
+
+/** Locally installed animated character packs that can be shown over the workspace. */
+export type AnimatedThemeId = 'bella' | 'mygo';
 
 /** The ordering applied to the project list, either alphabetically by name or by most recent activity, persisted alongside the user's appearance settings. */
 export type ProjectSortOrder = 'name' | 'date';

@@ -221,7 +221,7 @@ class ThinkTranslateEngineTests(TestCase):
                     translate_thinking_text(
                         text="Translate quota check.",
                         target_lang="zh-CN",
-                        account_id="user-a@example.com",
+                        account_id="agy-user@example.com",
                         model="gemini-4-hydrogen-medium",
                         agy_bin=str(fake_cli),
                         run_env={"PATH": "/usr/bin:/bin"},
@@ -231,7 +231,7 @@ class ThinkTranslateEngineTests(TestCase):
             self.assertEqual(ctx.exception.category, "quota_exhausted")
             self.assertTrue(ctx.exception.account_wide)
             # Account-wide cooldown blocks any model on that exhausted account immediately
-            self.assertIsNotNone(get_translate_cooldown_reason("user-a@example.com", "gemini-3.8-flash-low"))
+            self.assertIsNotNone(get_translate_cooldown_reason("agy-user@example.com", "gemini-3.8-flash-low"))
 
     def test_extracts_usage_duration_and_reported_model_from_stream_json(self) -> None:
         lines = [

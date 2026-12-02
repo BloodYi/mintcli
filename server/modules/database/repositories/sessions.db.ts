@@ -33,6 +33,49 @@ const SESSION_ROW_COLUMNS =
 
 const SQLITE_UTC_TIMESTAMP_REGEX = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 
+type CachedHandoffEntry = {
+  messages: NormalizedMessage[];
+  promptPrefix: string;
+  bytes: number;
+};
+
+const MAX_HANDOFF_CACHE_ENTRIES = 8;
+const MAX_HANDOFF_CACHE_BYTES = 128 * 1024 * 1024;
+let cachedHandoffDb: ReturnType<typeof getConnection> | null = null;
+const handoffCache = new Map<string, CachedHandoffEntry>();
+
+function syncHandoffCacheDb(db: ReturnType<typeof getConnection>): void {
+  if (cachedHandoffDb !== db) {
+    handoffCache.clear();
+    cachedHandoffDb = db;
+  }
+}
+
+function evictHandoffCache(): void {
+  let totalBytes = 0;
+  for (const entry of handoffCache.values()) {
+    totalBytes += entry.bytes;
+  }
+  for (const key of handoffCache.keys()) {
+    if (
+      handoffCache.size <= 1
+      || (totalBytes <= MAX_HANDOFF_CACHE_BYTES && handoffCache.size <= MAX_HANDOFF_CACHE_ENTRIES)
+    ) {
+      break;
+    }
+    totalBytes -= handoffCache.get(key)!.bytes;
+    handoffCache.delete(key);
+  }
+}
+
+function invalidateHandoffCache(sessionId?: string): void {
+  if (sessionId === undefined) {
+    handoffCache.clear();
+  } else {
+    handoffCache.delete(sessionId);
+  }
+}
+
 function normalizeTimestamp(value?: string): string | null {
   if (!value) return null;
 
@@ -353,23 +396,61 @@ export const sessionsDb = {
     ).run(sessionId);
   },
 
+  /** Fast index-only check for whether a session has a stored handoff snapshot. */
+  hasSessionHandoff(sessionId: string): boolean {
+    const db = getConnection();
+    syncHandoffCacheDb(db);
+    const exists = Boolean(
+      db.prepare('SELECT 1 FROM session_handoffs WHERE session_id = ?').get(sessionId),
+    );
+    if (!exists) {
+      handoffCache.delete(sessionId);
+    }
+    return exists;
+  },
+
   /** Used by Providers to restore the full transcript and first-turn context after a handoff. */
   getSessionHandoff(sessionId: string): { messages: NormalizedMessage[]; promptPrefix: string } | null {
-    const row = getConnection().prepare(
+    const db = getConnection();
+    syncHandoffCacheDb(db);
+    const cached = handoffCache.get(sessionId);
+    if (cached) {
+      // Confirm the row still exists via the primary key index before reusing the parsed blob.
+      if (db.prepare('SELECT 1 FROM session_handoffs WHERE session_id = ?').get(sessionId)) {
+        handoffCache.delete(sessionId);
+        handoffCache.set(sessionId, cached);
+        return { messages: cached.messages, promptPrefix: cached.promptPrefix };
+      }
+      handoffCache.delete(sessionId);
+      return null;
+    }
+    const row = db.prepare(
       'SELECT messages_json, prompt_prefix FROM session_handoffs WHERE session_id = ?'
     ).get(sessionId) as { messages_json: string; prompt_prefix: string } | undefined;
-    return row ? { messages: JSON.parse(row.messages_json) as NormalizedMessage[], promptPrefix: row.prompt_prefix } : null;
+    if (!row) return null;
+    const messages = JSON.parse(row.messages_json) as NormalizedMessage[];
+    handoffCache.set(sessionId, {
+      messages,
+      promptPrefix: row.prompt_prefix,
+      bytes: row.messages_json.length,
+    });
+    evictHandoffCache();
+    return { messages, promptPrefix: row.prompt_prefix };
   },
 
   /** Used by Providers to bound an older handoff prompt without modifying its full transcript or mapping. */
   setSessionHandoffPrompt(sessionId: string, promptPrefix: string): void {
-    getConnection().prepare('UPDATE session_handoffs SET prompt_prefix = ? WHERE session_id = ?')
+    const db = getConnection();
+    syncHandoffCacheDb(db);
+    db.prepare('UPDATE session_handoffs SET prompt_prefix = ? WHERE session_id = ?')
       .run(promptPrefix, sessionId);
+    invalidateHandoffCache(sessionId);
   },
 
   /** Used by Providers after reserving an idle session; the snapshot and engine change commit together. */
   switchSessionProvider(sessionId: string, provider: string, messages: NormalizedMessage[], promptPrefix: string): void {
     const db = getConnection();
+    syncHandoffCacheDb(db);
     db.transaction(() => {
       const previous = sessionsDb.getSessionById(sessionId);
       if (!previous) throw new Error('Session no longer exists');
@@ -386,6 +467,7 @@ export const sessionsDb = {
         model = NULL, effort = NULL, fast_mode = 0, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?`)
         .run(provider, sessionId);
     })();
+    invalidateHandoffCache(sessionId);
   },
 
   /**
@@ -399,6 +481,7 @@ export const sessionsDb = {
     promptPrefix: string,
   ): void {
     const db = getConnection();
+    syncHandoffCacheDb(db);
     db.transaction(() => {
       const previous = sessionsDb.getSessionById(sessionId);
       if (!previous) throw new Error('Session no longer exists');
@@ -421,6 +504,7 @@ export const sessionsDb = {
         updated_at = CURRENT_TIMESTAMP WHERE session_id = ?`)
         .run(sessionId);
     })();
+    invalidateHandoffCache(sessionId);
   },
 
   /**
@@ -761,6 +845,7 @@ export const sessionsDb = {
     const db = getConnection();
     const normalizedProjectPath = normalizeProjectPath(projectPath);
     db.prepare(`DELETE FROM sessions WHERE project_path = ?`).run(normalizedProjectPath);
+    invalidateHandoffCache();
   },
 
   getSessionName(sessionId: string, provider: string): string | null {
@@ -791,12 +876,14 @@ export const sessionsDb = {
 
   deleteSessionById(sessionId: string): boolean {
     const db = getConnection();
+    invalidateHandoffCache(sessionId);
     return db.prepare('DELETE FROM sessions WHERE session_id = ?').run(sessionId).changes > 0;
   },
 
   /** Used by the OpenCode synchronizer to remove indexed child sessions by their native id. */
   deleteSessionByProviderSessionId(providerSessionId: string, provider: string): boolean {
     const db = getConnection();
+    invalidateHandoffCache();
     return db
       .prepare('DELETE FROM sessions WHERE provider_session_id = ? AND provider = ?')
       .run(providerSessionId, provider).changes > 0;

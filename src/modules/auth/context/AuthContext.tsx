@@ -350,8 +350,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
   );
 
   const logout = useCallback(() => {
-    // JWT logout is client-side: the server endpoint does not maintain a
-    // revocation list, so clearing the session is the complete operation.
+    // The request captures the current token synchronously, so the local session
+    // can be cleared right away; a failed revocation must never block signing out.
+    if (!IS_PLATFORM) {
+      void api.auth.logout().catch(() => undefined);
+    }
     clearSession();
   }, [clearSession]);
 

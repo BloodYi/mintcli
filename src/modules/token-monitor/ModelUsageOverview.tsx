@@ -256,6 +256,8 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
   const [scope, setScope] = useState<ScopeMode>('all');
   // Controls ranking order across total tokens, generation speed (tok/s), output tokens, or session count.
   const [sortBy, setSortBy] = useState<SortMode>('tokens');
+  // Narrows the displayed model rows within the selected tool and attribution scope.
+  const [query, setQuery] = useState('');
 
   const providers = useMemo(
     () => [...new Set(data?.sessions.map(session => session.provider) || [])].sort(),
@@ -276,6 +278,7 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
           scope === 'reported' ? 'reported' : row.source;
         return {
           ...row,
+          displayName: row.model === UNATTRIBUTED_MODEL ? '未标注模型' : row.model,
           activeTokens,
           activeSessions,
           activeSource,
@@ -336,6 +339,10 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
 
   const globalSpeedLabel = formatTokenSpeed(computed.speed);
   const globalDurationLabel = formatMonitorDuration(computed.timedDurationMs);
+  const search = query.trim().toLowerCase();
+  const visibleRows = search
+    ? computed.rows.filter(row => row.displayName.toLowerCase().includes(search))
+    : computed.rows;
 
   return (
     <details open className="my-3 rounded-lg border border-border bg-muted/15 p-3" aria-label="全部模型用量与速度统计">
@@ -431,8 +438,16 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
         </label>
       </div>
 
+      <input
+        type="search"
+        aria-label="搜索模型用量"
+        placeholder="搜索模型名称"
+        value={query}
+        onChange={event => setQuery(event.target.value)}
+        className="mb-2.5 w-full rounded border border-border bg-background px-2 py-1.5 text-xs"
+      />
       <div className="max-h-64 space-y-2 overflow-y-auto pr-0.5">
-        {computed.rows.map(row => {
+        {visibleRows.map(row => {
           const badge = sourceBadge(row.activeSource);
           const speedText = formatTokenSpeed(row.speed);
           const metricVal =
@@ -447,8 +462,6 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
             computed.maxMetric > 0
               ? Math.max(2, Math.round((metricVal / computed.maxMetric) * 100))
               : 0;
-          const displayName = row.model === UNATTRIBUTED_MODEL ? '未标注模型' : row.model;
-
           return (
             <div
               key={row.model}
@@ -457,7 +470,7 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
               <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                   <span className="break-all font-mono font-semibold text-foreground">
-                    {displayName}
+                    {row.displayName}
                   </span>
                   <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${badge.className}`}>
                     {badge.text}
@@ -500,8 +513,8 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
             </div>
           );
         })}
-        {computed.rows.length === 0 && (
-          <p className="py-2 text-xs text-muted-foreground">当前筛选条件下暂无匹配的模型用量记录。</p>
+        {visibleRows.length === 0 && (
+          <p role="status" className="py-2 text-xs text-muted-foreground">当前筛选条件下暂无匹配的模型用量记录。</p>
         )}
       </div>
     </details>

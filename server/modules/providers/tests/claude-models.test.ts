@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { extractClaudeEventModel } from '@/modules/providers/list/claude/claude-models.provider.js';
+import {
+  buildClaudeModelsDefinition,
+  CLAUDE_PREDEFINED_MODELS,
+  extractClaudeEventModel,
+} from '@/modules/providers/list/claude/claude-models.provider.js';
 
 const SESSION_ID = 'session-1';
 
@@ -84,4 +88,60 @@ test('falls back to the message model when every content hit is a placeholder', 
     ),
     'claude-sonnet-5',
   );
+});
+
+test('buildClaudeModelsDefinition maps live SDK models and attaches effort levels per model', () => {
+  const catalog = buildClaudeModelsDefinition([
+    {
+      value: 'default',
+      displayName: 'Default (recommended)',
+      description: 'Opus 5.5 · Best for everyday, complex tasks',
+      supportsEffort: true,
+      supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    {
+      value: 'haiku',
+      displayName: 'Haiku 5.5',
+      description: 'Fastest for quick answers',
+      supportsEffort: true,
+      supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    },
+    {
+      value: 'claude-haiku-4-5-20251001',
+      displayName: 'Haiku 4.5',
+      description: 'Fastest for quick answers',
+    },
+    {
+      value: 'claude-opus-4-6',
+      displayName: 'Opus 4.6',
+      supportsEffort: true,
+      supportedEffortLevels: ['low', 'medium', 'high', 'max'],
+    },
+  ]);
+
+  assert.equal(catalog.DEFAULT, 'default');
+  assert.equal(catalog.ACCOUNT_SCOPED, true);
+  assert.deepEqual(
+    catalog.OPTIONS.map((item) => item.value),
+    ['default', 'haiku', 'claude-haiku-4-5-20251001', 'claude-opus-4-6'],
+  );
+  assert.deepEqual(
+    catalog.OPTIONS[1]?.effort?.values.map((v) => v.value),
+    ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'],
+  );
+  assert.equal(catalog.OPTIONS[2]?.effort, undefined);
+  assert.deepEqual(
+    catalog.OPTIONS[3]?.effort?.values.map((v) => v.value),
+    ['low', 'medium', 'high', 'max'],
+  );
+});
+
+test('CLAUDE_PREDEFINED_MODELS excludes removed aliases and includes current models with effort', () => {
+  const values = CLAUDE_PREDEFINED_MODELS.OPTIONS.map((item) => item.value);
+  for (const removed of ['best', 'sonnet[1m]', 'opus[1m]', 'opusplan']) {
+    assert.ok(!values.includes(removed), `expected ${removed} to be removed`);
+  }
+  assert.equal(CLAUDE_PREDEFINED_MODELS.OPTIONS.find((item) => item.value === 'fable')?.label, 'Fable 5.2');
+  assert.equal(CLAUDE_PREDEFINED_MODELS.OPTIONS.find((item) => item.value === 'opus')?.label, 'Opus 5.5');
+  assert.ok(CLAUDE_PREDEFINED_MODELS.OPTIONS.find((item) => item.value === 'haiku')?.effort?.values.length);
 });

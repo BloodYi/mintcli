@@ -125,6 +125,12 @@ function createRouteHandler(
     try {
       await operation(request, response);
     } catch (error) {
+      // The client may already be gone (e.g. it aborted while the file was opening);
+      // there is nobody left to answer and writing would throw again.
+      if (response.headersSent || response.destroyed) {
+        if (!response.writableEnded) response.destroy();
+        return;
+      }
       if (error instanceof AppError) {
         response.status(error.statusCode).json({ error: error.message });
         return;
@@ -168,6 +174,12 @@ export function createFileTreeRouter(
   router.get('/projects/:projectId/files/content', createRouteHandler(async (request, response) => {
     const filePath = readRequiredString(request.query.path, 'path', 'Invalid file path');
     const file = await services.openFile(readProjectId(request), filePath);
+    // pipeline() throws synchronously into a destroyed response and would never
+    // take ownership of the stream, leaking its file descriptor.
+    if (response.destroyed) {
+      file.stream.destroy();
+      return;
+    }
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
     if (shouldForceAttachmentDownload(filePath, file.contentType)) {

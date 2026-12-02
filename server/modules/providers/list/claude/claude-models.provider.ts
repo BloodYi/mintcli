@@ -1,7 +1,12 @@
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { query } from '@anthropic-ai/claude-agent-sdk';
 
+import { claudeAccounts } from '@/modules/claude-accounts/index.js';
 import { sessionsDb } from '@/modules/database/index.js';
 import { connectionService } from '@/modules/codex-connections/index.js';
+import { resolveManagedCli } from '@/shared/index.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
   ProviderCurrentActiveModel,
@@ -27,142 +32,214 @@ const ULTRACODE_EFFORT_OPTION = {
   description: 'Highest effort plus standing workflow orchestration.',
 };
 
+const FULL_EFFORT_WITH_ULTRACODE = {
+  default: 'medium',
+  values: [
+    { value: 'low' },
+    { value: 'medium' },
+    { value: 'high' },
+    { value: 'xhigh' },
+    { value: 'max' },
+    ULTRACODE_EFFORT_OPTION,
+  ],
+};
+
+const FOUR_LEVEL_EFFORT = {
+  default: 'medium',
+  values: [
+    { value: 'low' },
+    { value: 'medium' },
+    { value: 'high' },
+    { value: 'max' },
+  ],
+};
+
 export const CLAUDE_PREDEFINED_MODELS: ProviderModelsDefinition = {
   OPTIONS: [
     {
       value: 'default',
       label: 'Default (recommended)',
-      description: 'Use the recommended model for your Claude account and deployment.',
-      effort: {
-        default: 'high',
-        values: [
-          { value: 'low' },
-          { value: 'medium' },
-          { value: 'high' },
-          { value: 'max' },
-        ],
-      },
-    },
-    {
-      value: 'best',
-      label: 'Best available',
-      description: 'Use Fable 5 when available, otherwise the latest Opus model.',
-      effort: {
-        default: 'high',
-        values: [
-          { value: 'low' },
-          { value: 'medium' },
-          { value: 'high' },
-          { value: 'xhigh' },
-          { value: 'max' },
-          ULTRACODE_EFFORT_OPTION,
-        ],
-      },
-    },
-    {
-      value: 'fable',
-      label: 'Fable 5',
-      description: 'Most capable Claude model for the hardest, longest-running tasks.',
-      effort: {
-        default: 'high',
-        values: [
-          { value: 'low' },
-          { value: 'medium' },
-          { value: 'high' },
-          { value: 'xhigh' },
-          { value: 'max' },
-          ULTRACODE_EFFORT_OPTION,
-        ],
-      },
-    },
-    {
-      value: 'sonnet',
-      label: 'Sonnet',
-      description: 'Latest Sonnet model for everyday coding tasks.',
-      effort: {
-        default: 'high',
-        values: [
-          { value: 'low' },
-          { value: 'medium' },
-          { value: 'high' },
-          { value: 'xhigh' },
-          { value: 'max' },
-          ULTRACODE_EFFORT_OPTION,
-        ],
-      },
-    },
-    {
-      value: 'sonnet[1m]',
-      label: 'Sonnet (1M context)',
-      description: 'Latest Sonnet model with a 1M context window.',
-      effort: {
-        default: 'high',
-        values: [
-          { value: 'low' },
-          { value: 'medium' },
-          { value: 'high' },
-          { value: 'xhigh' },
-          { value: 'max' },
-          ULTRACODE_EFFORT_OPTION,
-        ],
-      },
+      description: 'Opus 5.5 · Best for everyday, complex tasks',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
     },
     {
       value: 'opus',
-      label: 'Opus',
-      description: 'Latest Opus model for complex reasoning and coding tasks.',
-      effort: {
-        default: 'high',
-        values: [
-          { value: 'low' },
-          { value: 'medium' },
-          { value: 'high' },
-          { value: 'xhigh' },
-          { value: 'max' },
-          ULTRACODE_EFFORT_OPTION,
-        ],
-      },
+      label: 'Opus 5.5',
+      description: 'For complex work and everyday tasks',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
     },
     {
-      value: 'opus[1m]',
-      label: 'Opus (1M context)',
-      description: 'Latest Opus model with a 1M context window.',
-      effort: {
-        default: 'high',
-        values: [
-          { value: 'low' },
-          { value: 'medium' },
-          { value: 'high' },
-          { value: 'xhigh' },
-          { value: 'max' },
-          ULTRACODE_EFFORT_OPTION,
-        ],
-      },
+      value: 'sonnet',
+      label: 'Sonnet 5.5',
+      description: 'Most efficient for simpler tasks',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
+    },
+    {
+      value: 'fable',
+      label: 'Fable 5.2',
+      description: 'For your toughest challenges',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
     },
     {
       value: 'haiku',
-      label: 'Haiku',
-      description: 'Fast and efficient Claude model for simple tasks.',
+      label: 'Haiku 5.5',
+      description: 'Fastest for quick answers',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
     },
     {
-      value: 'opusplan',
-      label: 'Opus Plan',
-      description: 'Use Opus while planning, then switch to Sonnet for execution.',
-      effort: {
-        default: 'high',
-        values: [
-          { value: 'low' },
-          { value: 'medium' },
-          { value: 'high' },
-          { value: 'xhigh' },
-          { value: 'max' },
-          ULTRACODE_EFFORT_OPTION,
-        ],
-      },
+      value: 'claude-fable-5-1',
+      label: 'Fable 5.1',
+      description: 'Most capable for your hardest and longest-running tasks',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
+    },
+    {
+      value: 'claude-haiku-4-5-20251001',
+      label: 'Haiku 4.5',
+      description: 'Fastest for quick answers',
+    },
+    {
+      value: 'claude-sonnet-5',
+      label: 'Sonnet 5',
+      description: 'Efficient for routine tasks',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
+    },
+    {
+      value: 'claude-opus-5',
+      label: 'Opus 5',
+      description: 'Best for everyday, complex tasks',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
+    },
+    {
+      value: 'claude-fable-5',
+      label: 'Fable 5',
+      description: 'Most capable for your hardest and longest-running tasks',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
+    },
+    {
+      value: 'claude-opus-4-8',
+      label: 'Opus 4.8',
+      description: 'Best for everyday, complex tasks',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
+    },
+    {
+      value: 'claude-opus-4-7',
+      label: 'Opus 4.7',
+      description: 'Best for everyday, complex tasks',
+      effort: FULL_EFFORT_WITH_ULTRACODE,
+    },
+    {
+      value: 'claude-opus-4-6',
+      label: 'Opus 4.6',
+      description: 'Best for everyday, complex tasks',
+      effort: FOUR_LEVEL_EFFORT,
+    },
+    {
+      value: 'claude-sonnet-4-6',
+      label: 'Sonnet 4.6',
+      description: 'Efficient for routine tasks',
+      effort: FOUR_LEVEL_EFFORT,
     },
   ],
   DEFAULT: 'default',
 };
+
+export type ClaudeSdkModelInfo = {
+  value?: string;
+  displayName?: string;
+  description?: string;
+  supportsEffort?: boolean;
+  supportedEffortLevels?: string[];
+};
+
+const LIVE_MODELS_TTL_MS = 5 * 60 * 1000;
+const LIVE_MODELS_TIMEOUT_MS = 10_000;
+const liveModelsCache = new Map<string, { expiresAt: number; catalog: ProviderModelsDefinition }>();
+const liveModelsJobs = new Map<string, Promise<ProviderModelsDefinition>>();
+
+export function buildClaudeModelsDefinition(
+  supportedModels: readonly ClaudeSdkModelInfo[],
+): ProviderModelsDefinition {
+  const options: ProviderModelOption[] = [];
+  const seen = new Set<string>();
+  for (const item of supportedModels) {
+    const value = typeof item?.value === 'string' ? item.value.trim() : '';
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    const label = typeof item.displayName === 'string' && item.displayName.trim()
+      ? item.displayName.trim()
+      : value;
+    const description = typeof item.description === 'string' && item.description.trim()
+      ? item.description.trim()
+      : undefined;
+    const levels = item.supportsEffort && Array.isArray(item.supportedEffortLevels)
+      ? item.supportedEffortLevels
+        .map((level) => (typeof level === 'string' ? level.trim().toLowerCase() : ''))
+        .filter(Boolean)
+      : [];
+    const option: ProviderModelOption = {
+      value,
+      label,
+      ...(description ? { description } : {}),
+    };
+    if (levels.length > 0) {
+      const effortValues = levels.map((level) => ({ value: level }));
+      if (levels.includes('xhigh')) {
+        effortValues.push(ULTRACODE_EFFORT_OPTION);
+      }
+      const defaultEffort = levels.includes('medium')
+        ? 'medium'
+        : levels.includes('high')
+          ? 'high'
+          : levels[0];
+      option.effort = {
+        default: defaultEffort,
+        values: effortValues,
+      };
+    }
+    options.push(option);
+  }
+  if (options.length === 0) {
+    return CLAUDE_PREDEFINED_MODELS;
+  }
+  const defaultValue = options.some((opt) => opt.value === 'default')
+    ? 'default'
+    : options[0].value;
+  return {
+    ACCOUNT_SCOPED: true,
+    OPTIONS: options,
+    DEFAULT: defaultValue,
+  };
+}
+
+async function fetchLiveClaudeModels(accountId: string, env: Record<string, string>): Promise<ProviderModelsDefinition> {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'claude-models-'));
+  let queryInstance: ReturnType<typeof query> | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const cliPath = process.env.CLAUDE_CLI_PATH || resolveManagedCli('claude') || undefined;
+    queryInstance = query({
+      prompt: '',
+      options: {
+        cwd: tmpDir,
+        persistSession: false,
+        ...(cliPath ? { pathToClaudeCodeExecutable: cliPath } : {}),
+        env,
+      },
+    });
+    const supportedModels = await Promise.race([
+      queryInstance.supportedModels(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Claude supportedModels timed out')), LIVE_MODELS_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+    return buildClaudeModelsDefinition(supportedModels as ClaudeSdkModelInfo[]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    try { queryInstance?.close(); } catch { /* Already closed. */ }
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
 
 export const findClaudeModelOption = (model: string | undefined | null): ProviderModelOption | null => {
   const normalizedModel = typeof model === 'string' ? model.trim() : '';
@@ -281,18 +358,54 @@ export class ClaudeProviderModels implements IProviderModels {
   async getSupportedModels(): Promise<ProviderModelsDefinition> {
     const api = connectionService.apiForAgent('claude');
     if (api) return connectionService.apiModelCatalog(api.id);
-    // claude creates a new jsonl file as a separate session for this request.
-    // As a result, it lists the workspace where this is invoked when it shouldn't.
-    //
-    // Disabled for now:
-    // const queryInstance = query({
-    //   prompt: 'Get supported models',
-    //   options: buildClaudeQueryOptions(),
-    // });
-    // const supportedModels = await queryInstance.supportedModels();
-    // queryInstance.close();
-    // return buildClaudeModelsDefinition(supportedModels);
-    return CLAUDE_PREDEFINED_MODELS;
+    if (process.env.NODE_ENV === 'test' || process.env.CLAUDE_DISABLE_LIVE_MODELS === '1') {
+      return CLAUDE_PREDEFINED_MODELS;
+    }
+    let activeAccountId = '';
+    let env: Record<string, string> | null = null;
+    try {
+      const listed = claudeAccounts.list();
+      const active = listed.accounts.find((item) => item.id === listed.activeId);
+      if (active?.authorized) {
+        activeAccountId = active.id;
+        env = claudeAccounts.env(active.id);
+      }
+    } catch {
+      return CLAUDE_PREDEFINED_MODELS;
+    }
+    if (!activeAccountId || !env) {
+      return CLAUDE_PREDEFINED_MODELS;
+    }
+    // Key by the subscription, not the file's mtime: the CLI rewrites the credentials on every
+    // token refresh, which would otherwise re-run the (slow) live probe every few hours.
+    let credStamp = '0';
+    try {
+      const oauth = JSON.parse(await readFile(path.join(env.CLAUDE_CONFIG_DIR, '.credentials.json'), 'utf8'))?.claudeAiOauth;
+      credStamp = `${oauth?.subscriptionType ?? ''}:${oauth?.rateLimitTier ?? ''}`;
+    } catch { /* Missing or unreadable credentials keep the default stamp. */ }
+    const cacheKey = `${activeAccountId}:${credStamp}`;
+    const cached = liveModelsCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.catalog;
+    }
+    const inflight = liveModelsJobs.get(cacheKey);
+    if (inflight) {
+      return inflight;
+    }
+    const job = fetchLiveClaudeModels(activeAccountId, env)
+      .then((catalog) => {
+        liveModelsCache.set(cacheKey, { expiresAt: Date.now() + LIVE_MODELS_TTL_MS, catalog });
+        return catalog;
+      })
+      .catch((error) => {
+        console.warn('[Claude Models] Live supportedModels probe failed, using fallback catalog:', error instanceof Error ? error.message : error);
+        return cached?.catalog ?? CLAUDE_PREDEFINED_MODELS;
+      })
+      .finally(() => {
+        liveModelsJobs.delete(cacheKey);
+      });
+    liveModelsJobs.set(cacheKey, job);
+    return job;
   }
 
   async getCurrentActiveModel(sessionId?: string): Promise<ProviderCurrentActiveModel> {

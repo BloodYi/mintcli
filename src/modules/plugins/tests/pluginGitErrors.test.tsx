@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 
 import '@/modules/i18n';
+import { AgyApiConnectionProvider, useAgyApiConnection } from '@/modules/antigravity';
 import { PluginsProvider, usePlugins } from '@/modules/plugins/context/PluginsContext';
 import PluginSettingsTab from '@/modules/plugins/PluginSettingsTab';
+import { UiPreferencesProvider, useUiPreferences } from '@/shared/context/UiPreferencesContext';
 import type { Plugin } from '@/shared/types';
+import { resetUserPreferences, writeUserPreference } from '@/shared/userSettings';
 
 type StubbedReply = { status: number; body: unknown };
 
@@ -53,10 +56,26 @@ function stubPluginsApi(replies: Record<string, StubbedReply>) {
 }
 
 function renderPluginSettings() {
+  function ChatPreferencesProbe() {
+    const { setUsingApiConnection } = useAgyApiConnection();
+    const { showThinking } = useUiPreferences();
+    return (
+      <>
+        <button onClick={() => setUsingApiConnection(true)}>Use an API connection</button>
+        <output aria-label="Thinking visibility">{String(showThinking)}</output>
+      </>
+    );
+  }
+
   render(
-    <PluginsProvider>
-      <PluginSettingsTab />
-    </PluginsProvider>,
+    <UiPreferencesProvider>
+      <AgyApiConnectionProvider>
+        <PluginsProvider>
+          <ChatPreferencesProbe />
+          <PluginSettingsTab />
+        </PluginsProvider>
+      </AgyApiConnectionProvider>
+    </UiPreferencesProvider>,
   );
 }
 
@@ -134,7 +153,7 @@ describe('PluginsContext reads the structured error envelope of every plugin cal
     });
     renderPluginSettings();
 
-    fireEvent.click(await screen.findByRole('checkbox', { name: 'Disable Private Demo' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Disable Private Demo' }));
 
     expect(await screen.findByText(message)).toBeTruthy();
   });
@@ -149,5 +168,60 @@ describe('PluginsContext reads the structured error envelope of every plugin cal
 
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.pluginsError).toBe(message);
+  });
+});
+
+describe('Settings > Plugins displays the installed inventory and the AGY controls', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetUserPreferences();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('puts AGY above all installed plugins, including disabled ones, and omits recommendations', async () => {
+    stubPluginsApi({
+      '/api/plugins': { status: 200, body: { plugins: [{ ...installedPlugin, enabled: false }] } },
+      '/api/antigravity/agy-fast/status': { status: 200, body: { installed: false } },
+    });
+    renderPluginSettings();
+
+    expect(await screen.findByRole('switch', { name: 'Enable Private Demo' })).toBeTruthy();
+    expect(screen.getAllByRole('heading', { level: 4 }).map(({ textContent }) => textContent)).toEqual([
+      'AGY plugins',
+      'Installed plugins',
+    ]);
+    expect(screen.queryByText('Project Stats')).toBeNull();
+    expect(screen.queryByText('Token Cost Calculator')).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'agy-fast' })).toBeNull();
+  });
+
+  it('opens AGY switches from settings and keeps native-only controls disabled for API connections', async () => {
+    writeUserPreference('uiPreferences', { showThinking: false, agyThinkTranslate: false }, false);
+    stubPluginsApi({
+      '/api/plugins': { status: 200, body: { plugins: [] } },
+      '/api/antigravity/agy-fast/status': {
+        status: 200,
+        body: { installed: true, installed_version: '1.2.3', auto_update_enabled: true, adapted_tools: [] },
+      },
+    });
+    renderPluginSettings();
+
+    const fast = await screen.findByRole<HTMLInputElement>('switch', { name: 'agy-fast' });
+    const claude = screen.getByRole<HTMLInputElement>('switch', { name: 'Claude → agy' });
+    const thinking = screen.getByRole<HTMLInputElement>('switch', { name: 'Thinking translation' });
+    expect(fast.disabled).toBe(false);
+    expect(claude.disabled).toBe(false);
+    expect(screen.getByLabelText('Thinking visibility').textContent).toBe('false');
+    fireEvent.click(thinking);
+    expect(thinking.checked).toBe(true);
+    expect(screen.getByLabelText('Thinking visibility').textContent).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Use an API connection' }));
+    expect(fast.disabled).toBe(true);
+    expect(claude.disabled).toBe(true);
+    expect(thinking.disabled).toBe(false);
   });
 });

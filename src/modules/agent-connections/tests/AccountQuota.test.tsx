@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AccountQuota } from '@/modules/agent-connections/AccountQuota';
 import { api } from '@/shared/api';
-vi.mock('@/shared/api', () => ({ api: { agentConnections: { quota: vi.fn() }, codexConnections: { consumeReset: vi.fn() } }, readApiJson: async (response: Response) => response.json() }));
+vi.mock('@/shared/api', () => ({ api: { agentConnections: { quota: vi.fn(), claudeResetStatus: vi.fn(), useClaudeReset: vi.fn() }, codexConnections: { consumeReset: vi.fn() } }, readApiJson: async (response: Response) => response.json() }));
 vi.mock('@/modules/egress', () => ({ EgressButton: () => null }));
 vi.mock('@/modules/token-monitor', () => ({ MonitorButton: () => null }));
 beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); });
@@ -92,12 +92,58 @@ it('preserves collapse preferences and restores reset times when expanded', asyn
 });
 
 
-it('opens official Claude reset controls only for Claude accounts',async()=>{
-  vi.mocked(api.agentConnections.quota).mockImplementation(async id=>Response.json({connectionId:id,windows:[]}));
-  const view=render(<AccountQuota id="claude:fixture"/>);
-  expect(screen.getByRole('link',{name:'使用重置卡 ↗'}).getAttribute('href')).toBe('https://claude.ai/settings/usage');
-  view.rerender(<AccountQuota id="antigravity:fixture"/>);
-  expect(screen.queryByRole('link',{name:'使用重置卡 ↗'})).toBeNull();
+const claudeGrant = (id: string, left: number, extra: Record<string, unknown> = {}) => ({ id, label: 'Free limit reset', resetsLeft: left, resetsTotal: left, endsAt: '2030-02-16T04:59:00Z', clears: ['five_hour', 'seven_day'], paused: false, usableNow: true, useRequiresLimit: false, type: 'full', unavailableReason: null, ...extra });
+const claudeStatus = (accountId: string, extra: Record<string, unknown> = {}) => ({ accountId, eligible: true, ineligibleReason: null, atLimit: false, grants: [claudeGrant('free_reset_nov', 2), claudeGrant('free_reset_oct', 1)], nextGrantId: 'free_reset_nov', availableCount: 3, cooldownUntil: null, weeklyResetsAt: null, ...extra });
+
+it('uses a Claude reset card in place, only after confirmation, with the official next grant', async () => {
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  vi.mocked(api.agentConnections.claudeResetStatus).mockImplementation(async id => Response.json(claudeStatus(id)));
+  vi.mocked(api.agentConnections.useClaudeReset).mockResolvedValue(Response.json({ accountId: 'fixture', result: 'reset', reason: null, resetsLeft: 1, cleared: ['five_hour', 'seven_day'] }));
+  render(<AccountQuota id="claude:fixture" />);
+  expect(screen.queryByRole('link', { name: '使用重置卡 ↗' })).toBeNull();
+  fireEvent.click(await screen.findByRole('button', { name: '使用重置卡（3）' }));
+  const dialog = await screen.findByRole('dialog');
+  expect(within(dialog).getAllByText('Free limit reset')).toHaveLength(2);
+  expect(within(dialog).getByText('将使用')).toBeTruthy();
+  expect(api.agentConnections.useClaudeReset).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认使用一张' }));
+  await screen.findByText(/重置成功，正在刷新额度。已恢复：5 小时、7 天。/);
+  expect(api.agentConnections.useClaudeReset).toHaveBeenCalledWith('fixture', 'free_reset_nov', expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/));
+  expect(api.agentConnections.quota).toHaveBeenLastCalledWith('claude:fixture', true);
+});
+
+it('reuses the Claude reset request id after an unconfirmed result so a retry cannot consume twice', async () => {
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  vi.mocked(api.agentConnections.claudeResetStatus).mockImplementation(async id => Response.json(claudeStatus(id)));
+  vi.mocked(api.agentConnections.useClaudeReset)
+    .mockRejectedValueOnce(new Error('network'))
+    .mockResolvedValueOnce(Response.json({ accountId: 'fixture', result: 'already_used', reason: null, resetsLeft: 1, cleared: [] }));
+  render(<AccountQuota id="claude:fixture" />);
+  fireEvent.click(await screen.findByRole('button', { name: '使用重置卡（3）' }));
+  fireEvent.click(await screen.findByRole('button', { name: '确认使用一张' }));
+  await screen.findByText(/暂未确认结果/);
+  fireEvent.click(screen.getByRole('button', { name: '确认使用一张' }));
+  await screen.findByText('这次重置已处理，请刷新额度查看。');
+  const [first, second] = vi.mocked(api.agentConnections.useClaudeReset).mock.calls;
+  expect(second[2]).toBe(first[2]);
+});
+
+it('explains why a Claude reset card cannot be used and keeps confirmation disabled', async () => {
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  vi.mocked(api.agentConnections.claudeResetStatus).mockImplementation(async id => Response.json(claudeStatus(id, { grants: [claudeGrant('g', 1, { usableNow: false, useRequiresLimit: true, unavailableReason: 'needs_limit' })], nextGrantId: 'g', availableCount: 1 })));
+  render(<AccountQuota id="claude:fixture" />);
+  fireEvent.click(await screen.findByRole('button', { name: '使用重置卡（1）' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('未达到上限');
+  expect((screen.getByRole('button', { name: '确认使用一张' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(api.agentConnections.useClaudeReset).not.toHaveBeenCalled();
+});
+
+it('does not offer the Claude reset control to other providers', async () => {
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  render(<AccountQuota id="antigravity:fixture" />);
+  await screen.findByRole('button', { name: '刷新额度' });
+  expect(screen.queryByRole('button', { name: /使用重置卡/ })).toBeNull();
+  expect(api.agentConnections.claudeResetStatus).not.toHaveBeenCalled();
 });
 
 

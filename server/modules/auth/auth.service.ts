@@ -21,7 +21,8 @@ type AuthDependencies = {
   };
   hashPassword(password: string): Promise<string>;
   comparePassword(password: string, passwordHash: string): Promise<boolean>;
-  generateToken(user: AuthUser): string;
+  generateToken(user: AuthUser, sessionId?: string): string;
+  revokeSession(sessionId: string): void;
 };
 
 function numericUserId(userId: number | bigint): number {
@@ -140,7 +141,7 @@ export function createAuthService(dependencies: AuthDependencies) {
       return { user };
     },
 
-    refreshSession(user: unknown) {
+    refreshSession(user: unknown, sessionId?: string) {
       if (
         typeof user !== 'object'
         || user === null
@@ -155,10 +156,15 @@ export function createAuthService(dependencies: AuthDependencies) {
         });
       }
 
-      return { token: dependencies.generateToken(user as AuthUser) };
+      // Same sign-in id, so logging out later also covers this refreshed token.
+      return { token: dependencies.generateToken(user as AuthUser, sessionId) };
     },
 
-    logout() {
+    logout(sessionId?: string) {
+      // Tokens issued before session ids existed carry none; they simply expire.
+      if (sessionId) {
+        dependencies.revokeSession(sessionId);
+      }
       return { success: true, message: 'Logged out successfully' };
     },
   };

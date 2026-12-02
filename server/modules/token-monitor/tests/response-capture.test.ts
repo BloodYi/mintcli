@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+
 import { startResponseCapture, readResponseCapture } from '../response-capture.service.js';
 
 test('relay forwards GET models and its query while rejecting other routes and methods', async () => {
@@ -29,6 +30,52 @@ test('relay forwards GET models and its query while rejecting other routes and m
     assert.deepEqual(calls, ['/backend/models?client_version=0.160.1']);
   } finally {
     await capture.close(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});
+
+test('relay forwards Codex image POSTs with their credentials and bytes without recording image results', async () => {
+  const sessionId = randomUUID();
+  const input = JSON.stringify({ model: 'gpt-image-2', prompt: 'private prompt' });
+  const output = JSON.stringify({ object: 'response', id: 'image-not-a-chat-response', data: [{ b64_json: 'image-bytes' }] });
+  const calls: string[] = [];
+  const upstream = createServer(async (req, res) => {
+    calls.push(req.url!);
+    assert.equal(req.method, 'POST');
+    assert.equal(req.headers.authorization, 'Bearer image-test-auth');
+    assert.equal(req.headers['chatgpt-account-id'], 'test-workspace');
+    assert.equal(req.headers['x-codex-image-turn-id'], 'test-turn');
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    assert.equal(body, input);
+    res.writeHead(200, { 'content-type': 'application/json', 'x-codex-imagegen-request-id': 'test-request' });
+    res.end(output);
+  });
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  const capture = await startResponseCapture(`http://127.0.0.1:${(upstream.address() as { port: number }).port}/backend`, sessionId);
+  try {
+    const request = {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer image-test-auth',
+        'chatgpt-account-id': 'test-workspace',
+        'x-codex-image-turn-id': 'test-turn',
+        'content-type': 'application/json',
+      },
+      body: input,
+    };
+    for (const suffix of ['/images/generations', '/images/edits?client=test']) {
+      const response = await fetch(capture.baseUrl + suffix, request);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('x-codex-imagegen-request-id'), 'test-request');
+      assert.equal(await response.text(), output);
+    }
+    assert.equal((await fetch(capture.baseUrl + '/images/generations')).status, 404);
+    assert.equal((await fetch(capture.baseUrl + '/images/edits/extra', request)).status, 404);
+    assert.deepEqual(calls, ['/backend/images/generations', '/backend/images/edits?client=test']);
+    assert.deepEqual((await readResponseCapture(sessionId)).map(record => record.kind), ['turn']);
+  } finally {
+    await capture.close(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
+    await rm(path.join(os.homedir(), '.claude-code-ui/token-monitor', sessionId + '.jsonl'), { force: true });
   }
 });
 

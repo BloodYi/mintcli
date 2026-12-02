@@ -662,7 +662,7 @@ export function useSessionStore() {
           const shiftedWhileFetching = (
             data.total !== expectedTotal
             || olderMerge.overlapLength > 0
-            || !olderPagePrecedesCachedHistory(data.messages, cachedMessages)
+            || (attempt === 0 && !olderPagePrecedesCachedHistory(data.messages, cachedMessages))
           );
 
           if (shiftedWhileFetching) {

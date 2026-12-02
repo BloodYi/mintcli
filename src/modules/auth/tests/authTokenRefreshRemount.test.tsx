@@ -193,6 +193,8 @@ test('signing out after a token rotation still shows the login screen without a 
   assert.equal(localStorage.getItem('auth-token'), null);
   assert.equal(seenToken, null);
   assert.equal(loadingPasses, 1);
+  // Signing out also revokes the session server-side, not only in this browser.
+  assert.ok(requestedPaths.includes('/api/auth/logout'));
 });
 
 test('a language change after sign-in does not re-run the auth bootstrap', async () => {

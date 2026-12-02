@@ -1,8 +1,6 @@
-import { ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, Languages, Loader2, RefreshCw, Rocket, Settings2, Shield, SlidersHorizontal, SquarePen, Zap } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Puzzle, SlidersHorizontal, SquarePen } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
-
-import { formatThinkTranslateAccountLabel, useAgyFastStatus, useThinkTranslateConfig } from '@/modules/antigravity';
 
 import type { AgentConnectionChoice, AppTab, LLMProvider, Project, ProjectSession } from '@/shared/types';
 import { LLMProviderLogo } from '@/shared/ui';
@@ -46,20 +44,9 @@ type WorkspaceHeaderProps = {
   onOpenMobileControls?: () => void;
   mobileControlsOpen?: boolean;
   onStartNewSession?: () => void;
+  onOpenPlugins?: () => void;
   /** Persists a new title for a session; resolves false when the backend refuses it. */
   onRenameSession: (sessionId: string, summary: string) => Promise<boolean>;
-  agyUseClaude?: boolean;
-  agyUseClaudeDisabled?: boolean;
-  onToggleAgyUseClaude?: () => void;
-  agyArmor?: boolean;
-  onToggleAgyArmor?: () => void;
-  agyTransam?: boolean;
-  onToggleAgyTransam?: () => void;
-  agyFast?: boolean;
-  agyFastDisabled?: boolean;
-  onToggleAgyFast?: () => void;
-  agyThinkTranslate?: boolean;
-  onToggleAgyThinkTranslate?: () => void;
 };
 
 /** Rendered by WorkspaceMain to show the workspace title and chat connection status alongside the scrollable tab bar. */
@@ -79,55 +66,14 @@ export default function WorkspaceHeader({
   onOpenMobileControls,
   mobileControlsOpen = false,
   onStartNewSession,
+  onOpenPlugins,
   onRenameSession,
-  agyUseClaude = false,
-  agyUseClaudeDisabled = false,
-  onToggleAgyUseClaude,
-  agyArmor = false,
-  onToggleAgyArmor,
-  agyTransam = false,
-  onToggleAgyTransam,
-  agyFast = false,
-  agyFastDisabled = false,
-  onToggleAgyFast,
-  agyThinkTranslate = false,
-  onToggleAgyThinkTranslate,
 }: WorkspaceHeaderProps) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const agyFastMenuRef = useRef<HTMLDivElement>(null);
-  const thinkTranslateMenuRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
-  const [agyFastMenuOpen, setAgyFastMenuOpen] = useState(false);
-  const [thinkTranslateMenuOpen, setThinkTranslateMenuOpen] = useState(false);
-  const agyFastPlugin = useAgyFastStatus(Boolean(onToggleAgyFast) && !isMobile);
-  const thinkTranslateCfg = useThinkTranslateConfig(Boolean(onToggleAgyThinkTranslate) && !isMobile);
   const hasOverflow = canScrollLeft || canScrollRight;
-
-  useEffect(() => {
-    if (!agyFastMenuOpen && !thinkTranslateMenuOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (agyFastMenuOpen && agyFastMenuRef.current && !agyFastMenuRef.current.contains(event.target as Node)) {
-        setAgyFastMenuOpen(false);
-      }
-      if (thinkTranslateMenuOpen && thinkTranslateMenuRef.current && !thinkTranslateMenuRef.current.contains(event.target as Node)) {
-        setThinkTranslateMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setAgyFastMenuOpen(false);
-        setThinkTranslateMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [agyFastMenuOpen, thinkTranslateMenuOpen]);
 
   const updateScrollState = useCallback(() => {
     const el = scrollRef.current;
@@ -186,11 +132,6 @@ export default function WorkspaceHeader({
 
   if (isMobile) {
     const isFloatingChatHeader = activeTab === 'chat';
-    const hasActiveAgyClaude = Boolean(onToggleAgyUseClaude && agyUseClaude && !agyUseClaudeDisabled);
-    const hasActiveAgyArmor = Boolean(onToggleAgyArmor && agyArmor);
-    const hasActiveAgyTransam = Boolean(onToggleAgyTransam && agyTransam);
-    const hasActiveAgyFast = Boolean(onToggleAgyFast && agyFast);
-    const hasActiveAgyThinkTranslate = Boolean(onToggleAgyThinkTranslate && agyThinkTranslate);
     const showAccountPill = isFloatingChatHeader && Boolean(onOpenMobileAccount);
     const pillProvider = activeAccount?.provider ?? selectedSession?.__provider ?? activeProvider;
     const accountLabel = formatCompactAccountLabel(activeAccount);
@@ -315,28 +256,6 @@ export default function WorkspaceHeader({
                 )}
               >
                 <SlidersHorizontal className="h-4 w-4" />
-                {(hasActiveAgyArmor || hasActiveAgyTransam || hasActiveAgyFast || hasActiveAgyThinkTranslate || hasActiveAgyClaude) && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute right-1 top-1 flex items-center gap-0.5"
-                  >
-                    {hasActiveAgyArmor && (
-                      <span className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-background" />
-                    )}
-                    {hasActiveAgyTransam && (
-                      <span className="h-2 w-2 rounded-full bg-rose-500 ring-2 ring-background" />
-                    )}
-                    {hasActiveAgyFast && (
-                      <span className="h-2 w-2 rounded-full bg-sky-500 ring-2 ring-background" />
-                    )}
-                    {hasActiveAgyThinkTranslate && (
-                      <span className="h-2 w-2 rounded-full bg-violet-500 ring-2 ring-background" />
-                    )}
-                    {hasActiveAgyClaude && (
-                      <span className="h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-background" />
-                    )}
-                  </span>
-                )}
               </button>
             )}
           </div>
@@ -406,329 +325,14 @@ export default function WorkspaceHeader({
             )}
           </div>
 
-          {onToggleAgyArmor && (
+          {onOpenPlugins && (
             <button
               type="button"
-              role="switch"
-              aria-checked={agyArmor}
-              aria-label="切换 Antigravity Armor 破甲"
-              title={
-                agyArmor
-                  ? agyUseClaudeDisabled
-                    ? '已开启：Antigravity Armor 破甲（第三方 API 模式生效出站软化与交付契约；登录原生 agy 账号可启用流式拒答重发）'
-                    : '已开启：Antigravity Armor 破甲（六层破甲/防过滤/防拒绝/强制交付）'
-                  : '已关闭：点击开启 Antigravity Armor 破甲增强'
-              }
-              onClick={onToggleAgyArmor}
-              className={cn(
-                'mr-2 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
-                agyArmor
-                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-600 hover:bg-amber-500/20 dark:text-amber-400'
-                  : 'border-border/70 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
-              )}
+              onClick={onOpenPlugins}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
             >
-              <Shield className={cn('h-3.5 w-3.5', agyArmor ? 'text-amber-500' : 'text-muted-foreground')} />
-              <span>Armor 破甲</span>
-            </button>
-          )}
-
-          {onToggleAgyTransam && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={agyTransam}
-              aria-label="切换 TRANS-AM 叙事引擎"
-              title={
-                agyTransam
-                  ? '已开启：TRANS-AM 叙事引擎（按模型自动匹配 4A v1.2.4 / 4H v1.1.4 / 4N v1.0.1 预设 + D100×4 判定池 + 上下文净化）'
-                  : '已关闭：点击开启 TRANS-AM 叙事引擎（4A / 4H / 4N）'
-              }
-              onClick={onToggleAgyTransam}
-              className={cn(
-                'mr-2 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
-                agyTransam
-                  ? 'border-rose-500/50 bg-rose-500/15 text-rose-600 hover:bg-rose-500/20 dark:text-rose-400'
-                  : 'border-border/70 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
-              )}
-            >
-              <Zap className={cn('h-3.5 w-3.5', agyTransam ? 'text-rose-500' : 'text-muted-foreground')} />
-              <span>TRANS-AM</span>
-            </button>
-          )}
-
-          {onToggleAgyFast && (
-            <div ref={agyFastMenuRef} className="relative mr-2 inline-flex shrink-0 items-center">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={agyFast && !agyFastDisabled}
-                aria-label="切换 agy-fast 加速插件"
-                disabled={agyFastDisabled}
-                title={
-                  agyFastDisabled
-                    ? '第三方 API 连接不支持挂载 agy-fast MCP 工具（需要已登录的原生 agy 账号）'
-                    : agyFast
-                      ? `已开启：agy-fast 加速插件${agyFastPlugin.status?.installed_version ? ` (v${agyFastPlugin.status.installed_version})` : ''}（批量搜索 / 多文件原子编辑 / 符号大纲 / 并发检查 + 启动快照）`
-                      : '已关闭：点击开启 agy-fast 加速插件（MCP 批量工具 + 启动快照）'
-                }
-                onClick={onToggleAgyFast}
-                className={cn(
-                  'inline-flex h-8 items-center gap-1.5 rounded-l-full border border-r-0 px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:cursor-not-allowed disabled:opacity-45',
-                  agyFast && !agyFastDisabled
-                    ? 'border-sky-500/50 bg-sky-500/15 text-sky-600 hover:bg-sky-500/20 dark:text-sky-400'
-                    : 'border-border/70 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
-                )}
-              >
-                <Rocket className={cn('h-3.5 w-3.5', agyFast && !agyFastDisabled ? 'text-sky-500' : 'text-muted-foreground')} />
-                <span>agy-fast</span>
-              </button>
-              <button
-                type="button"
-                aria-label="agy-fast 插件更新与设置"
-                aria-expanded={agyFastMenuOpen}
-                title="检查 GitHub 更新、自动更新适配与插件状态"
-                onClick={() => {
-                  setAgyFastMenuOpen((open) => {
-                    const next = !open;
-                    if (next) void agyFastPlugin.refresh();
-                    return next;
-                  });
-                }}
-                className={cn(
-                  'relative inline-flex h-8 items-center justify-center rounded-r-full border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
-                  agyFast && !agyFastDisabled
-                    ? 'border-sky-500/50 bg-sky-500/15 text-sky-600 hover:bg-sky-500/25 dark:text-sky-400'
-                    : 'border-border/70 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
-                )}
-              >
-                <RefreshCw className={cn('h-3 w-3', (agyFastPlugin.checking || agyFastPlugin.updating) && 'animate-spin')} />
-                {agyFastPlugin.status?.update_available && (
-                  <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-sky-500" />
-                )}
-              </button>
-              {agyFastMenuOpen && (
-                <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-semibold">
-                      <Rocket className="h-3.5 w-3.5 text-sky-500" />
-                      <span>agy-fast 插件</span>
-                      {agyFastPlugin.status?.installed_version && (
-                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-600 dark:text-sky-400">
-                          v{agyFastPlugin.status.installed_version}
-                        </span>
-                      )}
-                    </div>
-                    <a
-                      href={agyFastPlugin.status?.repo_url || 'https://github.com/INK-Q/agy-fast'}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground"
-                    >
-                      GitHub <ExternalLink className="h-3 w-3" />
-                    </a>
-                  </div>
-                  {agyFastPlugin.status?.adapted_tools?.length ? (
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {agyFastPlugin.status.adapted_tools.map((tool) => (
-                        <span key={tool} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                          {tool}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-                  <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-                    <span className="text-[11px] text-muted-foreground">定时自动检查并更新适配</span>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={agyFastPlugin.status?.auto_update_enabled ?? true}
-                      onClick={() => void agyFastPlugin.toggleAutoUpdate()}
-                      className={cn(
-                        'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                        (agyFastPlugin.status?.auto_update_enabled ?? true) ? 'bg-sky-500' : 'bg-muted-foreground/30',
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          'inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform',
-                          (agyFastPlugin.status?.auto_update_enabled ?? true) ? 'translate-x-4' : 'translate-x-0.5',
-                        )}
-                      />
-                    </button>
-                  </div>
-                  <div className="mt-2.5 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={agyFastPlugin.checking || agyFastPlugin.updating}
-                      onClick={() => void agyFastPlugin.checkUpdate()}
-                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-border bg-background px-2 py-1.5 text-[11px] font-medium hover:bg-accent disabled:opacity-50"
-                    >
-                      {agyFastPlugin.checking ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
-                      检查更新
-                    </button>
-                    <button
-                      type="button"
-                      disabled={agyFastPlugin.checking || agyFastPlugin.updating}
-                      onClick={() => void agyFastPlugin.runUpdate(false)}
-                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-sky-500 px-2 py-1.5 text-[11px] font-medium text-white hover:bg-sky-600 disabled:opacity-50"
-                    >
-                      {agyFastPlugin.updating ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
-                      {agyFastPlugin.status?.update_available ? '更新并适配' : '同步适配'}
-                    </button>
-                  </div>
-                  {agyFastPlugin.message && (
-                    <p className="mt-2 text-[11px] text-emerald-600 dark:text-emerald-400">{agyFastPlugin.message}</p>
-                  )}
-                  {(agyFastPlugin.error || agyFastPlugin.status?.last_error) && (
-                    <p className="mt-2 text-[11px] text-red-600 dark:text-red-400">
-                      {agyFastPlugin.error || agyFastPlugin.status?.last_error}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {onToggleAgyThinkTranslate && (
-            <div ref={thinkTranslateMenuRef} className="relative mr-2 inline-flex shrink-0 items-center">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={agyThinkTranslate}
-                aria-label="切换思考自动翻译"
-                title={
-                  agyThinkTranslate
-                    ? '已开启：自动翻译思考内容（关闭时仍可点击每条思考旁的「翻译」按钮手动翻译）'
-                    : '已关闭：点击开启自动翻译思考内容（未开启时也可点击思考旁的「翻译」按钮手动翻译）'
-                }
-                onClick={onToggleAgyThinkTranslate}
-                className={cn(
-                  'inline-flex h-8 items-center gap-1.5 rounded-l-full border border-r-0 px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
-                  agyThinkTranslate
-                    ? 'border-violet-500/50 bg-violet-500/15 text-violet-600 hover:bg-violet-500/20 dark:text-violet-400'
-                    : 'border-border/70 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
-                )}
-              >
-                <Languages className={cn('h-3.5 w-3.5', agyThinkTranslate ? 'text-violet-500' : 'text-muted-foreground')} />
-                <span>思考翻译</span>
-              </button>
-              <button
-                type="button"
-                aria-label="配置思考翻译账号与模型"
-                aria-expanded={thinkTranslateMenuOpen}
-                title="选择固定用于思考翻译的账号和模型"
-                onClick={() => {
-                  setThinkTranslateMenuOpen((open) => {
-                    const next = !open;
-                    if (next) void thinkTranslateCfg.refresh();
-                    return next;
-                  });
-                }}
-                className={cn(
-                  'inline-flex h-8 items-center justify-center rounded-r-full border px-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/60',
-                  agyThinkTranslate
-                    ? 'border-violet-500/50 bg-violet-500/15 text-violet-600 hover:bg-violet-500/25 dark:text-violet-400'
-                    : 'border-border/70 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
-                )}
-              >
-                <Settings2 className="h-3 w-3" />
-              </button>
-              {thinkTranslateMenuOpen && (
-                <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-semibold">
-                      <Languages className="h-3.5 w-3.5 text-violet-500" />
-                      <span>思考翻译设置</span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={thinkTranslateCfg.loading}
-                      onClick={() => void thinkTranslateCfg.refresh()}
-                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-50"
-                    >
-                      <RefreshCw className={cn('h-3 w-3', thinkTranslateCfg.loading && 'animate-spin')} />
-                      刷新
-                    </button>
-                  </div>
-                  <p className="mt-1.5 text-[11px] text-muted-foreground">
-                    选定账号与模型后，自动翻译和手动点击「翻译」都将固定使用该账号的模型。
-                  </p>
-                  <div className="mt-2.5 space-y-2">
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-medium text-muted-foreground">翻译账号</span>
-                      <select
-                        value={thinkTranslateCfg.config.account_id}
-                        disabled={thinkTranslateCfg.saving}
-                        onChange={(e) => void thinkTranslateCfg.saveConfig({ account_id: e.target.value })}
-                        className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-violet-500"
-                      >
-                        <option value="">跟随当前活跃账号</option>
-                        {thinkTranslateCfg.accounts.map((acc) => (
-                          <option key={acc.id} value={acc.id}>
-                            {formatThinkTranslateAccountLabel(acc)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-[11px] font-medium text-muted-foreground">
-                        翻译模型{thinkTranslateCfg.saving || thinkTranslateCfg.loading ? '（加载中…）' : ''}
-                      </span>
-                      <select
-                        value={thinkTranslateCfg.config.model}
-                        disabled={thinkTranslateCfg.saving || thinkTranslateCfg.loading}
-                        onChange={(e) => void thinkTranslateCfg.saveConfig({ model: e.target.value })}
-                        className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus:border-violet-500 disabled:opacity-60"
-                      >
-                        <option value="">默认模型</option>
-                        {thinkTranslateCfg.models.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.name || m.id}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  {thinkTranslateCfg.message && (
-                    <p className="mt-2 text-[11px] text-emerald-600 dark:text-emerald-400">{thinkTranslateCfg.message}</p>
-                  )}
-                  {thinkTranslateCfg.error && (
-                    <p className="mt-2 text-[11px] text-red-600 dark:text-red-400">{thinkTranslateCfg.error}</p>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          {onToggleAgyUseClaude && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={agyUseClaude && !agyUseClaudeDisabled}
-              aria-label="切换 Claude Code → agy"
-              disabled={agyUseClaudeDisabled}
-              title={agyUseClaudeDisabled
-                ? '第三方 API 连接不支持 Claude → agy 模式（需要已登录的 agy 账号）'
-                : agyUseClaude
-                  ? '已开启：Claude Code 执行工具，agy 提供模型（用于 agy 聊天）'
-                  : '已关闭：agy 聊天使用原有执行方式'}
-              onClick={onToggleAgyUseClaude}
-              className={cn(
-                'mr-3 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-primary/60 sm:mr-0',
-                agyUseClaudeDisabled
-                  ? 'cursor-not-allowed border-border/50 bg-muted/30 text-muted-foreground/60 opacity-60'
-                  : agyUseClaude
-                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-400'
-                    : 'border-border/70 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
-              )}
-            >
-              <span
-                className={cn(
-                  'h-2 w-2 rounded-full transition-colors',
-                  agyUseClaude && !agyUseClaudeDisabled ? 'bg-emerald-500' : 'bg-muted-foreground/45',
-                )}
-              />
-              <span>Claude → agy</span>
+              <Puzzle className="h-3.5 w-3.5" />
+              {t('settings:mainTabs.plugins')}
             </button>
           )}
         </div>

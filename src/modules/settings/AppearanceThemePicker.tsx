@@ -1,0 +1,141 @@
+import { Check, Monitor, Moon, Sun } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+
+import { THEME_SKINS } from '@/shared/constants';
+import { useTheme } from '@/shared/context/ThemeContext';
+import { cn } from '@/shared/utils';
+
+const BUILT_IN_MODES = [
+  { id: 'light', icon: Sun },
+  { id: 'dark', icon: Moon },
+  { id: 'system', icon: Monitor },
+] as const;
+
+const DYNAMIC_COVERS = {
+  bella: { light: 'themes/bella-light-cover.jpg', dark: 'themes/bella-dark-cover.jpg' },
+  mygo: { light: 'themes/mygo-light-cover.jpg', dark: 'themes/mygo-dark-cover.png' },
+} as const;
+
+/** Used by AppearanceSettingsTab to preview and apply MintCLI's installed themes. */
+export default function AppearanceThemePicker() {
+  const { t } = useTranslation('settings');
+  const { isDarkMode, themeMode, setThemeMode, setSkinAppearance } = useTheme();
+  const variant = isDarkMode ? 'dark' : 'light';
+
+  return (
+    <div className="space-y-3 p-3 sm:p-4" role="group" aria-label={t('appearanceSettings.theme.label')}>
+      <div className="grid grid-cols-3 gap-2">
+        {BUILT_IN_MODES.map(({ id, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={themeMode === id}
+            onClick={() => setThemeMode(id)}
+            className="flex min-h-10 flex-wrap items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-2 py-2 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:bg-accent sm:text-sm"
+          >
+            <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
+            {t(`appearanceSettings.theme.${id}`)}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 sm:gap-3">
+        {THEME_SKINS.map((skin) => {
+          const isDynamic = 'animated' in skin && skin.animated && (skin.id === 'bella' || skin.id === 'mygo');
+          const supportsDualMode = skin.appearance === 'system';
+          const selected = themeMode === skin.id;
+          return (
+            <div
+              key={skin.id}
+              className={cn(
+                'min-w-0 overflow-hidden rounded-lg border bg-card p-1.5 transition-colors',
+                selected ? 'border-primary' : 'border-border',
+              )}
+            >
+              <button
+                type="button"
+                aria-pressed={selected}
+                onClick={() => setThemeMode(skin.id)}
+                className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span
+                  aria-hidden="true"
+                  data-theme-skin={skin.id}
+                  className={cn(
+                    'relative flex h-16 overflow-hidden rounded-md border border-border bg-background sm:h-20',
+                    supportsDualMode && isDarkMode && 'dark',
+                  )}
+                >
+                  {isDynamic && (
+                    <img
+                      src={`${import.meta.env.BASE_URL}${DYNAMIC_COVERS[skin.id][variant]}`}
+                      alt=""
+                      className="pointer-events-none absolute inset-0 h-full w-full object-cover object-top opacity-65"
+                    />
+                  )}
+                  <span className="relative flex w-[31%] shrink-0 flex-col gap-1.5 border-r border-border bg-card/85 p-2">
+                    <span className="h-1 w-3/4 rounded-full bg-primary" />
+                    <span className="h-1 w-full rounded-full bg-muted-foreground/40" />
+                    <span className="h-1 w-3/4 rounded-full bg-muted-foreground/40" />
+                  </span>
+                  <span className="relative flex min-w-0 flex-1 flex-col items-start justify-center gap-1.5 px-2.5">
+                    <span className="h-1 w-2/3 rounded-full bg-foreground/60" />
+                    <span className="h-1 w-1/2 rounded-full bg-muted-foreground/50" />
+                    <span className="mt-1 h-2.5 w-1/3 self-end rounded-full bg-primary" />
+                  </span>
+                </span>
+                <span className="flex min-h-8 items-center justify-between gap-1 px-1.5 pt-1 text-xs font-medium text-foreground sm:text-sm">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate">{t(`appearanceSettings.skins.${skin.label}`)}</span>
+                    {isDynamic && (
+                      <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary">
+                        {t('appearanceSettings.skins.dynamicBadge')}
+                      </span>
+                    )}
+                  </span>
+                  <Check aria-hidden="true" className={cn('h-4 w-4 shrink-0 text-primary', !selected && 'invisible')} />
+                </span>
+              </button>
+
+              {supportsDualMode && (
+                <div className="mt-1 grid grid-cols-2 gap-1 px-1 pb-0.5">
+                  <button
+                    type="button"
+                    aria-pressed={selected && !isDarkMode}
+                    onClick={() => {
+                      setSkinAppearance('light');
+                      setThemeMode(skin.id);
+                    }}
+                    className="flex items-center justify-center gap-1 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:border-primary aria-pressed:bg-primary/15 aria-pressed:text-primary"
+                  >
+                    <Sun aria-hidden="true" className="h-3 w-3" />
+                    {t('appearanceSettings.theme.light')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={selected && isDarkMode}
+                    onClick={() => {
+                      setSkinAppearance('dark');
+                      setThemeMode(skin.id);
+                    }}
+                    className="flex items-center justify-center gap-1 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:border-primary aria-pressed:bg-primary/15 aria-pressed:text-primary"
+                  >
+                    <Moon aria-hidden="true" className="h-3 w-3" />
+                    {t('appearanceSettings.theme.dark')}
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <p className="flex flex-wrap gap-x-2 gap-y-1 px-1 text-xs text-muted-foreground">
+        {t('appearanceSettings.skins.sources')}
+        <a href="https://github.com/yuhaojie217/antigravity-community-kit" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Antigravity Community Kit</a>
+        <a href="https://github.com/doki-theme/doki-theme-vscode" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Doki Theme</a>
+        <a href="https://github.com/BewlyBewly/BewlyBewly" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">BewlyBewly</a>
+      </p>
+    </div>
+  );
+}

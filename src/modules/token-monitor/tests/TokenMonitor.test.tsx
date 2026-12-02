@@ -60,3 +60,64 @@ it('history can inspect an archived conversation without changing the active cha
   fireEvent.click(screen.getByRole('button', { name: '返回当前会话' }));
   await screen.findByText('current-returned', { selector: 'dd' });
 });
+
+it('shows recorded usage for the selected tool across history and archives regardless of the search', async () => {
+  vi.mocked(api.tokenMonitor.sessions).mockImplementationOnce(async () => Response.json({ sessions: [
+    { sessionId: 'active', title: '当前 Codex', provider: 'codex', totals: { total: 100 } },
+    { sessionId: 'archive', title: '归档 Codex', provider: 'codex', archived: true, totals: { total: 150 } },
+    { sessionId: 'agy', title: 'AGY 对话', provider: 'antigravity', totals: { total: 750 } },
+    { sessionId: 'unknown', title: 'Claude 对话', provider: 'claude', totals: null },
+    { sessionId: 'zero', title: '零用量对话', provider: 'zero-tool', totals: { total: 0 } },
+  ].map(row => ({ recordedModels: [], reportedModels: [], archived: false, ...row })) }));
+  render(<TokenMonitorProvider sessionId="active"><MonitorButton /></TokenMonitorProvider>);
+  fireEvent.click(screen.getByRole('button', { name: '开关监控窗口' }));
+  fireEvent.click(await screen.findByText('全部历史会话（5，含归档）'));
+
+  const tool = screen.getByRole('combobox', { name: '按工具筛选历史会话' });
+  const search = screen.getByRole('textbox', { name: '搜索历史会话' });
+  expect(screen.queryByLabelText('工具 Token 小计')).toBeNull();
+  fireEvent.change(tool, { target: { value: 'codex' } });
+  const subtotal = within(screen.getByLabelText('工具 Token 小计'));
+  expect(subtotal.getByText('Codex 已记录 Token')).toBeTruthy();
+  expect(subtotal.getByText('250')).toBeTruthy();
+  expect(subtotal.getByText('25%')).toBeTruthy();
+  fireEvent.change(search, { target: { value: 'no matches' } });
+  expect(screen.getByText('没有匹配的会话。')).toBeTruthy();
+  expect(subtotal.getByText('250')).toBeTruthy();
+  expect(subtotal.getByText('25%')).toBeTruthy();
+
+  fireEvent.change(tool, { target: { value: 'claude' } });
+  expect(subtotal.getByText('未记录')).toBeTruthy();
+  expect(subtotal.queryByText('占全部已记录 Token')).toBeNull();
+  fireEvent.change(tool, { target: { value: 'zero-tool' } });
+  expect(subtotal.getByText('0', { exact: true })).toBeTruthy();
+  expect(subtotal.getByText('0%')).toBeTruthy();
+  fireEvent.change(tool, { target: { value: '' } });
+  expect(screen.queryByLabelText('工具 Token 小计')).toBeNull();
+});
+
+it('toggles compact session detail counts while preserving exact counts and zero', async () => {
+  const tokens = { total: 123456, input: 120000, output: 3456, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
+  vi.mocked(api.tokenMonitor.snapshot).mockImplementation(async id => Response.json({
+    ...snapshot(id, 'returned-model'),
+    totals: tokens,
+    usage: [{ timestamp: 1795900000, tokens }],
+  }));
+  render(<TokenMonitorProvider sessionId="compact"><MonitorButton /></TokenMonitorProvider>);
+  fireEvent.click(screen.getByRole('button', { name: '开关监控窗口' }));
+  const totals = await screen.findByLabelText('token 统计');
+  const toggle = screen.getByRole('button', { name: '缩写 Token 数量', pressed: false });
+  const detail = screen.getByRole('table');
+  const exact = tokens.total.toLocaleString();
+  const short = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(tokens.total);
+  expect(within(totals).getByText(exact)).toBeTruthy();
+  expect(within(detail).getByText(exact)).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(screen.getByRole('button', { name: '缩写 Token 数量', pressed: true })).toBe(toggle);
+  expect(within(totals).getByText(short)).toBeTruthy();
+  expect(within(detail).getByText(short)).toBeTruthy();
+  expect(within(detail).getAllByText('0')).toHaveLength(3);
+  fireEvent.click(toggle);
+  expect(within(totals).getByText(exact)).toBeTruthy();
+  expect(within(detail).getByText(exact)).toBeTruthy();
+});

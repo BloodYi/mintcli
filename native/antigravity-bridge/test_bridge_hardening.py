@@ -214,6 +214,19 @@ class BridgeHardeningTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(up_st, 413)
 
+    def test_login_rate_key_ignores_client_supplied_forwarded_prefix(self):
+        def key_for(forwarded: str) -> str:
+            request = app.Request({
+                "type": "http",
+                "headers": [(b"x-forwarded-for", forwarded.encode("ascii"))],
+                "client": ("127.0.0.1", 5000),
+            })
+            return app._client_rate_key(request)
+
+        # Rotating the spoofed prefix must not produce a fresh rate-limit bucket.
+        self.assertEqual(key_for("10.0.0.1, 203.0.113.7"), "203.0.113.7")
+        self.assertEqual(key_for("10.0.0.2, 203.0.113.7"), "203.0.113.7")
+
     def test_extract_correctness_and_linear_speed(self):
         sample = (
             "<think>\nPlanning step 1\n</think>\n"

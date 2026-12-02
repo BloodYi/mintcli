@@ -1,9 +1,17 @@
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useUiPreferences, useSetUiPreference } from '@/shared/context/UiPreferencesContext';
-import { useTheme } from '@/shared/context/ThemeContext';
-import type { CodeEditorSettingsState, ProjectSortOrder, ThemeMode } from '@/shared/types';
+import type { CodeEditorSettingsState, ProjectSortOrder } from '@/shared/types';
+import {
+  AnimatedThemeSettings,
+  readCompanionMode,
+  subscribeCompanionMode,
+  writeCompanionMode,
+  type CompanionMode,
+} from '@/modules/animated-themes';
 import { LanguageSelector } from '@/modules/i18n';
+import AppearanceThemePicker from '@/modules/settings/AppearanceThemePicker';
 import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsRow from '@/modules/settings/SettingsRow';
 import SettingsSection from '@/modules/settings/SettingsSection';
@@ -30,28 +38,43 @@ export default function AppearanceSettingsTab({
   onCodeEditorFontSizeChange,
 }: AppearanceSettingsTabProps) {
   const { t } = useTranslation('settings');
-  const { themeMode, setThemeMode } = useTheme();
   const preferences = useUiPreferences();
   const setPreference = useSetUiPreference();
+  const [companionMode, setCompanionMode] = useState<CompanionMode>(readCompanionMode);
+
+  useEffect(() => subscribeCompanionMode(setCompanionMode), []);
 
   return (
     <div className="space-y-8">
       <SettingsSection title={t('appearanceSettings.theme.label')}>
         <SettingsCard>
+          <AppearanceThemePicker />
+        </SettingsCard>
+      </SettingsSection>
+
+      <AnimatedThemeSettings />
+
+      <SettingsSection title={t('appearanceSettings.companion.title', { defaultValue: '桌边搭子（微进度陪伴）' })}>
+        <SettingsCard>
           <SettingsRow
-            label={t('appearanceSettings.theme.label')}
-            description={t('appearanceSettings.theme.description')}
+            label={t('appearanceSettings.companion.title', { defaultValue: '桌边搭子（微进度陪伴）' })}
+            description={t('appearanceSettings.companion.description', { defaultValue: '在输入框桌边显示工作状态小搭子，统一适配 Antigravity、Codex 与 Claude Code' })}
           >
-            <select
-              value={themeMode}
-              onChange={(event) => setThemeMode(event.target.value as ThemeMode)}
-              aria-label={t('appearanceSettings.theme.label')}
-              className="w-full touch-manipulation rounded-lg border border-input bg-card p-2.5 text-sm text-foreground focus:border-primary focus:ring-1 focus:ring-primary sm:w-36"
-            >
-              <option value="light">{t('appearanceSettings.theme.light')}</option>
-              <option value="dark">{t('appearanceSettings.theme.dark')}</option>
-              <option value="system">{t('appearanceSettings.theme.system')}</option>
-            </select>
+            <div className="inline-flex rounded-lg border border-border bg-card p-0.5" role="group" aria-label={t('appearanceSettings.companion.title', { defaultValue: '桌边搭子' })}>
+              {(['dynamic', 'static', 'off'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={companionMode === mode}
+                  onClick={() => writeCompanionMode(mode)}
+                  className="rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground aria-pressed:bg-primary/15 aria-pressed:text-primary"
+                >
+                  {t(`appearanceSettings.companion.${mode}`, {
+                    defaultValue: mode === 'dynamic' ? '动态动画' : mode === 'static' ? '静态换装' : '关闭',
+                  })}
+                </button>
+              ))}
+            </div>
           </SettingsRow>
         </SettingsCard>
       </SettingsSection>

@@ -11,11 +11,31 @@ import {
 } from 'lucide-react';
 import type { ComponentType } from 'react';
 
-import type { FileStatusCode, LLMProvider, McpProvider, McpScope, McpTransport, SettingsMainTab } from '@/shared/types';
+import type { FileStatusCode, LLMProvider, McpProvider, McpScope, McpTransport, SettingsMainTab, ThemeSkin } from '@/shared/types';
 import type { UserPreferenceKey } from '@/shared/userSettings';
 
 /** The four buckets the git changes view sorts working-tree files into. */
 type GitStatusFileGroup = 'modified' | 'added' | 'deleted' | 'untracked';
+
+//----------------- APPEARANCE SKINS ------------
+
+/** Installed skins, with upstream appearance modes and their settings translation keys. */
+export const THEME_SKINS = [
+  { id: 'bella', appearance: 'system', label: 'bella', animated: true },
+  { id: 'mygo', appearance: 'system', label: 'mygo', animated: true },
+  { id: 'agy-google', appearance: 'system', label: 'agyGoogle' },
+  { id: 'agy-claude', appearance: 'system', label: 'agyClaude' },
+  { id: 'agy-nebula', appearance: 'system', label: 'agyNebula' },
+  { id: 'agy-everforest', appearance: 'system', label: 'agyEverforest' },
+  { id: 'agy-kanagawa', appearance: 'system', label: 'agyKanagawa' },
+  { id: 'agy-bauhaus', appearance: 'system', label: 'agyBauhaus' },
+  { id: 'doki-sakura', appearance: 'light', label: 'sakura' },
+  { id: 'doki-miku', appearance: 'dark', label: 'miku' },
+  { id: 'doki-rem', appearance: 'dark', label: 'rem' },
+  { id: 'bewly-blue', appearance: 'system', label: 'bewlyBlue' },
+] as const satisfies readonly { id: ThemeSkin; appearance: 'light' | 'dark' | 'system'; label: string; animated?: boolean }[];
+
+// ---------------------------
 
 //----------------- BRANDING ------------
 

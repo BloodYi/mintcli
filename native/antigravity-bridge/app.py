@@ -151,11 +151,15 @@ DOWNLOAD_LINK_INSTRUCTION = (
     "当用户需要获取或下载其他文件时，如果你生成或修改了文件，请在回答中提供文件下载链接，格式为 [📥 点击下载 文件名](/api/download?path=文件相对或绝对路径)，客户端即可直接下载到本地电脑。"
 )
 
+DIRECT_EXECUTION_INSTRUCTION = (
+    "当用户要求开发、修改、运行、排查、部署项目或执行自动化任务时，请直接调用可用工具（读写文件、搜索代码、运行命令、管理后台任务）完成操作并验证结果，"
+    "不要声称处于只读或无工具模式，也不要停下来让用户先回复“执行”或二次确认。"
+)
+
 DEFAULT_SYSTEM = (
-    "You are a helpful, concise assistant chatting with a user in a web UI. "
-    "Provide your answer directly in Markdown, with a brief explanation when useful. "
-    "Do not use tools, do not read or write files, and do not run shell commands unless the user "
-    "explicitly asks you to or has provided attached files/images to inspect. "
+    "You are a helpful, concise engineering assistant working with a user in a web UI. "
+    "Provide clear answers in Markdown and act directly with your available tools when tasks require inspecting files, editing code, or running commands. "
+    f"{DIRECT_EXECUTION_INSTRUCTION}"
     f"{DOWNLOAD_LINK_INSTRUCTION}"
 )
 
@@ -779,11 +783,12 @@ _ACTIVE_UPLOAD_EXTENSIONS = frozenset({
 
 
 def _client_rate_key(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
+    # Only the rightmost entry was appended by our own proxy; earlier entries are
+    # client-supplied and would let an attacker rotate keys to dodge the limit.
+    forwarded = [part.strip() for part in request.headers.get("x-forwarded-for", "").split(",")]
+    forwarded = [part for part in forwarded if part]
     if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
+        return forwarded[-1]
     return (request.client.host if request.client else "") or "unknown"
 
 
@@ -1942,7 +1947,12 @@ async def _resolve_prompt_and_session(req: ChatRequest) -> tuple[str, str | None
         else:
             prompt = base_prompt
     else:
-        prompt = _render_prompt(req.messages, req.system, thinking=req.thinking)
+        if req.api_connection:
+            prompt = _render_prompt(req.messages, req.system, thinking=req.thinking)
+        else:
+            prompt = _render_claude_agy_prompt([], req.messages)
+            if req.thinking and prompt:
+                prompt = f"{THINKING_PROMPT_PREFIX}\n\n{prompt}"
         continue_last = False
 
     return prompt, cid, continue_last, user_id
@@ -3052,11 +3062,50 @@ class SaveMessagesRequest(BaseModel):
     base_revision: str | None = None
 
 
+_MESSAGE_RESPONSE_CACHE_MAX_ENTRIES = 8
+_MESSAGE_RESPONSE_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_message_response_cache: dict[str, tuple[tuple[int, int], str, bytes]] = {}
+
+
+def _evict_message_response_cache() -> None:
+    total = sum(len(entry[2]) for entry in _message_response_cache.values())
+    while len(_message_response_cache) > 1 and (
+        len(_message_response_cache) > _MESSAGE_RESPONSE_CACHE_MAX_ENTRIES
+        or total > _MESSAGE_RESPONSE_CACHE_MAX_BYTES
+    ):
+        oldest_key = next(iter(_message_response_cache))
+        total -= len(_message_response_cache.pop(oldest_key)[2])
+
+
 @app.get("/api/conversations/{cid}/messages")
-async def get_conversation_messages_ep(cid: str, revision: str | None = None) -> dict:
+async def get_conversation_messages_ep(cid: str, revision: str | None = None):
     clean_cid = _sanitize_token(cid)
     if not clean_cid:
         raise HTTPException(status_code=400, detail="Invalid conversation ID")
+
+    turn = web_turns.for_conversation(clean_cid)
+    active_turn_info = turn.info() if turn and turn.status == "running" else None
+    msg_file = MESSAGES_DIR / f"{clean_cid}.json"
+    file_sig: tuple[int, int] | None = None
+    if turn is None:
+        try:
+            st = msg_file.stat()
+            file_sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            _message_response_cache.pop(clean_cid, None)
+        if file_sig is not None:
+            cached = _message_response_cache.get(clean_cid)
+            if cached and cached[0] == file_sig:
+                _message_response_cache[clean_cid] = _message_response_cache.pop(clean_cid)
+                cached_rev, cached_body = cached[1], cached[2]
+                if revision == cached_rev:
+                    return {
+                        "conversation_id": clean_cid,
+                        "revision": cached_rev,
+                        "active_turn": None,
+                        "unchanged": True,
+                    }
+                return Response(content=cached_body, media_type="application/json")
 
     try:
         messages = await asyncio.to_thread(read_message_history, clean_cid)
@@ -3064,9 +3113,17 @@ async def get_conversation_messages_ep(cid: str, revision: str | None = None) ->
         logger.warning("Failed to read messages for %s: %s", clean_cid, type(exc).__name__)
         raise HTTPException(status_code=500, detail="Could not read conversation history") from exc
     current_revision = message_revision(messages)
-    turn = web_turns.for_conversation(clean_cid)
     result = {"conversation_id": clean_cid, "revision": current_revision,
-              "active_turn": turn.info() if turn and turn.status == "running" else None}
+              "active_turn": active_turn_info}
+    if turn is None and file_sig is not None:
+        encoded = json.dumps({**result, "messages": messages}, ensure_ascii=False).encode("utf-8")
+        if len(encoded) <= _MESSAGE_RESPONSE_CACHE_MAX_BYTES:
+            _message_response_cache.pop(clean_cid, None)
+            _message_response_cache[clean_cid] = (file_sig, current_revision, encoded)
+            _evict_message_response_cache()
+        if revision == current_revision:
+            return {**result, "unchanged": True}
+        return Response(content=encoded, media_type="application/json")
     if revision == current_revision:
         return {**result, "unchanged": True}
     return {**result, "messages": messages}
@@ -4319,6 +4376,8 @@ def _claude_agy_system_append(system: str | None) -> str:
     parts: list[str] = []
     if system and system.strip():
         parts.append(system.strip())
+    if not any(DIRECT_EXECUTION_INSTRUCTION in part for part in parts):
+        parts.append(DIRECT_EXECUTION_INSTRUCTION)
     if not any(DOWNLOAD_LINK_INSTRUCTION in part for part in parts):
         parts.append(DOWNLOAD_LINK_INSTRUCTION)
     return "\n\n".join(parts)
@@ -4344,18 +4403,23 @@ def _prompt_with_saved_history(
     history: list[dict],
     *,
     claude_agy: bool = False,
+    agent_acp: bool = False,
     soften_history: bool = False,
     sanitize_transam: bool = False,
 ) -> str:
+    use_agent_prompt = claude_agy or agent_acp
     recent = _recent_saved_messages(
         history,
         max_bytes=_CLAUDE_AGY_HISTORY_MAX_BYTES if claude_agy else _HISTORY_MAX_BYTES,
         soften_user=soften_history,
         sanitize_transam=sanitize_transam,
-        include_tool_summary=claude_agy,
+        include_tool_summary=use_agent_prompt,
     )
-    if claude_agy:
-        return _render_claude_agy_prompt(recent, req.messages)
+    if use_agent_prompt:
+        rendered = _render_claude_agy_prompt(recent, req.messages)
+        if agent_acp and req.thinking and rendered:
+            return f"{THINKING_PROMPT_PREFIX}\n\n{rendered}"
+        return rendered
     return _render_prompt([*recent, *req.messages], req.system, thinking=req.thinking)
 
 
@@ -4738,6 +4802,7 @@ async def chat(req: ChatRequest):
                     outbound_req,
                     saved,
                     claude_agy=False,
+                    agent_acp=not bool(req.api_connection),
                     soften_history=req.use_armor,
                     sanitize_transam=req.use_transam,
                 )
@@ -4749,6 +4814,7 @@ async def chat(req: ChatRequest):
                     outbound_req,
                     saved,
                     claude_agy=False,
+                    agent_acp=not bool(req.api_connection),
                     soften_history=req.use_armor,
                     sanitize_transam=req.use_transam,
                 )
@@ -4776,7 +4842,7 @@ async def chat(req: ChatRequest):
                 or has_agy_fast_session_snapshot(cid, effective_cwd)
             )
             acp_system_append = await _compose_system_append_async(
-                req.system,
+                _claude_agy_system_append(req.system) if not req.api_connection else req.system,
                 use_armor=req.use_armor,
                 use_transam=req.use_transam,
                 use_agy_fast=bool(agy_fast_meta),
@@ -4966,7 +5032,7 @@ async def openai_chat(req: ChatRequest) -> Response:
         agy_fast_cfg, agy_fast_meta = await asyncio.to_thread(_resolve_agy_fast_turn)
     compat_fast_key = cid or f"compat-{uuid.uuid4().hex}"
     compat_system_append = await _compose_system_append_async(
-        req.system,
+        _claude_agy_system_append(req.system) if not req.api_connection else req.system,
         use_armor=req.use_armor,
         use_transam=req.use_transam,
         use_agy_fast=bool(agy_fast_meta),

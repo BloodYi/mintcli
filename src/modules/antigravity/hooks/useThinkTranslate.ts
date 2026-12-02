@@ -17,7 +17,7 @@ export type ThinkTranslateResultMeta = {
   fallbackReason?: string | null;
 };
 
-/** Used by WorkspaceHeader, MobileWorkspaceSheet, and AntigravityWorkspace to render readable translation account options. */
+/** Used by the plugins tab and AntigravityWorkspace to show readable translation account options. */
 export function formatThinkTranslateAccountLabel(acc: ThinkTranslateAccount): string {
   const tier = typeof acc.subscription_tier === 'string' && acc.subscription_tier.trim()
     ? acc.subscription_tier.trim()

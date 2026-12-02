@@ -427,3 +427,116 @@ test('an unreadable registry never fails the running-sessions poll', { concurren
     );
   });
 });
+
+test('antigravity history pages reuse the stat-validated cache and refresh when the snapshot changes', { concurrency: false }, async () => {
+  const messagesDirectory = await mkdtemp(path.join(os.tmpdir(), 'agy-history-cache-'));
+  const previousDir = process.env.AGY_MESSAGES_DIR;
+  process.env.AGY_MESSAGES_DIR = messagesDirectory;
+  const sessionId = 'agy-cache-session';
+  const nativeId = 'agy-native-cache-1';
+  const snapshotPath = path.join(messagesDirectory, `${nativeId}.json`);
+  const agy = providerRegistry.resolveProvider('antigravity').sessions;
+  const originalFetchHistory = agy.fetchHistory;
+  let fetchCount = 0;
+
+  try {
+    await withIsolatedDatabase(async () => {
+      let rows = [
+        { id: 'm1', sessionId, provider: 'antigravity' as const, kind: 'text' as const, role: 'user' as const, content: 'one', timestamp: '2026-01-01T00:00:01.000Z' },
+        { id: 'm2', sessionId, provider: 'antigravity' as const, kind: 'text' as const, role: 'assistant' as const, content: 'two', timestamp: '2026-01-01T00:00:02.000Z' },
+        { id: 'm3', sessionId, provider: 'antigravity' as const, kind: 'text' as const, role: 'user' as const, content: 'three', timestamp: '2026-01-01T00:00:03.000Z' },
+        { id: 'm4', sessionId, provider: 'antigravity' as const, kind: 'text' as const, role: 'assistant' as const, content: 'four', timestamp: '2026-01-01T00:00:04.000Z' },
+      ];
+      await writeFile(snapshotPath, JSON.stringify(rows), 'utf8');
+      sessionsDb.createAppSession(sessionId, 'antigravity', '/tmp/agy-cache-project', 'Agy cache');
+      sessionsDb.assignProviderSessionId(sessionId, nativeId);
+
+      agy.fetchHistory = async () => {
+        fetchCount += 1;
+        return { messages: rows, total: rows.length, hasMore: false, offset: 0, limit: null };
+      };
+
+      const latest = await sessionsService.fetchHistory(sessionId, { limit: 2, offset: 0 });
+      assert.equal(fetchCount, 1);
+      assert.deepEqual(latest.messages.map((m) => m.content), ['three', 'four']);
+      assert.equal(latest.hasMore, true);
+
+      const older = await sessionsService.fetchHistory(sessionId, { limit: 2, offset: 2 });
+      assert.equal(fetchCount, 1, 'older page must be served from cache while snapshot file is unchanged');
+      assert.deepEqual(older.messages.map((m) => m.content), ['one', 'two']);
+      assert.equal(older.hasMore, false);
+
+      // Updating the snapshot file invalidates the stat-backed cache automatically.
+      rows = [
+        ...rows,
+        { id: 'm5', sessionId, provider: 'antigravity' as const, kind: 'text' as const, role: 'user' as const, content: 'five', timestamp: '2026-01-01T00:00:05.000Z' },
+      ];
+      await writeFile(snapshotPath, JSON.stringify(rows), 'utf8');
+
+      const refreshed = await sessionsService.fetchHistory(sessionId, { limit: 2, offset: 0 });
+      assert.equal(fetchCount, 2);
+      assert.equal(refreshed.total, 5);
+      assert.deepEqual(refreshed.messages.map((m) => m.content), ['four', 'five']);
+    });
+  } finally {
+    agy.fetchHistory = originalFetchHistory;
+    if (previousDir === undefined) delete process.env.AGY_MESSAGES_DIR;
+    else process.env.AGY_MESSAGES_DIR = previousDir;
+    await rm(messagesDirectory, { recursive: true, force: true });
+  }
+});
+
+test('handoff sessions slice across cached handoff and native history without re-reading per page', { concurrency: false }, async () => {
+  const messagesDirectory = await mkdtemp(path.join(os.tmpdir(), 'handoff-history-cache-'));
+  const previousDir = process.env.AGY_MESSAGES_DIR;
+  process.env.AGY_MESSAGES_DIR = messagesDirectory;
+  const sessionId = 'handoff-cache-session';
+  const nativeId = 'handoff-native-1';
+  const snapshotPath = path.join(messagesDirectory, `${nativeId}.json`);
+  const agy = providerRegistry.resolveProvider('antigravity').sessions;
+  const originalFetchHistory = agy.fetchHistory;
+  let fetchCount = 0;
+
+  try {
+    await withIsolatedDatabase(async () => {
+      const prefix = 'CTX:';
+      const handoffMessages = [
+        { id: 'h1', sessionId, provider: 'codex' as const, kind: 'text' as const, role: 'user' as const, content: 'old-1', timestamp: '2026-01-01T00:00:01.000Z' },
+        { id: 'h2', sessionId, provider: 'codex' as const, kind: 'text' as const, role: 'assistant' as const, content: 'old-2', timestamp: '2026-01-01T00:00:02.000Z' },
+      ];
+      const nativeMessages = [
+        { id: 'n1', sessionId, provider: 'antigravity' as const, kind: 'text' as const, role: 'user' as const, content: `${prefix}new-1`, timestamp: '2026-01-01T00:00:03.000Z' },
+        { id: 'n2', sessionId, provider: 'antigravity' as const, kind: 'text' as const, role: 'assistant' as const, content: 'new-2', timestamp: '2026-01-01T00:00:04.000Z' },
+      ];
+      await writeFile(snapshotPath, JSON.stringify(nativeMessages), 'utf8');
+      sessionsDb.createAppSession(sessionId, 'codex', '/tmp/handoff-cache-project', 'Handoff cache');
+      sessionsDb.switchSessionProvider(sessionId, 'antigravity', handoffMessages, prefix);
+      sessionsDb.assignProviderSessionId(sessionId, nativeId);
+
+      agy.fetchHistory = async () => {
+        fetchCount += 1;
+        return { messages: nativeMessages, total: nativeMessages.length, hasMore: false, offset: 0, limit: null };
+      };
+
+      const latest = await sessionsService.fetchHistory(sessionId, { limit: 2, offset: 0 });
+      assert.equal(fetchCount, 1);
+      assert.equal(latest.total, 4);
+      assert.equal(latest.hasMore, true);
+      assert.deepEqual(latest.messages.map((m) => m.content), ['new-1', 'new-2']);
+
+      const straddling = await sessionsService.fetchHistory(sessionId, { limit: 2, offset: 1 });
+      assert.equal(fetchCount, 1);
+      assert.deepEqual(straddling.messages.map((m) => m.content), ['old-2', 'new-1']);
+
+      const oldest = await sessionsService.fetchHistory(sessionId, { limit: 2, offset: 2 });
+      assert.equal(fetchCount, 1);
+      assert.equal(oldest.hasMore, false);
+      assert.deepEqual(oldest.messages.map((m) => m.content), ['old-1', 'old-2']);
+    });
+  } finally {
+    agy.fetchHistory = originalFetchHistory;
+    if (previousDir === undefined) delete process.env.AGY_MESSAGES_DIR;
+    else process.env.AGY_MESSAGES_DIR = previousDir;
+    await rm(messagesDirectory, { recursive: true, force: true });
+  }
+});

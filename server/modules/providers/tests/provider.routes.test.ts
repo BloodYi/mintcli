@@ -1,3 +1,5 @@
+// Must stay the first import: it clears host CLI settings before the modules under test load.
+import './host-cli-env.js';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';

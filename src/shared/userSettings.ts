@@ -1,5 +1,6 @@
 import { api } from '@/shared/api';
 import { CODE_EDITOR_STORAGE_KEYS } from '@/shared/constants';
+import type { ThemeMode } from '@/shared/types';
 
 /**
  * The one reader and writer for the settings that used to live in browser
@@ -17,7 +18,7 @@ import { CODE_EDITOR_STORAGE_KEYS } from '@/shared/constants';
 
 /** Every setting the server stores for a user. */
 export type UserPreferences = {
-  theme: 'light' | 'dark';
+  theme: ThemeMode;
   userLanguage: string;
   tasksEnabled: boolean;
   projectSortOrder: 'name' | 'date';

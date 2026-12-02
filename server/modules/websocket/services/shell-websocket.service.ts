@@ -6,6 +6,7 @@ import pty, { type IPty } from 'node-pty';
 import { WebSocket, type RawData } from 'ws';
 
 import { parseIncomingJsonObject, stripAnsiSequences } from '@/shared/utils.js';
+import { claudeAccounts } from '@/modules/claude-accounts/index.js';
 
 type ShellIncomingMessage = {
   type?: string;
@@ -120,7 +121,19 @@ type ShellWebSocketDependencies = {
     provider: string,
   ) => string | null | undefined;
   spawnPty?: typeof pty.spawn;
+  /** Environment of the selected Claude account (profile directory and egress route). */
+  claudeAccountEnv?: () => Record<string, string> | null;
 };
+
+/** The selected native account's environment, or null to keep the server's own (no account yet). */
+function selectedClaudeAccountEnv(): Record<string, string> | null {
+  try {
+    const listed = claudeAccounts.list();
+    return claudeAccounts.env(listed.activeId);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Reads a string field from untyped payloads and falls back when absent.
@@ -201,6 +214,8 @@ type ShellLaunch = {
    * scheme, so a later theme toggle can be applied by restarting it.
    */
   claudeFollowsAppTheme: boolean;
+  /** Whether the command starts the Claude CLI itself, which must run as the selected account. */
+  launchesClaude?: boolean;
 };
 
 /**
@@ -263,13 +278,13 @@ function buildShellCommand(
     const command = os.platform() === 'win32'
       ? `claude --resume "${resumeSessionId}"${launchFlags}; if ($LASTEXITCODE -ne 0) { claude${launchFlags} }`
       : `claude --resume "${resumeSessionId}"${launchFlags} || claude${launchFlags}`;
-    return { command, claudeFollowsAppTheme: theme.followsAppTheme };
+    return { command, claudeFollowsAppTheme: theme.followsAppTheme, launchesClaude: true };
   }
   if (initialCommand) {
     // A caller's own command (e.g. `claude /login`) is launched as given.
     return otherProgram(initialCommand);
   }
-  return { command: `claude${launchFlags}`, claudeFollowsAppTheme: theme.followsAppTheme };
+  return { command: `claude${launchFlags}`, claudeFollowsAppTheme: theme.followsAppTheme, launchesClaude: true };
 }
 
 // Claude Code's built-in theme ids (the `/theme` picker of CLI 2.1.280). A
@@ -634,7 +649,7 @@ export function handleShellConnection(
           return;
         }
 
-        const { command: shellCommand, claudeFollowsAppTheme } = buildShellCommand(
+        const { command: shellCommand, claudeFollowsAppTheme, launchesClaude } = buildShellCommand(
           data,
           dependencies,
           resolvedProjectPath,
@@ -654,7 +669,10 @@ export function handleShellConnection(
           rows: termRows,
           cwd: resolvedProjectPath,
           env: {
-            ...process.env,
+            // Claude runs with the selected account's identity and egress route, as chat runs do
+            // (that env already starts from the server's and drops API-key overrides); otherwise
+            // the CLI opens the unauthenticated default profile and asks to log in again.
+            ...((launchesClaude ? (dependencies.claudeAccountEnv ?? selectedClaudeAccountEnv)() : null) ?? process.env),
             [prioritizedPath.key]: prioritizedPath.value,
             TERM: 'xterm-256color',
             COLORTERM: 'truecolor',

@@ -117,6 +117,457 @@
     --nav-input-bg: 0 0% 17% / 0.5;
     --nav-input-focus-ring: 217.2 91.2% 59.8% / 0.25;
   }
+
+  /* Bella Bilibili-style dynamic theme: Light (2025 时空旅人 #D190DF) & Dark (2026 匣中惊鸿 #99C0D7). */
+  [data-theme-skin="bella"] {
+    --background: 276 48% 97%;
+    --foreground: 272 28% 16%;
+    --card: 278 52% 99%;
+    --popover: 276 48% 98%;
+    --primary: 332 72% 52%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 284 48% 92%;
+    --muted: 280 32% 93%;
+    --muted-foreground: 274 18% 38%;
+    --accent: 286 52% 90%;
+    --border: 284 34% 84%;
+    --input: 282 32% 88%;
+    --ring: 289 55% 66%;
+  }
+
+  .dark[data-theme-skin="bella"] {
+    --background: 228 14% 9%;
+    --foreground: 220 28% 95%;
+    --card: 228 18% 13%;
+    --popover: 228 18% 11.5%;
+    --primary: 340 76% 65%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 224 24% 18%;
+    --muted: 226 20% 16%;
+    --muted-foreground: 215 24% 72%;
+    --accent: 205 46% 23%;
+    --border: 222 24% 22%;
+    --input: 226 20% 19%;
+    --ring: 202 44% 72%;
+  }
+
+  /* MyGO!!!!! Bilibili-style dynamic theme: Light (It's MyGO!!!!! #DAEFF8) & Dark (良辰共此曲 #695962). */
+  [data-theme-skin="mygo"] {
+    --background: 199 68% 96%;
+    --foreground: 213 38% 14%;
+    --card: 0 0% 100%;
+    --popover: 199 64% 98%;
+    --primary: 204 68% 42%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 199 64% 91%;
+    --muted: 200 42% 92%;
+    --muted-foreground: 212 24% 36%;
+    --accent: 196 72% 88%;
+    --border: 201 44% 83%;
+    --input: 200 40% 87%;
+    --ring: 186 92% 42%;
+  }
+
+  .dark[data-theme-skin="mygo"] {
+    --background: 224 24% 9%;
+    --foreground: 206 38% 94%;
+    --card: 224 26% 13.5%;
+    --popover: 224 28% 11.5%;
+    --primary: 203 68% 58%;
+    --primary-foreground: 224 42% 8%;
+    --secondary: 222 24% 18%;
+    --muted: 224 22% 16%;
+    --muted-foreground: 206 24% 72%;
+    --accent: 204 44% 22%;
+    --border: 220 24% 23%;
+    --input: 222 22% 19%;
+    --ring: 185 100% 50%;
+  }
+
+  /* Doki Master Theme palettes, MIT (Alex Simons), revision 4467240b4583.
+     Source colors are mapped to MintCLI's semantic color variables. */
+
+  [data-theme-skin="doki-sakura"] {
+    --background: 337.1429 100.0000% 95.8824%;
+    --foreground: 260.0000 4.0000% 14.7059%;
+    --card: 336.3636 100.0000% 93.5294%;
+    --popover: 340.8000 100.0000% 95.0980%;
+    --primary: 7.2000 82.4176% 35.6863%;
+    --primary-foreground: 337.1429 100.0000% 95.8824%;
+    --secondary: 341.1429 100.0000% 93.1373%;
+    --muted: 337.8261 100.0000% 90.9804%;
+    --muted-foreground: 220.0000 9.5238% 24.7059%;
+    --accent: 143.6842 65.5172% 88.6275%;
+    --border: 338.0769 74.2857% 86.2745%;
+    --input: 120.0000 9.4340% 89.6078%;
+    --ring: 7.2000 82.4176% 35.6863%;
+  }
+
+  [data-theme-skin="doki-miku"] {
+    --background: 180.0000 7.8652% 17.4510%;
+    --foreground: 0.0000 0.0000% 73.3333%;
+    --card: 180.0000 7.5472% 20.7843%;
+    --popover: 171.4286 6.9307% 19.8039%;
+    --primary: 182.4742 39.2713% 51.5686%;
+    --primary-foreground: 332.7273 16.4179% 13.1373%;
+    --secondary: 171.4286 6.0870% 22.5490%;
+    --muted: 180.0000 4.7619% 20.5882%;
+    --muted-foreground: var(--foreground);
+    --accent: 175.3846 11.9266% 21.3725%;
+    --border: 185.0000 11.7647% 20.0000%;
+    --input: 180.0000 7.9365% 24.7059%;
+    --ring: 182.4742 39.2713% 51.5686%;
+  }
+
+  [data-theme-skin="doki-rem"] {
+    --background: 231.4286 7.8652% 17.4510%;
+    --foreground: 0.0000 0.0000% 73.3333%;
+    --card: 232.5000 7.5472% 20.7843%;
+    --popover: 232.5000 8.3333% 18.8235%;
+    --primary: 205.1020 75.3846% 74.5098%;
+    --primary-foreground: 332.7273 16.4179% 13.1373%;
+    --secondary: 231.4286 6.0870% 22.5490%;
+    --muted: 228.0000 4.7619% 20.5882%;
+    --muted-foreground: 205.1020 75.3846% 74.5098%;
+    --accent: 207.6923 11.9266% 21.3725%;
+    --border: 205.0000 11.7647% 20.0000%;
+    --input: 210.0000 7.9365% 24.7059%;
+    --ring: 215.7252 63.9024% 59.8039%;
+  }
+
+  /* BewlyBewly's Bilibili Blue, MIT (Hakadao), revision d42143547bf4.
+     The light button color uses the upstream Lb7 shade. */
+  [data-theme-skin="bewly-blue"] {
+    --background: 240 31% 96%;
+    --foreground: 217 19% 10%;
+    --card: 0 0% 100%;
+    --popover: 0 0% 100%;
+    --primary: 195.5728 100% 25.9027%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 240 31% 95%;
+    --muted: 240 31% 95%;
+    --muted-foreground: 215 19% 24%;
+    --accent: 240 31% 95%;
+    --border: 240 13.0942% 88.4612%;
+    --input: 240 13.0942% 88.4612%;
+    --ring: 195 100% 42%;
+  }
+
+  .dark[data-theme-skin="bewly-blue"] {
+    --background: 230 12% 4%;
+    --foreground: 215 19% 98%;
+    --card: 230 12% 10%;
+    --popover: 230 12% 15%;
+    --primary: 195 100% 42%;
+    --primary-foreground: 217 19% 10%;
+    --secondary: 240 14% 13%;
+    --muted: 240 14% 13%;
+    --muted-foreground: 215 19% 82%;
+    --accent: 230 12% 25%;
+    --border: 236.6770 6.2765% 17.0306%;
+    --input: 236.6770 6.2765% 17.0306%;
+    --ring: 195 100% 42%;
+  }
+
+  /* Antigravity Community Kit palettes (yuhaojie217/antigravity-community-kit, Light & Dark).
+     Mapped cleanly to MintCLI HSL semantic variables for Antigravity, Codex, and Claude Code. */
+
+  /* 1. Google Dawn */
+  [data-theme-skin="agy-google"] {
+    --background: 210 100% 99%;
+    --foreground: 213 14% 12%;
+    --card: 0 0% 100%;
+    --popover: 0 0% 100%;
+    --primary: 214 82% 51%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 216 62% 96%;
+    --muted: 215 47% 95%;
+    --muted-foreground: 215 14% 38%;
+    --accent: 215 80% 93%;
+    --border: 215 39% 89%;
+    --input: 215 39% 90%;
+    --ring: 214 82% 51%;
+  }
+
+  .dark[data-theme-skin="agy-google"] {
+    --background: 215 27% 9%;
+    --foreground: 215 33% 93%;
+    --card: 214 27% 12%;
+    --popover: 214 27% 12%;
+    --primary: 217 89% 76%;
+    --primary-foreground: 215 35% 11%;
+    --secondary: 215 29% 16%;
+    --muted: 215 25% 14%;
+    --muted-foreground: 215 14% 65%;
+    --accent: 216 45% 16%;
+    --border: 215 24% 20%;
+    --input: 215 24% 18%;
+    --ring: 217 89% 76%;
+  }
+
+  /* 2. Claude Warm Paper */
+  [data-theme-skin="agy-claude"] {
+    --background: 48 33% 97%;
+    --foreground: 30 10% 15%;
+    --card: 40 100% 99%;
+    --popover: 0 0% 100%;
+    --primary: 15 55% 52%;
+    --primary-foreground: 40 100% 99%;
+    --secondary: 42 35% 93%;
+    --muted: 42 33% 91%;
+    --muted-foreground: 32 9% 34%;
+    --accent: 20 52% 91%;
+    --border: 37 25% 84%;
+    --input: 38 24% 87%;
+    --ring: 15 55% 52%;
+  }
+
+  .dark[data-theme-skin="agy-claude"] {
+    --background: 36 9% 10%;
+    --foreground: 37 25% 90%;
+    --card: 34 10% 13%;
+    --popover: 34 10% 13%;
+    --primary: 15 68% 63%;
+    --primary-foreground: 30 14% 10%;
+    --secondary: 34 11% 17%;
+    --muted: 34 10% 15%;
+    --muted-foreground: 35 11% 65%;
+    --accent: 19 28% 16%;
+    --border: 36 11% 18%;
+    --input: 34 11% 17%;
+    --ring: 15 68% 63%;
+  }
+
+  /* 3. Nebula (Catppuccin Latte / Mocha) */
+  [data-theme-skin="agy-nebula"] {
+    --background: 257 100% 99%;
+    --foreground: 254 26% 16%;
+    --card: 0 0% 100%;
+    --popover: 0 0% 100%;
+    --primary: 266 85% 58%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 258 100% 96%;
+    --muted: 259 68% 95%;
+    --muted-foreground: 255 18% 39%;
+    --accent: 259 100% 93%;
+    --border: 257 54% 90%;
+    --input: 257 54% 91%;
+    --ring: 266 85% 58%;
+  }
+
+  .dark[data-theme-skin="agy-nebula"] {
+    --background: 240 21% 15%;
+    --foreground: 226 64% 88%;
+    --card: 240 21% 18%;
+    --popover: 240 21% 18%;
+    --primary: 267 84% 81%;
+    --primary-foreground: 240 21% 12%;
+    --secondary: 240 20% 21%;
+    --muted: 240 21% 19%;
+    --muted-foreground: 228 24% 72%;
+    --accent: 257 29% 21%;
+    --border: 237 16% 24%;
+    --input: 237 16% 22%;
+    --ring: 267 84% 81%;
+  }
+
+  /* 4. Everforest Matcha */
+  [data-theme-skin="agy-everforest"] {
+    --background: 96 29% 97%;
+    --foreground: 137 17% 16%;
+    --card: 100 60% 99%;
+    --popover: 100 60% 99%;
+    --primary: 143 37% 36%;
+    --primary-foreground: 100 60% 99%;
+    --secondary: 96 31% 93%;
+    --muted: 100 26% 91%;
+    --muted-foreground: 137 12% 35%;
+    --accent: 117 31% 89%;
+    --border: 115 19% 85%;
+    --input: 115 19% 87%;
+    --ring: 143 37% 36%;
+  }
+
+  .dark[data-theme-skin="agy-everforest"] {
+    --background: 154 9% 15%;
+    --foreground: 41 33% 75%;
+    --card: 153 9% 19%;
+    --popover: 153 9% 19%;
+    --primary: 83 34% 63%;
+    --primary-foreground: 154 12% 13%;
+    --secondary: 148 10% 22%;
+    --muted: 150 9% 20%;
+    --muted-foreground: 135 6% 64%;
+    --accent: 138 12% 21%;
+    --border: 147 9% 25%;
+    --input: 147 9% 23%;
+    --ring: 83 34% 63%;
+  }
+
+  /* 5. Kanagawa Ukiyo-e */
+  [data-theme-skin="agy-kanagawa"] {
+    --background: 47 47% 93%;
+    --foreground: 43 10% 14%;
+    --card: 46 57% 96%;
+    --popover: 46 57% 96%;
+    --primary: 214 53% 32%;
+    --primary-foreground: 46 57% 97%;
+    --secondary: 46 40% 88%;
+    --muted: 45 36% 85%;
+    --muted-foreground: 46 11% 31%;
+    --accent: 210 24% 89%;
+    --border: 45 27% 78%;
+    --input: 45 27% 81%;
+    --ring: 214 53% 32%;
+  }
+
+  .dark[data-theme-skin="agy-kanagawa"] {
+    --background: 240 13% 14%;
+    --foreground: 51 33% 80%;
+    --card: 240 13% 19%;
+    --popover: 240 13% 18%;
+    --primary: 220 53% 67%;
+    --primary-foreground: 240 15% 12%;
+    --secondary: 240 14% 22%;
+    --muted: 240 13% 19%;
+    --muted-foreground: 60 5% 63%;
+    --accent: 224 23% 23%;
+    --border: 240 13% 24%;
+    --input: 240 13% 22%;
+    --ring: 220 53% 67%;
+  }
+
+  /* 6. Bauhaus Print */
+  [data-theme-skin="agy-bauhaus"] {
+    --background: 42 29% 94%;
+    --foreground: 0 0% 7%;
+    --card: 43 44% 97%;
+    --popover: 43 44% 97%;
+    --primary: 4 67% 49%;
+    --primary-foreground: 43 44% 97%;
+    --secondary: 41 25% 89%;
+    --muted: 41 25% 87%;
+    --muted-foreground: 36 4% 23%;
+    --accent: 47 83% 81%;
+    --border: 40 17% 75%;
+    --input: 40 17% 79%;
+    --ring: 4 67% 49%;
+  }
+
+  .dark[data-theme-skin="agy-bauhaus"] {
+    --background: 60 2% 8%;
+    --foreground: 42 29% 94%;
+    --card: 60 4% 11%;
+    --popover: 60 4% 11%;
+    --primary: 0 84% 60%;
+    --primary-foreground: 42 29% 96%;
+    --secondary: 60 4% 15%;
+    --muted: 60 4% 13%;
+    --muted-foreground: 42 12% 69%;
+    --accent: 45 35% 13%;
+    --border: 40 6% 19%;
+    --input: 40 6% 17%;
+    --ring: 45 87% 60%;
+  }
+
+  [data-theme-skin] {
+    --card-foreground: var(--foreground);
+    --popover-foreground: var(--foreground);
+    --secondary-foreground: var(--foreground);
+    --accent-foreground: var(--foreground);
+    --nav-glass-bg: var(--background) / 0.72;
+    --nav-tab-glow: var(--ring) / 0.18;
+    --nav-tab-ring: var(--ring) / 0.15;
+    --nav-float-ring: var(--border) / 0.5;
+    --nav-divider-color: var(--border) / 0.5;
+    --nav-input-bg: var(--muted) / 0.55;
+    --nav-input-focus-ring: var(--ring) / 0.25;
+  }
+
+  [data-theme-skin="bella"] ::-webkit-scrollbar-thumb,
+  [data-theme-skin="mygo"] ::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--primary) / 0.35);
+    border-radius: 9999px;
+  }
+
+  [data-theme-skin="bella"] ::-webkit-scrollbar-thumb:hover,
+  [data-theme-skin="mygo"] ::-webkit-scrollbar-thumb:hover {
+    background-color: hsl(var(--primary) / 0.6);
+  }
+
+  .project-workspace:has(> [data-dynamic-theme]) {
+    --theme-top-strip-height: min(20dvh, clamp(7.5rem, 36vw, 9.5rem));
+    --theme-bottom-strip-height: max(0px, calc(clamp(3rem, 4.25vw, 3.75rem) - var(--keyboard-height, 0px)));
+  }
+
+  /* Frosted theme chrome on headers, code blocks, and cards so full-page 2K/4K wallpapers never hurt coding readability. */
+  [data-theme-skin="bella"] header,
+  [data-theme-skin="mygo"] header {
+    background-color: hsl(var(--background) / 0.72);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom-color: hsl(var(--ring) / 0.28);
+  }
+
+  [data-theme-skin="bella"] pre,
+  [data-theme-skin="mygo"] pre {
+    background-color: hsl(var(--card) / 0.92);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid hsl(var(--border) / 0.75);
+  }
+
+  [data-theme-skin="bella"] .prose,
+  [data-theme-skin="mygo"] .prose {
+    text-shadow: 0 0 12px hsl(var(--background) / 0.55);
+  }
+
+  @keyframes theme-banner-drift {
+    0%, 100% { transform: scale(1.03) translate3d(0, 0, 0); }
+    50% { transform: scale(1.07) translate3d(-1.2%, -0.8%, 0); }
+  }
+
+  @keyframes theme-twinkle {
+    0%, 100% { opacity: 0.25; transform: scale(0.82); }
+    50% { opacity: 0.95; transform: scale(1.18); }
+  }
+
+  @keyframes theme-rain-fall {
+    0% { transform: translate3d(8px, -18px, 0); opacity: 0; }
+    20% { opacity: 0.65; }
+    85% { opacity: 0.4; }
+    100% { transform: translate3d(-16px, 160px, 0); opacity: 0; }
+  }
+
+  @keyframes theme-aurora-sweep {
+    0%, 100% { opacity: 0.35; transform: translateX(-4%); }
+    50% { opacity: 0.68; transform: translateX(4%); }
+  }
+
+  .animate-theme-banner {
+    animation: theme-banner-drift 22s ease-in-out infinite;
+  }
+
+  .animate-theme-twinkle {
+    animation: theme-twinkle 3.4s ease-in-out infinite;
+  }
+
+  .animate-theme-rain {
+    animation: theme-rain-fall 2.6s linear infinite;
+  }
+
+  .animate-theme-aurora {
+    animation: theme-aurora-sweep 14s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-theme-banner,
+    .animate-theme-twinkle,
+    .animate-theme-rain,
+    .animate-theme-aurora {
+      animation: none;
+    }
+  }
 }
 
 @layer base {

@@ -188,6 +188,8 @@
     "multer": "^2.0.1",
     "node-fetch": "^2.7.0",
     "node-pty": "^1.2.0-beta.12",
+    "pixi-live2d-display": "0.4.0",
+    "pixi.js": "6.5.10",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-dropzone": "^14.2.3",
@@ -258,6 +260,7 @@
   },
   "optionalDependencies": {
     "@nut-tree-fork/nut-js": "^4.2.6",
+    "playwright": "1.65.1",
     "screenshot-desktop": "^1.15.4"
   }
 }

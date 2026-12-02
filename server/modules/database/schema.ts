@@ -268,6 +268,15 @@ CREATE TABLE IF NOT EXISTS session_handoffs (
 );
 `;
 
+// Sign-ins ended with an explicit logout. A row only has to outlive the last
+// token that could carry its session id (the JWT lifetime), then it is pruned.
+export const REVOKED_AUTH_SESSIONS_TABLE_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS revoked_auth_sessions (
+    session_id TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+);
+`;
+
 export const INIT_SCHEMA_SQL = `
 -- Initialize authentication database
 PRAGMA foreign_keys = ON;

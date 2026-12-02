@@ -134,6 +134,60 @@ function ensureProfile(id: string) {
   fs.mkdirSync(path.join(legacyHome(), 'projects'), { recursive: true, mode: 0o700 });
   if (id !== 'legacy' && !fs.existsSync(path.join(target, 'projects'))) fs.symlinkSync(path.join(legacyHome(), 'projects'), path.join(target, 'projects'), 'dir');
 }
+function ensureQuotaReady(id: string) {
+  const target = home(id);
+  const configPath = path.join(target, '.claude.json');
+  let parsed: AnyRecord = {};
+  try {
+    const existing = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    if (existing && typeof existing === 'object' && !Array.isArray(existing)) parsed = existing as AnyRecord;
+  } catch { /* Create minimal onboarding state if missing or unreadable. */ }
+  const projects = parsed.projects && typeof parsed.projects === 'object' && !Array.isArray(parsed.projects)
+    ? { ...(parsed.projects as AnyRecord) }
+    : {};
+  const existingProject = projects[target] && typeof projects[target] === 'object' && !Array.isArray(projects[target])
+    ? { ...(projects[target] as AnyRecord) }
+    : {};
+  if (parsed.hasCompletedOnboarding === true && existingProject.hasTrustDialogAccepted === true) return;
+  parsed.hasCompletedOnboarding = true;
+  existingProject.hasTrustDialogAccepted = true;
+  projects[target] = existingProject;
+  parsed.projects = projects;
+  try {
+    const temp = path.join(target, `.claude-${randomUUID()}.tmp`);
+    fs.writeFileSync(temp, JSON.stringify(parsed, null, 2), { mode: 0o600 });
+    fs.renameSync(temp, configPath);
+  } catch { /* Non-fatal; PTY fallback still handles prompts. */ }
+}
+export function parseClaudeUsageOutput(rawText: string): { bucket: string; remainingPercent: number; resetsAt: null }[] {
+  const clean = rawText
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+  const byBucket = new Map<string, { bucket: string; remainingPercent: number; resetsAt: null }>();
+  const regex = /Current\s*(session|week[^\r\n]*)([\s\S]*?)(?=Current\s*(?:session|week)|$)/gi;
+  for (const match of clean.matchAll(regex)) {
+    const used = match[2].match(/(\d+(?:\.\d+)?)%\s*used/i);
+    if (!used || Number(used[1]) > 100) continue;
+    const rawHeader = match[1].trim();
+    let bucket: string;
+    if (/^session$/i.test(rawHeader)) {
+      bucket = '5 小时';
+    } else {
+      const suffix = rawHeader
+        .replace(/^week\s*/i, '')
+        .replace(/allmodels/i, 'all models')
+        .replace(/([a-z])only\b/i, '$1 only')
+        .trim();
+      bucket = suffix ? `7 天 ${suffix}` : '7 天';
+    }
+    byBucket.set(bucket, {
+      bucket,
+      remainingPercent: Math.round((100 - Number(used[1])) * 10) / 10,
+      resetsAt: null,
+    });
+  }
+  return [...byBucket.values()];
+}
 function publicAccount(account: Account) {
   const cred = credentials(account.id);
   const oauth = cred?.claudeAiOauth && typeof cred.claudeAiOauth === 'object' ? cred.claudeAiOauth as AnyRecord : undefined;
@@ -260,6 +314,153 @@ function scheduleIdentityRefreshIfNeeded(accounts: Account[]) {
   }
 }
 
+// Official limit-reset ("cedar_ember") program used by the native CLI's /limit-reset command.
+const RESET_PROGRAM = 'cedar_ember';
+const RESET_GRANT_ID = /^[a-z0-9_-]{1,40}$/;
+const RESET_REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const RESET_RESULTS = ['reset', 'already_used', 'not_limited', 'cooldown', 'ineligible', 'unavailable'];
+let cliUserAgent: Promise<string> | null = null;
+/** Eligibility is decided per surface; requests identify as the installed native CLI, which owns the program. */
+function nativeUserAgent(): Promise<string> {
+  cliUserAgent ??= new Promise(done => execFile(nativeBinary(), ['--version'], { timeout: 15000, maxBuffer: 4096 }, (_error, stdout) => {
+    const version = String(stdout || '').match(/\d+\.\d+\.\d+/)?.[0];
+    if (!version) cliUserAgent = null;
+    done(`claude-cli/${version || '2.1.0'} (external, cli)`);
+  }));
+  return cliUserAgent;
+}
+function resetAuth(id: string) {
+  const account = resolve(id);
+  const accessToken = credentials(account.id)?.claudeAiOauth?.accessToken;
+  if (typeof accessToken !== 'string' || !accessToken) throw fail('请先登录 Claude 账号');
+  return { account, accessToken, organizationUuid: oauthAccountMeta(account.id)?.organizationUuid as unknown };
+}
+async function resetRequest(id: string, url: string, init: RequestInit = {}): Promise<AnyRecord> {
+  const { accessToken } = resetAuth(id);
+  let response: Response;
+  try {
+    response = await egressFetch('claude')(url, {
+      ...init,
+      headers: { Authorization: `Bearer ${accessToken}`, 'anthropic-beta': 'oauth-2025-04-20', 'Content-Type': 'application/json', 'User-Agent': await nativeUserAgent() },
+      signal: AbortSignal.timeout(25_000),
+    });
+  } catch { throw new AppError('暂时无法连接 Claude 官方服务，请稍后重试', { code: 'CLAUDE_RESET_UNREACHABLE', statusCode: 502 }); }
+  if (response.status === 401 || response.status === 403) throw new AppError('Claude 授权已过期，请先点「刷新额度」让原生 CLI 续期后重试', { code: 'CLAUDE_RESET_AUTH', statusCode: 401 });
+  if (response.status === 429) throw new AppError('官方请求过于频繁，请稍后重试', { code: 'CLAUDE_RESET_RATE_LIMITED', statusCode: 429 });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || !body || typeof body !== 'object') throw new AppError('Claude 官方暂未返回可读取的结果，请稍后重试', { code: 'CLAUDE_RESET_UNAVAILABLE', statusCode: 502 });
+  return body as AnyRecord;
+}
+// Labels match the native /usage screen so official, runtime-event and CLI snapshots merge into the same rows.
+const CLAUDE_WINDOW_LABELS: Record<string, string> = {
+  five_hour: '5 小时',
+  seven_day: '7 天 (all models)',
+  seven_day_opus: '7 天 (Opus only)',
+  seven_day_sonnet: '7 天 (Sonnet only)',
+};
+const QUOTA_TTL_MS = 90_000;
+const resetSeconds = (value: unknown) => {
+  const parsed = typeof value === 'string' ? Date.parse(value) : typeof value === 'number' ? value * (value < 1e12 ? 1000 : 1) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed / 1000) : null;
+};
+const remaining = (usedPercent: number) => Math.round((100 - Math.min(100, Math.max(0, usedPercent))) * 10) / 10;
+/** Converts the official /api/oauth/usage body (the source of the native /usage screen) into quota windows. */
+export function parseClaudeOfficialUsage(body: unknown): { bucket: string; remainingPercent: number; resetsAt: number | null }[] {
+  if (!body || typeof body !== 'object') return [];
+  const value = body as AnyRecord;
+  const windows = new Map<string, { bucket: string; remainingPercent: number; resetsAt: number | null }>();
+  for (const [key, bucket] of Object.entries(CLAUDE_WINDOW_LABELS)) {
+    const window = value[key];
+    if (!window || typeof window !== 'object' || typeof window.utilization !== 'number' || !Number.isFinite(window.utilization)) continue;
+    windows.set(bucket, { bucket, remainingPercent: remaining(window.utilization), resetsAt: resetSeconds(window.resets_at) });
+  }
+  // Model-scoped weekly limits are only listed in `limits`.
+  for (const limit of Array.isArray(value.limits) ? value.limits : []) {
+    const model = limit?.scope?.model?.display_name;
+    if (limit?.group !== 'weekly' || typeof model !== 'string' || !model.trim() || typeof limit.percent !== 'number' || !Number.isFinite(limit.percent)) continue;
+    const bucket = `7 天 (${model.trim()} only)`;
+    if (!windows.has(bucket)) windows.set(bucket, { bucket, remainingPercent: remaining(limit.percent), resetsAt: resetSeconds(limit.resets_at) });
+  }
+  return [...windows.values()];
+}
+const isoOrNull = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
+const stringList = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+/** Normalizes the official status block; malformed grants are dropped instead of guessed. */
+export function normalizeClaudeResetStatus(block: unknown) {
+  if (!block || typeof block !== 'object') return { eligible: false, ineligibleReason: 'unavailable', atLimit: false, grants: [], nextGrantId: null, availableCount: 0, cooldownUntil: null, weeklyResetsAt: null };
+  const value = block as AnyRecord;
+  const grants = (Array.isArray(value.grants) ? value.grants : []).flatMap((grant: AnyRecord) => {
+    if (!grant || typeof grant !== 'object' || typeof grant.id !== 'string' || !RESET_GRANT_ID.test(grant.id) || !Number.isInteger(grant.resets_left) || grant.resets_left < 0) return [];
+    return [{
+      id: grant.id,
+      label: typeof grant.label === 'string' ? grant.label : '',
+      resetsLeft: grant.resets_left as number,
+      resetsTotal: Number.isInteger(grant.resets_total) ? grant.resets_total as number : grant.resets_left as number,
+      endsAt: isoOrNull(grant.ends_at),
+      clears: stringList(grant.clears),
+      paused: grant.paused === true,
+      usableNow: grant.usable_now === true,
+      useRequiresLimit: grant.use_requires_limit !== false,
+      type: typeof grant.type === 'string' ? grant.type : null,
+      unavailableReason: typeof grant.unavailable_reason === 'string' ? grant.unavailable_reason : null,
+    }];
+  });
+  const nextGrantId = typeof value.next_grant_id === 'string' && grants.some(grant => grant.id === value.next_grant_id) ? value.next_grant_id : null;
+  return {
+    eligible: value.eligible === true,
+    ineligibleReason: typeof value.ineligible_reason === 'string' ? value.ineligible_reason : null,
+    atLimit: value.at_limit === true,
+    grants,
+    nextGrantId,
+    availableCount: grants.filter(grant => !grant.paused).reduce((sum, grant) => sum + grant.resetsLeft, 0),
+    cooldownUntil: isoOrNull(value.cooldown_until),
+    weeklyResetsAt: isoOrNull(value.weekly_resets_at),
+  };
+}
+
+/** Reads the native CLI /usage screen; also lets the CLI renew an expired OAuth token for this profile. */
+function nativeUsage(id: string): Promise<AnyRecord> {
+  ensureProfile(id);
+  ensureQuotaReady(id);
+  return new Promise<AnyRecord>(done => {
+    // /usage is a native CLI command, never a model completion or a proxy endpoint.
+    let child: pty.IPty;
+    try { child = pty.spawn(nativeBinary(), [], { name: 'xterm-256color', cols: 180, rows: 60, cwd: home(id), env: accountEnv(id) }); }
+    catch { done({ status: 'unavailable', windows: [], reason: 'Claude 原生额度命令暂不可用' }); return; }
+    let text = '', settled = false, dismissedTheme = false, dismissedSecurity = false, dismissedTrust = false;
+    const finish = (value: AnyRecord) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(send);
+      clearTimeout(retrySend);
+      try { child.kill(); } catch { /* Exited. */ }
+      done(value);
+    };
+    const timer = setTimeout(() => finish({ status: 'unavailable', windows: [], reason: '原生 CLI 暂未返回额度；完成首次登录设置后再刷新' }), 20000);
+    const send = setTimeout(() => { if (!settled) child.write('/usage\r'); }, 2500);
+    const retrySend = setTimeout(() => { if (!settled) child.write('/usage\r'); }, 7500);
+    child.onData(chunk => {
+      text = (text + chunk.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')).slice(-32000);
+      if (!dismissedTheme && /Choose\s*the\s*text\s*style/i.test(text)) {
+        dismissedTheme = true;
+        child.write('\r');
+      }
+      if (!dismissedSecurity && /Press\s*Enter\s*to\s*continue/i.test(text)) {
+        dismissedSecurity = true;
+        child.write('\r');
+      }
+      if (!dismissedTrust && /Yes,\s*I\s*trust\s*this\s*folder/i.test(text)) {
+        dismissedTrust = true;
+        child.write('\x1b[B\r');
+      }
+      const windows = parseClaudeUsageOutput(text);
+      if (windows.length >= 2) finish({ status: 'available', windows, checkedAt: Date.now(), source: 'Claude 原生 /usage' });
+    });
+    child.onExit(() => { finish({ status: 'unavailable', windows: [], reason: '原生 CLI 未返回可读取的额度' }); });
+  });
+}
+
 /** Native account profiles share transcripts, while authorization stays isolated per selected account. */
 export const claudeAccounts = {
   list() {
@@ -348,38 +549,70 @@ export const claudeAccounts = {
   cancelLogin(id: string) { const login = logins.get(id); if (login) { clearTimeout(login.timer); login.status = 'cancelled'; try { login.process.kill(); } catch { /* Already exited. */ } } return { status: 'cancelled' }; },
   recordQuota(id: string, event: AnyRecord) {
     const info = event.rate_limit_info;
-    if (event.type !== 'rate_limit_event' || !info || typeof info.utilization !== 'number' || info.utilization < 0 || info.utilization > 1) return;
-    const previous = quotas.get(id)?.windows || [];
-    const bucket = String(info.rateLimitType || '额度窗口');
-    const window = { bucket, remainingPercent: Math.round((1 - info.utilization) * 1000) / 10, resetsAt: info.resetsAt || null };
-    quotas.set(id, { status: 'available', checkedAt: Date.now(), source: 'Claude 原生运行事件', windows: [...previous.filter((value: AnyRecord) => value.bucket !== bucket), window] });
+    if (event.type !== 'rate_limit_event' || !info || typeof info !== 'object') return;
+    // Runtime events carry 0–1 utilization; prefer every unified window they include.
+    const reported: [string, AnyRecord][] = info.unifiedWindows && typeof info.unifiedWindows === 'object'
+      ? Object.entries(info.unifiedWindows as AnyRecord).filter((entry): entry is [string, AnyRecord] => Boolean(entry[1]) && typeof entry[1] === 'object')
+      : [[String(info.rateLimitType || ''), info]];
+    const updates = reported.flatMap(([type, window]) => {
+      const bucket = CLAUDE_WINDOW_LABELS[type];
+      if (!bucket || typeof window.utilization !== 'number' || !Number.isFinite(window.utilization) || window.utilization < 0 || window.utilization > 1) return [];
+      return [{ bucket, remainingPercent: remaining(window.utilization * 100), resetsAt: resetSeconds(window.resetsAt) }];
+    });
+    if (!updates.length) return;
+    const previous = quotas.get(id);
+    const kept = (previous?.windows || []).filter((value: AnyRecord) => !updates.some(update => update.bucket === value.bucket));
+    // Keep the official snapshot's age so the next poll still refreshes the windows an event did not report.
+    quotas.set(id, { status: 'available', checkedAt: previous?.checkedAt || Date.now(), source: previous?.source || 'Claude 原生运行事件', windows: [...kept, ...updates] });
   },
   async quota(id: string, force = false): Promise<AnyRecord> {
     const account = resolve(id);
     if (!publicAccount(account).authorized) return { status: 'unavailable', windows: [], reason: '请先登录 Claude 账号' };
-    if (!force) return quotas.get(id) || { status: 'unavailable', windows: [], reason: '尚未取得额度，点击刷新或发送消息后读取原生额度' };
-    if (quotaJobs.has(id)) return quotaJobs.get(id)!;
-    const job = new Promise<AnyRecord>(done => {
-      // /usage is a native CLI command, never a model completion or a proxy endpoint.
-      let child: pty.IPty;
-      try { child = pty.spawn(nativeBinary(), [], { name: 'xterm-256color', cols: 180, rows: 60, cwd: home(id), env: accountEnv(id) }); }
-      catch { done({ status: 'unavailable', windows: [], reason: 'Claude 原生额度命令暂不可用' }); return; }
-      let text = '', settled = false;
-      const finish = (value: AnyRecord) => { if (settled) return; settled = true; clearTimeout(timer); try { child.kill(); } catch { /* Exited. */ } if (value.windows.length) quotas.set(id, value); done(value); };
-      const timer = setTimeout(() => finish(quotas.get(id) || { status: 'unavailable', windows: [], reason: '原生 CLI 暂未返回额度；完成首次登录设置后再刷新' }), 20000);
-      const send = setTimeout(() => child.write('/usage\r'), 2500);
-      child.onData(chunk => {
-        text = (text + chunk.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')).slice(-32000);
-        const windows: AnyRecord[] = [];
-        const regex = /Current (session|week[^\r\n]*)([\s\S]*?)(?=Current (?:session|week)|$)/g;
-        for (const match of text.matchAll(regex)) {
-          const used = match[2].match(/(\d+(?:\.\d+)?)%\s*used/i);
-          if (used && Number(used[1]) <= 100) windows.push({ bucket: match[1] === 'session' ? '5 小时' : '7 天' + match[1].replace(/^week/, ''), remainingPercent: 100 - Number(used[1]), resetsAt: null });
-        }
-        if (windows.length >= 2) finish({ status: 'available', windows, checkedAt: Date.now(), source: 'Claude 原生 /usage' });
-      });
-      child.onExit(() => { clearTimeout(send); finish(quotas.get(id) || { status: 'unavailable', windows: [], reason: '原生 CLI 未返回可读取的额度' }); });
-    }).finally(() => quotaJobs.delete(id));
-    quotaJobs.set(id, job); return job;
+    const cached = quotas.get(account.id);
+    if (!force && cached?.windows?.length && Date.now() - Number(cached.checkedAt || 0) < QUOTA_TTL_MS) return cached;
+    if (quotaJobs.has(account.id)) return quotaJobs.get(account.id)!;
+    const job = (async (): Promise<AnyRecord> => {
+      const official = async () => {
+        const windows = parseClaudeOfficialUsage(await resetRequest(account.id, 'https://api.anthropic.com/api/oauth/usage?skip_spend=1'));
+        if (!windows.length) throw new Error('empty usage');
+        return { status: 'available', windows, checkedAt: Date.now(), source: 'Claude 官方用量' };
+      };
+      let value: AnyRecord | null = null;
+      try { value = await official(); }
+      catch {
+        // An expired access token or an unreadable reply: the native CLI renews authorization while it reads /usage.
+        const native = await nativeUsage(account.id);
+        try { value = await official(); } catch { value = native.windows.length ? native : null; }
+        if (!value) value = cached?.windows?.length ? { ...cached, reason: native.reason || '暂时无法刷新，显示上次读取的额度' } : native;
+      }
+      if (value.windows.length && value.status === 'available') quotas.set(account.id, value);
+      return value;
+    })().finally(() => quotaJobs.delete(account.id));
+    quotaJobs.set(account.id, job); return job;
+  },
+  /** Read-only: lists this account's official limit-reset grants without consuming any. */
+  async resetStatus(id: string) {
+    const body = await resetRequest(id, 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1');
+    return { accountId: resolve(id).id, checkedAt: Date.now(), ...normalizeClaudeResetStatus(body.cedar_ember) };
+  },
+  /** Consumes one official reset; the caller-held request id keeps network retries idempotent. */
+  async useReset(id: string, grantId: unknown, requestId: unknown) {
+    const { account, organizationUuid } = resetAuth(id);
+    if (typeof grantId !== 'string' || !RESET_GRANT_ID.test(grantId) || typeof requestId !== 'string' || !RESET_REQUEST_ID.test(requestId)) throw fail('重置卡请求无效，请重新打开后再试');
+    if (typeof organizationUuid !== 'string' || !/^[0-9a-f-]{36}$/i.test(organizationUuid)) throw fail('没有找到 Claude 组织信息，请先点「刷新额度」后再试');
+    const body = await resetRequest(id, `https://api.anthropic.com/api/organizations/${organizationUuid}/reset_rate_limits`, {
+      method: 'POST',
+      body: JSON.stringify({ program: RESET_PROGRAM, grant_id: grantId, request_id: requestId }),
+    });
+    const result = typeof body.result === 'string' && RESET_RESULTS.includes(body.result) ? body.result : 'unavailable';
+    if (result === 'reset') quotas.delete(account.id);
+    return {
+      accountId: account.id,
+      result,
+      reason: typeof body.reason === 'string' ? body.reason : null,
+      resetsLeft: Number.isInteger(body.resets_left) ? body.resets_left as number : null,
+      cleared: stringList(body.cleared),
+      cooldownUntil: isoOrNull(body.cooldown_until),
+    };
   },
 };
