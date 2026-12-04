@@ -15,12 +15,12 @@ retain their transport. Removed nodes are unavailable for new runs.
 Installed components:
 
 - `mintcli-egress.service`, based on the included unit, runs the installed
-  `/usr/local/libexec/cloudcli-mihomo` with systemd credentials and DynamicUser.
+  `/usr/local/libexec/mintcli-mihomo` with systemd credentials and DynamicUser.
 - `/usr/local/libexec/mintcli-egress-sync` is an installed copy of `sync.py`.
 - `/etc/mintcli-egress/source.json` contains the private subscription URL under
   `url` and the local controller secret under `controllerSecret`. Never serve
   or commit this file. Root owns this directory with mode 0700 and files 0600.
-- `/var/lib/cloudcli/egress/inventory.json` contains only node names, stable IDs,
+- `/var/lib/mintcli/egress/inventory.json` contains only node names, stable IDs,
   ports and import provenance. `selection.json` persists routing choices and
   `probes.json` persists measured HTTPS exits, timestamps and failures.
 - Local controller `127.0.0.1:17991` requires its secret. Node listeners bind

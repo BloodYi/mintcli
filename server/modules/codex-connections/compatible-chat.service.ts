@@ -73,7 +73,7 @@ export async function runCompatibleChat(command: string, options: AnyRecord, wri
     if (!model) throw new Error('请先为第三方 API 填写模型名');
     if (!fs.existsSync(file)) {
       sessionsDb.repointSessionToProviderSession(sessionId, { providerSessionId: nativeId, jsonlPath: file });
-      append('session_meta', { id: nativeId, timestamp: stamp, cwd: options.cwd || '/home/ubuntu', originator: 'cloudcli', cli_version: '0.160.1', source: 'cli', model_provider: 'openai' });
+      append('session_meta', { id: nativeId, timestamp: stamp, cwd: options.cwd || '/home/ubuntu', originator: 'mintcli', cli_version: '0.160.1', source: 'cli', model_provider: 'openai' });
     }
     writer.setSessionId?.(nativeId);
     append('turn_context', { model });

@@ -529,10 +529,8 @@
   },
   "pluginSettings": {
     "title": "Плагины",
-    "description": "Расширяйте интерфейс с помощью кастомных плагинов. Установите из git или добавьте папку в ~/.claude-code-ui/plugins/",
     "installPlaceholder": "https://github.com/user/my-plugin",
     "installButton": "Установить",
-    "installing": "Установка…",
     "securityWarning": "Устанавливайте только те плагины, исходный код которых вы проверили или от авторов, которым вы доверяете.",
     "scanningPlugins": "Сканирование плагинов…",
     "noPluginsInstalled": "Плагины не установлены",
@@ -548,19 +546,9 @@
     "uninstallFailed": "Ошибка удаления",
     "toggleFailed": "Ошибка переключения",
     "buildYourOwn": "Создайте свой плагин",
-    "starter": "Шаблон",
-    "docs": "Документация",
-    "starterPlugin": {
-      "name": "Статистика проекта",
-      "badge": "шаблон",
-      "description": "Количество файлов, строк кода, разбивка по типам файлов и недавняя активность в вашем проекте.",
-      "install": "Установить"
-    },
-    "morePlugins": "Ещё",
     "enable": "Включить",
     "disable": "Выключить",
     "installAriaLabel": "URL git-репозитория плагина",
-    "tab": "вкладка",
     "runningStatus": "запущен"
   }
 }

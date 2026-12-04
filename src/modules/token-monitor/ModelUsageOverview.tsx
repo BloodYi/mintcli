@@ -6,14 +6,19 @@ import type {
   MonitorTokens,
 } from '@/shared/types';
 import {
+  computeMonitorTokenCost,
+  describeMonitorCost,
   formatMonitorDuration,
   formatMonitorSharePercent,
+  formatMonitorUsd,
   formatTokenSpeed,
+  summarizeMonitorCost,
 } from '@/shared/utils';
+import { MonitorPricingNote } from '@/modules/token-monitor/MonitorPricingNote';
 
 const UNATTRIBUTED_MODEL = '__unattributed';
 
-type SortMode = 'tokens' | 'speed' | 'output' | 'sessions';
+type SortMode = 'tokens' | 'cost' | 'speed' | 'output' | 'sessions';
 type ScopeMode = 'all' | 'reported';
 
 function emptyTokens(): MonitorTokens {
@@ -28,6 +33,9 @@ function addTokens(target: MonitorTokens, delta: Partial<MonitorTokens> | null |
   target.cacheWrite += Number(delta.cacheWrite) || 0;
   target.reasoning += Number(delta.reasoning) || 0;
   target.total += Number(delta.total) || 0;
+  // 1-hour cache writes are a billed subset of cacheWrite; keep them for cost estimates.
+  const write1h = Number(delta.cacheWrite1h) || 0;
+  if (write1h > 0) target.cacheWrite1h = (target.cacheWrite1h || 0) + write1h;
 }
 
 function computeSpeed(timedOutput: number, timedDurationMs: number): number | null {
@@ -67,28 +75,102 @@ function sourceBadge(source: MonitorModelAttributionSource): { text: string; cla
   };
 }
 
+type DerivedModelRow = MonitorGlobalModelUsage & {
+  reportedSpeed?: number | null;
+};
+
+function computeReportedScopeStats(
+  sessions: MonitorSessionsPayload['sessions'],
+  providerFilter: string,
+): {
+  reportedSessionsWithUsage: number;
+  reportedTimedOutputTokens: number;
+  reportedTimedDurationMs: number;
+  reportedByModel: Map<string, { out: number; dur: number }>;
+} {
+  let reportedSessionsWithUsage = 0;
+  let reportedTimedOutputTokens = 0;
+  let reportedTimedDurationMs = 0;
+  const reportedByModel = new Map<string, { out: number; dur: number }>();
+
+  for (const session of sessions) {
+    if (providerFilter && session.provider !== providerFilter) continue;
+    if (!session.totals) continue;
+    const hasReported = session.modelUsage?.length
+      ? session.modelUsage.some(item => item.reportedTokens.total > 0)
+      : session.reportedModels.length > 0;
+    if (hasReported) reportedSessionsWithUsage += 1;
+    if (session.modelUsage?.length) {
+      for (const item of session.modelUsage) {
+        if (item.reportedTokens.total <= 0 || item.timedOutputTokens <= 0 || item.timedDurationMs <= 0) continue;
+        const ratio = item.tokens.total > 0 ? Math.min(1, item.reportedTokens.total / item.tokens.total) : 1;
+        const out = Math.round(item.timedOutputTokens * ratio);
+        const dur = Math.round(item.timedDurationMs * ratio);
+        if (out > 0 && dur > 0) {
+          reportedTimedOutputTokens += out;
+          reportedTimedDurationMs += dur;
+          const prev = reportedByModel.get(item.model) || { out: 0, dur: 0 };
+          prev.out += out;
+          prev.dur += dur;
+          reportedByModel.set(item.model, prev);
+        }
+      }
+    } else if (hasReported) {
+      const sOut = Number(session.timedOutputTokens) || 0;
+      const sDur = Number(session.timedDurationMs) || 0;
+      if (sOut > 0 && sDur > 0) {
+        reportedTimedOutputTokens += sOut;
+        reportedTimedDurationMs += sDur;
+        const rep = session.reportedModels[0];
+        if (rep) {
+          const prev = reportedByModel.get(rep) || { out: 0, dur: 0 };
+          prev.out += sOut;
+          prev.dur += sDur;
+          reportedByModel.set(rep, prev);
+        }
+      }
+    }
+  }
+  return { reportedSessionsWithUsage, reportedTimedOutputTokens, reportedTimedDurationMs, reportedByModel };
+}
+
 function deriveModelsFromSessions(
   payload: MonitorSessionsPayload,
   providerFilter: string,
 ): {
-  rows: MonitorGlobalModelUsage[];
+  rows: DerivedModelRow[];
   totals: MonitorTokens;
   reportedTotals: MonitorTokens;
   sessionsWithUsage: number;
+  reportedSessionsWithUsage: number;
   timedOutputTokens: number;
   timedDurationMs: number;
   speed: number | null;
+  reportedTimedDurationMs: number;
+  reportedSpeed: number | null;
 } {
+  const repStats = computeReportedScopeStats(payload.sessions, providerFilter);
+
   // Fast path: use pre-aggregated server models when viewing all providers and server summary exists.
   if (!providerFilter && payload.models && payload.summary) {
+    const rows: DerivedModelRow[] = payload.models.map(row => {
+      const rep = repStats.reportedByModel.get(row.model);
+      return {
+        ...row,
+        reportedSpeed: rep ? computeSpeed(rep.out, rep.dur) : row.source === 'reported' ? row.speed : null,
+      };
+    });
     return {
-      rows: payload.models,
+      rows,
       totals: payload.summary.tokens,
       reportedTotals: payload.summary.reportedTokens,
       sessionsWithUsage: payload.summary.sessionsWithUsage,
+      reportedSessionsWithUsage: repStats.reportedSessionsWithUsage,
       timedOutputTokens: payload.summary.timedOutputTokens,
       timedDurationMs: payload.summary.timedDurationMs,
       speed: payload.summary.speed,
+      reportedTimedDurationMs: repStats.reportedTimedDurationMs,
+      reportedSpeed: computeSpeed(repStats.reportedTimedOutputTokens, repStats.reportedTimedDurationMs),
     };
   }
 
@@ -207,7 +289,7 @@ function deriveModelsFromSessions(
     }
   }
 
-  const rows: MonitorGlobalModelUsage[] = [...map.values()]
+  const rows: DerivedModelRow[] = [...map.values()]
     .filter(b => b.tokens.total > 0 || b.timedDurationMs > 0)
     .map(b => {
       const source: MonitorModelAttributionSource =
@@ -218,6 +300,8 @@ function deriveModelsFromSessions(
             : b.hasReported
               ? 'reported'
               : 'requested';
+      const overallSpeed = computeSpeed(b.timedOutputTokens, b.timedDurationMs);
+      const rep = repStats.reportedByModel.get(b.model);
       return {
         model: b.model,
         providers: [...b.providers].sort(),
@@ -229,7 +313,8 @@ function deriveModelsFromSessions(
         turnCount: b.turnCount,
         timedOutputTokens: b.timedOutputTokens,
         timedDurationMs: b.timedDurationMs,
-        speed: computeSpeed(b.timedOutputTokens, b.timedDurationMs),
+        speed: overallSpeed,
+        reportedSpeed: rep ? computeSpeed(rep.out, rep.dur) : source === 'reported' ? overallSpeed : null,
         share: totals.total > 0 ? b.tokens.total / totals.total : 0,
       };
     });
@@ -239,9 +324,12 @@ function deriveModelsFromSessions(
     totals,
     reportedTotals,
     sessionsWithUsage,
+    reportedSessionsWithUsage: repStats.reportedSessionsWithUsage,
     timedOutputTokens,
     timedDurationMs,
     speed: computeSpeed(timedOutputTokens, timedDurationMs),
+    reportedTimedDurationMs: repStats.reportedTimedDurationMs,
+    reportedSpeed: computeSpeed(repStats.reportedTimedOutputTokens, repStats.reportedTimedDurationMs),
   };
 }
 
@@ -276,8 +364,13 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
         const activeSessions = scope === 'reported' ? row.reportedSessionCount : row.sessionCount;
         const activeSource: MonitorModelAttributionSource =
           scope === 'reported' ? 'reported' : row.source;
+        const activeSpeed = scope === 'reported' ? (row.reportedSpeed ?? null) : row.speed;
+        const price = data.pricing?.models[row.model] ?? null;
         return {
           ...row,
+          price,
+          cost: computeMonitorTokenCost(activeTokens, price),
+          speed: activeSpeed,
           displayName: row.model === UNATTRIBUTED_MODEL ? '未标注模型' : row.model,
           activeTokens,
           activeSessions,
@@ -297,6 +390,10 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
       if (sortBy === 'speed') {
         const diff = (right.speed ?? -1) - (left.speed ?? -1);
         if (diff !== 0) return diff;
+      } else if (sortBy === 'cost') {
+        // Unpriced models sort after every priced one, including $0 rows.
+        const diff = (right.cost?.total ?? -1) - (left.cost?.total ?? -1);
+        if (diff !== 0) return diff;
       } else if (sortBy === 'output') {
         const diff = right.activeTokens.output - left.activeTokens.output;
         if (diff !== 0) return diff;
@@ -314,7 +411,9 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
       const val =
         sortBy === 'speed'
           ? row.speed ?? 0
-          : sortBy === 'output'
+          : sortBy === 'cost'
+            ? row.cost?.total ?? 0
+            : sortBy === 'output'
             ? row.activeTokens.output
             : sortBy === 'sessions'
               ? row.activeSessions
@@ -322,16 +421,24 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
       return Math.max(max, val);
     }, 0);
 
+    // Cost follows the selected tool and attribution scope, before the text search narrows the list.
+    const costSummary = summarizeMonitorCost(
+      projected.map(row => ({ model: row.model, tokens: row.activeTokens })),
+      data.pricing,
+    );
+
     return {
       rows: projected,
+      costSummary,
       totals: activeTotals,
-      sessionsWithUsage: base.sessionsWithUsage,
-      speed: base.speed,
-      timedDurationMs: base.timedDurationMs,
+      sessionsWithUsage: scope === 'reported' ? base.reportedSessionsWithUsage : base.sessionsWithUsage,
+      speed: scope === 'reported' ? base.reportedSpeed : base.speed,
+      timedDurationMs: scope === 'reported' ? base.reportedTimedDurationMs : base.timedDurationMs,
       maxMetric,
       namedModelCount: projected.filter(row => row.model !== UNATTRIBUTED_MODEL).length,
     };
   }, [data, provider, scope, sortBy]);
+  const pricing = data?.pricing ?? null;
 
   if (!data || !computed || (computed.rows.length === 0 && data.sessions.length === 0)) {
     return null;
@@ -348,13 +455,30 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
     <details open className="my-3 rounded-lg border border-border bg-muted/15 p-3" aria-label="全部模型用量与速度统计">
       <summary className="cursor-pointer select-none text-sm font-medium">
         全部模型 Token 用量与速度（{computed.namedModelCount} 个模型 · 总计 {computed.totals.total.toLocaleString()}
+        {pricing ? ` · ≈ ${formatMonitorUsd(computed.costSummary.cost.total)}` : ''}
         {globalSpeedLabel ? ` · ⚡ ${globalSpeedLabel}` : ''}）
       </summary>
       <p className="my-2 text-xs text-muted-foreground">
         汇总全部历史会话（含归档）各模型的累计 Token 消耗与平均输出生成速度（排除本地工具等待耗时；AGY 沿用原生单会话快照口径不重复累加）。
       </p>
 
-      <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
+        {pricing && (
+          <div
+            className="col-span-2 min-w-0 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 sm:col-span-1"
+            title={describeMonitorCost(computed.costSummary.cost)}
+          >
+            <div className="text-[11px] text-muted-foreground">API 等价费用</div>
+            <div className="mt-0.5 truncate font-mono text-sm font-semibold text-amber-700 dark:text-amber-400">
+              {formatMonitorUsd(computed.costSummary.cost.total)}
+            </div>
+            <div className="truncate text-[11px] text-muted-foreground">
+              {computed.costSummary.unpricedTokens > 0
+                ? `未计价 ${computed.costSummary.unpricedTokens.toLocaleString()} Token`
+                : `缓存读 ${formatMonitorUsd(computed.costSummary.cost.cacheRead)}`}
+            </div>
+          </div>
+        )}
         <div className="min-w-0 rounded-lg border border-border bg-background/80 p-2.5">
           <div className="text-[11px] text-muted-foreground">全部模型总计</div>
           <div className="mt-0.5 truncate font-mono text-sm font-semibold">
@@ -365,7 +489,7 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
           </div>
         </div>
         <div className="min-w-0 rounded-lg border border-border bg-background/80 p-2.5">
-          <div className="text-[11px] text-muted-foreground">累计输入 / 缓存读</div>
+          <div className="text-[11px] text-muted-foreground">原始输入 / 缓存读</div>
           <div className="mt-0.5 truncate font-mono text-sm font-semibold">
             {computed.totals.input.toLocaleString()}
           </div>
@@ -374,12 +498,12 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
           </div>
         </div>
         <div className="min-w-0 rounded-lg border border-border bg-background/80 p-2.5">
-          <div className="text-[11px] text-muted-foreground">累计输出（含推理）</div>
+          <div className="text-[11px] text-muted-foreground">累计输出</div>
           <div className="mt-0.5 truncate font-mono text-sm font-semibold">
             {computed.totals.output.toLocaleString()}
           </div>
           <div className="truncate font-mono text-[11px] text-muted-foreground">
-            推理 {computed.totals.reasoning.toLocaleString()}
+            {provider === 'claude' && !computed.totals.reasoning ? '推理未单独汇总' : '已统计推理 ' + computed.totals.reasoning.toLocaleString()}
           </div>
         </div>
         <div className="min-w-0 rounded-lg border border-border bg-background/80 p-2.5">
@@ -431,12 +555,15 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
             className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1.5 text-xs"
           >
             <option value="tokens">总 Token 最多</option>
+            {pricing && <option value="cost">等价费用最高</option>}
             <option value="speed">输出速度最快 (tok/s)</option>
             <option value="output">输出 Token 最多</option>
             <option value="sessions">会话数最多</option>
           </select>
         </label>
       </div>
+
+      {pricing && <MonitorPricingNote pricing={pricing} summary={computed.costSummary} />}
 
       <input
         type="search"
@@ -453,7 +580,9 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
           const metricVal =
             sortBy === 'speed'
               ? row.speed ?? 0
-              : sortBy === 'output'
+              : sortBy === 'cost'
+                ? row.cost?.total ?? 0
+                : sortBy === 'output'
                 ? row.activeTokens.output
                 : sortBy === 'sessions'
                   ? row.activeSessions
@@ -483,6 +612,14 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
                   {speedText && (
                     <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
                       ⚡ {speedText}
+                    </span>
+                  )}
+                  {pricing && (
+                    <span
+                      className={row.cost ? 'font-semibold text-amber-700 dark:text-amber-400' : 'text-[11px] text-muted-foreground'}
+                      title={row.cost ? describeMonitorCost(row.cost, row.price) : '价格表中没有此模型，未计入费用'}
+                    >
+                      {row.cost ? formatMonitorUsd(row.cost.total) : '未计价'}
                     </span>
                   )}
                   <span className="font-semibold text-foreground">

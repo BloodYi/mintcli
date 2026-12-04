@@ -118,7 +118,7 @@ function computeSpeed(timedOutput: number, timedDurationMs: number | null | unde
 function normalizeUsageTokens(raw: unknown): MonitorTokens | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
-  const input = safeNonNegative(record.input ?? record.input_tokens ?? record.prompt_tokens);
+  const rawInput = safeNonNegative(record.input ?? record.input_tokens ?? record.prompt_tokens);
   const output = safeNonNegative(record.output ?? record.output_tokens ?? record.completion_tokens);
   const cacheRead = safeNonNegative(
     record.cacheRead ?? record.cache_read_tokens ?? record.cached_input_tokens,
@@ -126,6 +126,10 @@ function normalizeUsageTokens(raw: unknown): MonitorTokens | null {
   const cacheWrite = safeNonNegative(
     record.cacheWrite ?? record.cache_creation_tokens ?? record.cache_write_input_tokens,
   );
+  // OpenAI/Codex `input_tokens` includes `cached_input_tokens`; keep `input` disjoint from `cacheRead`.
+  const codexInclusiveInput =
+    !('input' in record) && !('cacheRead' in record) && !('cache_read_tokens' in record) && 'cached_input_tokens' in record;
+  const input = codexInclusiveInput ? Math.max(0, rawInput - cacheRead) : rawInput;
   const reasoning = safeNonNegative(
     record.reasoning ?? record.thinking_tokens ?? record.reasoning_output_tokens,
   );
@@ -420,12 +424,13 @@ async function listThinkTranslateModels(accountId: string): Promise<ThinkTransla
 function buildTranslationPrompt(text: string, targetLang: string): string {
   const langLabel = LANG_LABELS[targetLang] || targetLang;
   return (
-    `You are a precise technical translator. Translate the following AI thinking/reasoning text into ${langLabel}.\n`
+    `You are a precise technical translator. Translate the following AI thinking/reasoning or reply text into ${langLabel}.\n`
     + 'Strict rules:\n'
     + '1. Output ONLY the translated text itself. Do NOT add any preamble, explanation, notes, or surrounding quotes.\n'
-    + '2. Preserve all code blocks, inline code, file paths, CLI commands, identifiers, symbol names, URLs, and exact log/error quotes verbatim.\n'
-    + '3. Preserve paragraph breaks, bullet lists, and Markdown formatting.\n'
-    + '4. Do NOT call any tools, do NOT read/write any files, and do NOT answer or continue the reasoning — only translate it.\n\n'
+    + '2. Translate ALL natural-language text, including English sentences, phrases and common technical words mixed into text that is already partly in the target language. Keep in the original only proper nouns (names of products, companies, people, models, libraries, tools and projects, e.g. Claude Code, React, GitHub).\n'
+    + '3. Preserve all code blocks, inline code, file paths, CLI commands, identifiers, symbol names, URLs, and exact log/error quotes verbatim.\n'
+    + '4. Preserve paragraph breaks, bullet lists, and Markdown formatting.\n'
+    + '5. Do NOT call any tools, do NOT read/write any files, and do NOT answer or continue the reasoning — only translate it.\n\n'
     + 'Text to translate:\n'
     + text
   );

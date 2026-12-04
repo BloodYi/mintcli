@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Plus, Settings2 } from 'lucide-react';
 import { api, readApiJson } from '@/shared/api';
+import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
 import { Dialog, DialogContent, DialogTitle, LLMProviderLogo } from '@/shared/ui';
 import type { AgentConnectionChoice, AgentConnectionsCatalog, ApiAgent, ApiProtocol, LLMProvider, OfficialAccountLogin } from '@/shared/types';
 import { CliAccountAccess } from '@/modules/agent-connections/CliAccountAccess';
@@ -10,6 +11,7 @@ import { NativeOfficialLogin } from '@/modules/agent-connections/NativeOfficialL
 import { useAuthorizationPopup } from '@/modules/agent-connections/hooks/useAuthorizationPopup';
 import { AccountQuota } from '@/modules/agent-connections/AccountQuota';
 import { ApiModelPicker } from '@/modules/agent-connections/ApiModelPicker';
+import { DesktopAccountSwitcher } from '@/modules/agent-connections/DesktopAccountSwitcher';
 
 type Form = { id: string; kind: string; name: string; credentials: string; baseUrl: string; apiKey: string; agent: ApiAgent; protocol: ApiProtocol; model: string };
 type Login = OfficialAccountLogin;
@@ -29,6 +31,8 @@ export function AgentConnections({
   mobileFolded = false,
   mobileSlot = null,
   onOpenManager,
+  desktopHeader = false,
+  desktopSlot = null,
 }: {
   provider: LLMProvider;
   sessionId?: string | null;
@@ -38,6 +42,12 @@ export function AgentConnections({
   mobileFolded?: boolean;
   mobileSlot?: HTMLElement | null;
   onOpenManager?: () => void;
+  /**
+   * Chat on desktop: the account switcher goes into the workspace header (`desktopSlot`) and the quota
+   * floats over the transcript, instead of an account row plus a full-width quota bar.
+   */
+  desktopHeader?: boolean;
+  desktopSlot?: HTMLElement | null;
 }) {
   // The server owns saved identities and cross-device selection; the browser receives safe metadata only.
   const [catalog, setCatalog] = useState<AgentConnectionsCatalog>({ activeId: '', connections: [] });
@@ -73,6 +83,17 @@ export function AgentConnections({
   const run = async (action: () => Promise<void>) => { setPending(true); setNotice(''); try { await action(); } catch (error) { closePlaceholder(); setNotice(error instanceof Error ? error.message : '操作失败'); } finally { setPending(false); } };
   const edit = (item?: AgentConnectionChoice) => { setForm(item ? { ...empty, id: rawAccountId(item), kind: item.kind, name: item.name, baseUrl: item.baseUrl || '', agent: item.agent || (item.protocol === 'chat_completions' ? 'chat' : 'codex'), protocol: (item.protocol || 'responses') as ApiProtocol, model: item.model || '' } : { ...empty }); setLogin(null); setCode(''); setNotice(''); setOpen(true); };
   const select = async (id: string) => { ++requestId.current; const result = await readApiJson<AgentConnectionsCatalog>(await api.agentConnections.select(id, sessionId)); ++requestId.current; setCatalog(result); const item = result.connections.find(value => value.id === id); if (item) onProviderChange(item.provider); window.dispatchEvent(new Event('codex-account-updated')); };
+  // Settings' "打开账号管理" reaches the chat's own instance only (desktop header or mobile sheet), never onboarding's.
+  const editRef = useRef(edit);
+  editRef.current = edit;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  useEffect(() => {
+    if (!desktopHeader && !mobileFolded) return;
+    const openManager = () => { onOpenManager?.(); editRef.current(activeRef.current); };
+    window.addEventListener(OPEN_ACCOUNT_MANAGER_EVENT, openManager);
+    return () => window.removeEventListener(OPEN_ACCOUNT_MANAGER_EVENT, openManager);
+  }, [desktopHeader, mobileFolded, onOpenManager]);
   const field = (key: keyof Form, value: string) => setForm(previous => ({ ...previous, [key]: value }));
   const input = 'mt-1 w-full rounded-md border border-border bg-background p-2 text-sm';
   const button = 'rounded-md border border-border px-3 py-2 text-sm disabled:opacity-50';
@@ -214,6 +235,23 @@ export function AgentConnections({
   return <>
     {mobileFolded ? (
       mobileSlot ? createPortal(mobileFoldedContent, mobileSlot) : null
+    ) : desktopHeader ? (
+      <>
+        {desktopSlot && createPortal(<DesktopAccountSwitcher
+          connections={catalog.connections}
+          active={active}
+          kindLabels={labels}
+          agentLabel={item => item.agent && item.kind === 'api' ? ' · ' + AGENT_LABELS[item.agent] : ''}
+          locked={disabled || pending}
+          status={!open ? notice || catalog.warning || '' : ''}
+          onSelect={id => void run(() => select(id))}
+          onManage={item => edit(item)}
+        />, desktopSlot)}
+        {/* Zero-height anchor so the quota card floats over the transcript's top-right corner without taking a row. */}
+        <div className="relative h-0" data-testid="agent-connections">
+          <AccountQuota id={active?.id} floating />
+        </div>
+      </>
     ) : (
       <>
         <div className="flex flex-wrap items-center gap-1.5 border-b border-border bg-background/95 px-2.5 py-1.5 text-xs sm:gap-2 sm:px-3 sm:py-2" data-testid="agent-connections">

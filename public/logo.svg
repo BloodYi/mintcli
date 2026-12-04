@@ -1,17 +1,13 @@
-<svg
-  xmlns="http://www.w3.org/2000/svg"
-  width="32"
-  height="32"
-  viewBox="0 0 32 32"
-  fill="none"
->
-  <rect width="32" height="32" rx="8" fill="hsl(221.2 83.2% 53.3%)"/>
-  <path
-    d="M8 9C8 8.44772 8.44772 8 9 8H23C23.5523 8 24 8.44772 24 9V18C24 18.5523 23.5523 19 23 19H12L8 23V9Z"
-    stroke="white"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    fill="none"
-  />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="mint" x1="8" y1="4" x2="58" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5EE6B0"/>
+      <stop offset="0.55" stop-color="#22B98E"/>
+      <stop offset="1" stop-color="#0E8F7E"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#mint)"/>
+  <path d="M16.5 21.5 27 32 16.5 42.5" fill="none" stroke="#fff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M33 45.5C32.6 35.4 39.2 28.6 50.5 28.2 51 38.6 44.4 45.6 33 45.5Z" fill="#fff"/>
+  <path d="M35.6 43.2 45.6 33.4" fill="none" stroke="#1BA585" stroke-width="2.2" stroke-linecap="round"/>
 </svg>

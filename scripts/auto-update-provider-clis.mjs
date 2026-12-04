@@ -113,7 +113,7 @@ const AGY_FAST_ENGINE = path.resolve(__dirname, '../native/antigravity-bridge/ag
 const BRIDGE_PYTHON_CANDIDATES = [
   process.env.MINTCLI_BRIDGE_PYTHON || '',
   '/var/lib/mintcli-bridge-venv/bin/python',
-  '/var/lib/cloudcli/antigravity-home/.venv/bin/python',
+  '/var/lib/mintcli/antigravity-home/.venv/bin/python',
 ];
 
 function resolveBridgePython() {
@@ -152,7 +152,7 @@ function runAgyFastAutoUpdate(env) {
 }
 
 async function main() {
-  const root = path.resolve(process.env.MINTCLI_CLI_ROOT || '/var/lib/cloudcli/cli');
+  const root = path.resolve(process.env.MINTCLI_CLI_ROOT || '/var/lib/mintcli/cli');
   const requested = process.argv.slice(2);
   const onlyAgyFast = requested.length === 1 && requested[0] === 'agy-fast';
   const providers = onlyAgyFast ? [] : (requested.length > 0 ? requested.filter((p) => p !== 'agy-fast') : DEFAULT_PROVIDERS);

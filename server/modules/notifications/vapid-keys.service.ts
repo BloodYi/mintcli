@@ -42,7 +42,7 @@ function getPublicKey(): string {
 function configureWebPush(): void {
   const keys = ensureVapidKeys();
   webPush.setVapidDetails(
-    'mailto:noreply@claudecodeui.local',
+    'mailto:noreply@mintcli.local',
     keys.publicKey,
     keys.privateKey,
   );

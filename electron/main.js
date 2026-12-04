@@ -12,10 +12,14 @@ import { TabsController } from './tabs.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const APP_NAME = 'mintcli';
-const APP_USER_MODEL_ID = 'ai.cloudcli.desktop';
-const CALLBACK_PROTOCOL = 'cloudcli';
+const APP_USER_MODEL_ID = 'dev.bloodyi.mintcli';
+const CALLBACK_PROTOCOL = 'mintcli';
 const CALLBACK_URL = `${CALLBACK_PROTOCOL}://auth/callback`;
-const CLOUDCLI_CONTROL_PLANE_URL = process.env.CLOUDCLI_CONTROL_PLANE_URL || 'https://cloudcli.ai';
+// Hosted environments are opt-in: mintcli has no hosted service of its own, so cloud menus,
+// account connection and environment refresh stay off unless a control plane is configured.
+const CONTROL_PLANE_URL = String(process.env.MINTCLI_CONTROL_PLANE_URL || '').trim();
+const CLOUD_ENABLED = Boolean(CONTROL_PLANE_URL);
+const CLOUD_DISABLED_MESSAGE = 'Cloud environments are not configured. Set MINTCLI_CONTROL_PLANE_URL to enable them.';
 const REMOTE_START_TIMEOUT_MS = 30000;
 const AUTH_CALLBACK_TTL_MS = 10 * 60 * 1000;
 
@@ -80,7 +84,7 @@ function getCloudState() {
   return {
     account: cloud.getAccount(),
     environments: cloud.getEnvironments(),
-    controlPlaneUrl: CLOUDCLI_CONTROL_PLANE_URL,
+    controlPlaneUrl: CONTROL_PLANE_URL,
   };
 }
 
@@ -124,6 +128,7 @@ function getDesktopState() {
     shareableWebUrl: localState.shareableWebUrl,
     localServerRunning: localState.localServerRunning,
     localStartupLogs: localServer.getStartupLogs(),
+    cloudAvailable: CLOUD_ENABLED,
     cloudLoading: isRefreshingCloud,
     tabs: tabs.getSerializableTabs(),
     activeTabId: tabs.activeTabId,
@@ -211,17 +216,18 @@ async function hasCloudWebSession() {
   const cookies = await session.defaultSession.cookies.get({});
   return cookies.some((cookie) => {
     const cookieDomain = String(cookie.domain || '');
-    return cookieDomain.includes('cloudcli.ai')
+    return CLOUD_ENABLED
+      && cookieDomain.includes(new URL(CONTROL_PLANE_URL).hostname)
       && /-auth-token(?:\.\d+)?$/.test(cookie.name)
       && Boolean(cookie.value);
   });
 }
 
 function isCloudAuthRedirect(url) {
-  if (!url) return false;
+  if (!url || !CLOUD_ENABLED) return false;
   try {
     const parsed = new URL(url);
-    const controlPlane = new URL(CLOUDCLI_CONTROL_PLANE_URL);
+    const controlPlane = new URL(CONTROL_PLANE_URL);
     return parsed.origin === controlPlane.origin
       && (parsed.pathname === '/login' || parsed.pathname.startsWith('/auth/'));
   } catch {
@@ -253,7 +259,7 @@ function getDiagnosticsText() {
     cloudRunningEnvironmentCount: getRunningEnvironmentUrls().length,
     cloudAuthState: cloud.getAuthState(),
     cloudAccountPath: getStorePath(),
-    controlPlaneUrl: CLOUDCLI_CONTROL_PLANE_URL,
+    controlPlaneUrl: CONTROL_PLANE_URL,
   }, null, 2);
 }
 
@@ -262,11 +268,12 @@ async function copyDiagnostics() {
   await dialog.showMessageBox(desktopWindow?.getMainWindow() || undefined, {
     type: 'info',
     title: 'Diagnostics copied',
-    message: 'CloudCLI desktop diagnostics were copied to the clipboard.',
+    message: 'mintcli desktop diagnostics were copied to the clipboard.',
   });
 }
 
 async function refreshCloudEnvironments({ showErrors = false } = {}) {
+  if (!CLOUD_ENABLED) return [];
   isRefreshingCloud = true;
   syncDesktopState();
   try {
@@ -274,15 +281,15 @@ async function refreshCloudEnvironments({ showErrors = false } = {}) {
   } catch (error) {
     const authState = cloud.getAuthState();
     if (authState === 'expired') {
-      const expiredError = new Error('Your CloudCLI session expired. Reconnect your account.');
+      const expiredError = new Error('Your cloud session expired. Reconnect your account.');
       if (showErrors) {
-        await showError('CloudCLI login required', expiredError);
+        await showError('Cloud login required', expiredError);
         return [];
       }
       throw expiredError;
     }
     if (showErrors) {
-      await showError('Could not load CloudCLI environments', error);
+      await showError('Could not load cloud environments', error);
       return [];
     }
     throw error;
@@ -294,6 +301,7 @@ async function refreshCloudEnvironments({ showErrors = false } = {}) {
 }
 
 async function connectCloudAccount() {
+  if (!CLOUD_ENABLED) throw new Error(CLOUD_DISABLED_MESSAGE);
   const connectUrl = cloud.buildConnectUrl();
   pendingCloudConnectStartedAt = Date.now();
   clipboard.writeText(connectUrl);
@@ -314,13 +322,13 @@ async function handleDeepLink(url) {
   }
 
   if (!pendingCloudConnectStartedAt || Date.now() - pendingCloudConnectStartedAt > AUTH_CALLBACK_TTL_MS) {
-    await showError('CloudCLI account connection failed', new Error('No recent CloudCLI account connection was started from this app.'));
+    await showError('cloud account connection failed', new Error('No recent cloud account connection was started from this app.'));
     return;
   }
 
   const apiKey = parsed.searchParams.get('api_key');
   if (!apiKey) {
-    await showError('CloudCLI account connection failed', new Error('The callback did not include an API key.'));
+    await showError('cloud account connection failed', new Error('The callback did not include an API key.'));
     return;
   }
 
@@ -333,8 +341,8 @@ async function handleDeepLink(url) {
 
   dialog.showMessageBox(desktopWindow?.getMainWindow() || undefined, {
     type: 'info',
-    title: 'CloudCLI account connected',
-    message: cloud.getAccount()?.email ? `Connected as ${cloud.getAccount().email}.` : 'CloudCLI account connected.',
+    title: 'cloud account connected',
+    message: cloud.getAccount()?.email ? `Connected as ${cloud.getAccount().email}.` : 'cloud account connected.',
   }).catch(() => {});
 }
 
@@ -344,7 +352,7 @@ async function copyLocalWebUrl() {
   const localUrl = localServer.getLocalServerUrl();
 
   if (!shareableUrl) {
-    throw new Error('Local CloudCLI URL is not available yet.');
+    throw new Error('Local mintcli URL is not available yet.');
   }
 
   clipboard.writeText(shareableUrl);
@@ -355,7 +363,7 @@ async function copyLocalWebUrl() {
     message: isLanUrl ? 'LAN web URL copied.' : 'Local web URL copied.',
     detail: isLanUrl
       ? `${shareableUrl}\n\nUse this URL from another device on the same network.`
-      : `${shareableUrl}\n\nThis URL works on this computer. Enable LAN access before starting Local CloudCLI to copy a phone-accessible URL.`,
+      : `${shareableUrl}\n\nThis URL works on this computer. Enable LAN access before starting Local mintcli to copy a phone-accessible URL.`,
   });
 
   return getDesktopState();
@@ -365,7 +373,7 @@ async function openLocalWebUi() {
   await localServer.ensureLocalServer();
   const url = localServer.getShareableWebUrl() || localServer.getLocalServerUrl();
   if (!url) {
-    throw new Error('Local CloudCLI URL is not available yet.');
+    throw new Error('Local mintcli URL is not available yet.');
   }
 
   await openExternalUrl(url);
@@ -381,7 +389,7 @@ async function updateDesktopSetting(key, value) {
       type: 'info',
       title: 'Restart local server to apply',
       message: 'LAN access changes apply the next time the local server starts.',
-      detail: 'Quit CloudCLI and stop the local server, then open Local CloudCLI again.',
+      detail: 'Quit mintcli and stop the local server, then open Local mintcli again.',
     });
   }
 
@@ -401,7 +409,7 @@ async function showEnvironmentPicker() {
     }
   }
 
-  const choices = ['Local CloudCLI', ...environments.map((environment) => {
+  const choices = ['Local mintcli', ...environments.map((environment) => {
     const status = environment.status === 'running' ? '' : ` (${environment.status})`;
     return `${environment.name || environment.subdomain}${status}`;
   })];
@@ -411,7 +419,7 @@ async function showEnvironmentPicker() {
     buttons: [...choices, 'Cancel'],
     defaultId: 0,
     cancelId: choices.length,
-    title: 'Switch CloudCLI Environment',
+    title: 'Switch Environment',
     message: 'Choose where this desktop window should connect.',
     detail: refreshError ? `Cloud environments could not be refreshed. Showing cached environments.\n\n${refreshError.message || refreshError}` : undefined,
   });
@@ -445,18 +453,23 @@ function getProjectFolder(environment) {
   return sanitized || 'workspace';
 }
 
+/** SSH gateway of the configured control plane, used when the environment does not name one. */
+function getDefaultSshHost() {
+  return `ssh.${new URL(CONTROL_PLANE_URL).hostname}`;
+}
+
 function getSshTarget(credentials) {
   if (credentials.ssh_command) {
     const parts = String(credentials.ssh_command).split(/\s+/);
     if (parts.length >= 2) return parts[1];
   }
-  return `${credentials.username}@ssh.cloudcli.ai`;
+  return `${credentials.username}@${getDefaultSshHost()}`;
 }
 
 function getSshHost(credentials) {
   const target = getSshTarget(credentials);
   const atIndex = target.indexOf('@');
-  return atIndex >= 0 ? target.slice(atIndex + 1) : 'ssh.cloudcli.ai';
+  return atIndex >= 0 ? target.slice(atIndex + 1) : getDefaultSshHost();
 }
 
 function getSafeSshUsername(credentials) {
@@ -532,7 +545,8 @@ async function copyEnvironmentMobileUrl(environment) {
 }
 
 async function openCloudDashboard() {
-  await openExternalUrl(CLOUDCLI_CONTROL_PLANE_URL);
+  if (!CLOUD_ENABLED) throw new Error(CLOUD_DISABLED_MESSAGE);
+  await openExternalUrl(CONTROL_PLANE_URL);
   return getDesktopState();
 }
 
@@ -606,7 +620,7 @@ async function openEnvironmentInDesktop(environment) {
       cancelId: 1,
       title: 'Start environment?',
       message: `${pendingTarget.name} is ${environment.status}.`,
-      detail: 'CloudCLI can start it before opening the remote app.',
+      detail: 'mintcli can start it before opening the remote app.',
     });
 
     if (response.response !== 0) {
@@ -713,8 +727,12 @@ function getRemoteEnvironmentMenuItems() {
   const cloudAccount = cloud.getAccount();
   const environments = cloud.getEnvironments();
 
+  if (!CLOUD_ENABLED) {
+    return [{ label: 'Cloud environments not configured', enabled: false }];
+  }
+
   if (!cloudAccount?.apiKey) {
-    return [{ label: 'Connect CloudCLI Account...', click: () => void connectCloudAccount() }];
+    return [{ label: 'Connect Cloud Account...', click: () => void connectCloudAccount() }];
   }
 
   if (!environments.length) {
@@ -738,55 +756,55 @@ function registerProtocolHandler() {
 }
 
 function registerIpcHandlers() {
-  ipcMain.handle('cloudcli-desktop:connect-cloud', async () => ({
+  ipcMain.handle('mintcli-desktop:connect-cloud', async () => ({
     ...getDesktopState(),
     connectUrl: await connectCloudAccount(),
   }));
 
-  ipcMain.handle('cloudcli-desktop:copy-diagnostics', async () => {
+  ipcMain.handle('mintcli-desktop:copy-diagnostics', async () => {
     await copyDiagnostics();
     return getDesktopState();
   });
 
-  ipcMain.handle('cloudcli-desktop:copy-local-web-url', async () => copyLocalWebUrl());
-  ipcMain.handle('cloudcli-desktop:get-state', () => getDesktopState());
-  ipcMain.handle('cloudcli-desktop:open-cloud-dashboard', async () => openCloudDashboard());
-  ipcMain.handle('cloudcli-desktop:run-active-environment-action', async (_event, action) => runActiveEnvironmentAction(action));
-  ipcMain.handle('cloudcli-desktop:open-environment', async (_event, environmentId) => {
+  ipcMain.handle('mintcli-desktop:copy-local-web-url', async () => copyLocalWebUrl());
+  ipcMain.handle('mintcli-desktop:get-state', () => getDesktopState());
+  ipcMain.handle('mintcli-desktop:open-cloud-dashboard', async () => openCloudDashboard());
+  ipcMain.handle('mintcli-desktop:run-active-environment-action', async (_event, action) => runActiveEnvironmentAction(action));
+  ipcMain.handle('mintcli-desktop:open-environment', async (_event, environmentId) => {
     const environment = cloud.findEnvironment(environmentId);
     if (!environment) {
       throw new Error('Environment not found. Refresh and try again.');
     }
     return openEnvironmentInDesktop(environment);
   });
-  ipcMain.handle('cloudcli-desktop:open-local', async () => openLocalInDesktop());
-  ipcMain.handle('cloudcli-desktop:open-local-web-ui', async () => openLocalWebUi());
-  ipcMain.handle('cloudcli-desktop:refresh-environments', async () => {
+  ipcMain.handle('mintcli-desktop:open-local', async () => openLocalInDesktop());
+  ipcMain.handle('mintcli-desktop:open-local-web-ui', async () => openLocalWebUi());
+  ipcMain.handle('mintcli-desktop:refresh-environments', async () => {
     await refreshCloudEnvironments({ showErrors: true });
     return getDesktopState();
   });
-  ipcMain.handle('cloudcli-desktop:disconnect-cloud', async () => clearCloudAccount());
-  ipcMain.handle('cloudcli-desktop:reload-active-tab', async () => desktopWindow.reloadActiveTab());
-  ipcMain.handle('cloudcli-desktop:show-environment-picker', async () => showEnvironmentPicker());
-  ipcMain.handle('cloudcli-desktop:show-launcher', async () => {
+  ipcMain.handle('mintcli-desktop:disconnect-cloud', async () => clearCloudAccount());
+  ipcMain.handle('mintcli-desktop:reload-active-tab', async () => desktopWindow.reloadActiveTab());
+  ipcMain.handle('mintcli-desktop:show-environment-picker', async () => showEnvironmentPicker());
+  ipcMain.handle('mintcli-desktop:show-launcher', async () => {
     await desktopWindow.showLauncher();
     return getDesktopState();
   });
-  ipcMain.handle('cloudcli-desktop:update-desktop-notifications', async (_event, settings) => {
+  ipcMain.handle('mintcli-desktop:update-desktop-notifications', async (_event, settings) => {
     await desktopNotifications?.saveSettings(settings);
     return getDesktopState();
   });
-  ipcMain.handle('cloudcli-desktop:show-desktop-settings', async () => desktopWindow.showDesktopSettings());
-  ipcMain.handle('cloudcli-desktop:show-local-settings', async () => desktopWindow.showLocalSettings());
-  ipcMain.handle('cloudcli-desktop:close-settings-window', async () => {
+  ipcMain.handle('mintcli-desktop:show-desktop-settings', async () => desktopWindow.showDesktopSettings());
+  ipcMain.handle('mintcli-desktop:show-local-settings', async () => desktopWindow.showLocalSettings());
+  ipcMain.handle('mintcli-desktop:close-settings-window', async () => {
     desktopWindow.closeSettingsWindow();
     return getDesktopState();
   });
-  ipcMain.handle('cloudcli-desktop:show-active-environment-actions-menu', async () => desktopWindow.showActiveEnvironmentActionsMenu());
-  ipcMain.handle('cloudcli-desktop:show-environment-actions-menu', async (_event, environmentId) => desktopWindow.showEnvironmentActionsMenu(environmentId));
-  ipcMain.handle('cloudcli-desktop:switch-tab', async (_event, tabId) => desktopWindow.switchDesktopTab(tabId));
-  ipcMain.handle('cloudcli-desktop:close-tab', async (_event, tabId) => desktopWindow.closeDesktopTab(tabId));
-  ipcMain.handle('cloudcli-desktop:update-setting', async (_event, key, value) => updateDesktopSetting(key, value));
+  ipcMain.handle('mintcli-desktop:show-active-environment-actions-menu', async () => desktopWindow.showActiveEnvironmentActionsMenu());
+  ipcMain.handle('mintcli-desktop:show-environment-actions-menu', async (_event, environmentId) => desktopWindow.showEnvironmentActionsMenu(environmentId));
+  ipcMain.handle('mintcli-desktop:switch-tab', async (_event, tabId) => desktopWindow.switchDesktopTab(tabId));
+  ipcMain.handle('mintcli-desktop:close-tab', async (_event, tabId) => desktopWindow.closeDesktopTab(tabId));
+  ipcMain.handle('mintcli-desktop:update-setting', async (_event, key, value) => updateDesktopSetting(key, value));
 }
 
 function registerAppEvents() {
@@ -913,7 +931,7 @@ async function bootstrap() {
   app.setAboutPanelOptions({
     applicationName: APP_NAME,
     applicationVersion: app.getVersion(),
-    copyright: 'CloudCLI',
+    copyright: 'mintcli (modified from CloudCLI UI, AGPL-3.0-or-later)',
   });
 
   localServer = new LocalServerController({
@@ -925,7 +943,7 @@ async function bootstrap() {
   });
   cloud = new CloudController({
     storePath: getStorePath(),
-    controlPlaneUrl: CLOUDCLI_CONTROL_PLANE_URL,
+    controlPlaneUrl: CONTROL_PLANE_URL,
     callbackUrl: CALLBACK_URL,
     onChange: syncDesktopState,
   });
@@ -951,12 +969,12 @@ async function bootstrap() {
   registerIpcHandlers();
   registerAppEvents();
   await createDesktopWindow();
-  void refreshCloudEnvironments({ showErrors: false });
+  if (CLOUD_ENABLED) void refreshCloudEnvironments({ showErrors: false });
 }
 
 if (registerSingleInstance()) {
   bootstrap().catch(async (error) => {
-    await showError('CloudCLI failed to start', error);
+    await showError('mintcli failed to start', error);
     app.quit();
   });
 }

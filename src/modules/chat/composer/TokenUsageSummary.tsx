@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIcon, Database, Gauge, RefreshCw, Zap } from 'lucide-react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ActivityIcon, Database, Gauge, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { useTokenMonitor } from '@/modules/token-monitor';
 import { api, readApiJson } from '@/shared/api';
-import { formatTokenSpeed } from '@/shared/utils';
+import { describeMonitorCost, formatMonitorUsd, formatTokenSpeed, summarizeMonitorSessionCost } from '@/shared/utils';
 
 type TokenUsageSummaryProps = {
   usage: Record<string, unknown> | null;
@@ -13,6 +14,17 @@ type TokenUsageSummaryProps = {
   model?: string;
   connectionId?: string | null;
 };
+
+type CardAnchor = {
+  left: number;
+  bottom: number;
+  width: number;
+  maxHeight: number;
+};
+
+const CARD_WIDTH = 320;
+const CARD_GAP = 8;
+const VIEWPORT_MARGIN = 8;
 
 type QuotaWindowItem = {
   bucket: string;
@@ -107,7 +119,7 @@ function formatWindowLabel(win: QuotaWindowItem): string {
 /**
  * Compact Antigrative-Dashboard style pill + hover telemetry card.
  * Unified across Antigravity, Codex, and Claude Code:
- * - Always-visible pill: tok/s speed, cache hit rate, context window usage.
+ * - Always-visible pill: tokens, context window usage, cache hit rate (tok/s is on the monitor button beside it).
  * - Hover card: token breakdown, model speed, and live 5h/weekly account quota.
  * - Click: preserves existing detailed token breakdown modal & TokenMonitor shortcut.
  */
@@ -118,6 +130,52 @@ function TokenUsageSummary({ usage, onClick, provider, model, connectionId }: To
   const [quota, setQuota] = useState<QuotaSnapshot | null>(null);
   const [quotaBusy, setQuotaBusy] = useState(false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [anchor, setAnchor] = useState<CardAnchor | null>(null);
+
+  // The card is portalled to <body> with fixed coordinates: rendered inside the
+  // composer it was clipped by the prompt form's overflow-hidden, cutting off
+  // the quota rows at the top.
+  const updateAnchor = useCallback(() => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const width = Math.min(CARD_WIDTH, viewportWidth - VIEWPORT_MARGIN * 2);
+    // Preferred: beside the pill with its bottom edge level with the pill's, so
+    // the card lines up with the composer's button row instead of towering over
+    // the transcript, and the pill itself stays visible and clickable.
+    const besideLeft = rect.right + CARD_GAP;
+    if (besideLeft + width <= viewportWidth - VIEWPORT_MARGIN) {
+      setAnchor({
+        left: besideLeft,
+        bottom: Math.max(VIEWPORT_MARGIN, viewportHeight - rect.bottom),
+        width,
+        maxHeight: Math.max(160, Math.min(rect.bottom, viewportHeight - VIEWPORT_MARGIN) - VIEWPORT_MARGIN),
+      });
+      return;
+    }
+    // Narrow screens: no room beside the pill, so open above it.
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(rect.left, viewportWidth - VIEWPORT_MARGIN - width));
+    setAnchor({
+      left,
+      bottom: viewportHeight - rect.top + CARD_GAP,
+      width,
+      maxHeight: Math.max(160, rect.top - CARD_GAP - VIEWPORT_MARGIN),
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateAnchor();
+    window.addEventListener('resize', updateAnchor);
+    window.addEventListener('scroll', updateAnchor, true);
+    return () => {
+      window.removeEventListener('resize', updateAnchor);
+      window.removeEventListener('scroll', updateAnchor, true);
+    };
+  }, [open, updateAnchor]);
 
   const breakdown =
     usage?.breakdown && typeof usage.breakdown === 'object'
@@ -147,17 +205,22 @@ function TokenUsageSummary({ usage, onClick, provider, model, connectionId }: To
   const activeProvider = provider || snap?.provider || '';
   const contextLimit = explicitLimit || inferContextWindowLimit(activeProvider, activeModel);
 
-  const latestTurn = snap?.usage?.length ? snap.usage[snap.usage.length - 1] : null;
-  const currentContextTokens = latestTurn
+  const latestTurn = snap?.usage?.length ? snap.usage[0] : null;
+  const currentContextTokens = activeProvider === 'antigravity' && latestTurn?.newInputTokens == null ? 0 : latestTurn
     ? latestTurn.tokens.input + latestTurn.tokens.cacheRead + latestTurn.tokens.cacheWrite
     : usedTokens;
   const contextPercent = contextLimit > 0 ? Math.min(100, Math.round((currentContextTokens / contextLimit) * 100)) : 0;
 
   const totalPromptBasis = inputTokens + cacheReadTokens + cacheWriteTokens;
-  const cacheHitPercent =
-    totalPromptBasis > 0 && cacheReadTokens > 0
+  const cacheHitPercent = activeProvider === 'antigravity'
+    ? snap?.cacheReadShare == null ? null : Math.round(snap.cacheReadShare * 100)
+    : totalPromptBasis > 0 && cacheReadTokens > 0
       ? Math.min(100, Math.round((cacheReadTokens / totalPromptBasis) * 100))
       : null;
+
+  // API-equivalent cost of the whole session, from the monitor's per-model usage and list prices.
+  const sessionCost = snap ? summarizeMonitorSessionCost(snap, snap.pricing) : null;
+  const costLabel = sessionCost && sessionCost.pricedTokens > 0 ? formatMonitorUsd(sessionCost.cost.total) : null;
 
   const speedValue = snap?.latestSpeed ?? snap?.speed ?? null;
   const speedText = formatTokenSpeed(speedValue);
@@ -226,12 +289,14 @@ function TokenUsageSummary({ usage, onClick, provider, model, connectionId }: To
       onMouseLeave={handleClose}
       onFocus={handleOpen}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        const next = event.relatedTarget as Node | null;
+        if (!event.currentTarget.contains(next) && !cardRef.current?.contains(next)) {
           setOpen(false);
         }
       }}
     >
       <button
+        ref={triggerRef}
         type="button"
         onClick={onClick}
         className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/70 bg-background/75 px-2 text-xs text-muted-foreground shadow-sm transition-colors hover:border-primary/35 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 sm:gap-2 sm:px-2.5"
@@ -258,12 +323,8 @@ function TokenUsageSummary({ usage, onClick, provider, model, connectionId }: To
           </span>
         )}
 
-        {speedText && (
-          <span className="hidden items-center gap-0.5 font-mono text-[11px] text-emerald-600 dark:text-emerald-400 md:inline-flex">
-            <Zap className="h-3 w-3" />
-            {speedText}
-          </span>
-        )}
+        {/* No tok/s here: the monitor button beside the model menu shows the same speed,
+            and both together pushed the composer's controls onto a second row. */}
 
         {cacheHitPercent !== null && (
           <span className="hidden items-center gap-0.5 font-mono text-[11px] text-sky-600 dark:text-sky-400 lg:inline-flex">
@@ -271,12 +332,22 @@ function TokenUsageSummary({ usage, onClick, provider, model, connectionId }: To
             {cacheHitPercent}%
           </span>
         )}
+
+        {costLabel && (
+          <span className="hidden font-mono text-[11px] text-amber-700 dark:text-amber-400 lg:inline" title="本会话 API 等价费用">
+            {costLabel}
+          </span>
+        )}
       </button>
 
-      {open && (
+      {open && anchor && createPortal(
         <div
+          ref={cardRef}
           role="tooltip"
-          className="absolute bottom-full left-0 z-50 mb-2 w-80 max-w-[90vw] rounded-xl border border-border bg-popover/95 p-3 text-xs text-popover-foreground shadow-xl backdrop-blur-md"
+          onMouseEnter={handleOpen}
+          onMouseLeave={handleClose}
+          className="fixed z-[100] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover/95 p-3 text-xs text-popover-foreground shadow-xl backdrop-blur-md"
+          style={{ left: anchor.left, bottom: anchor.bottom, width: anchor.width, maxHeight: anchor.maxHeight }}
         >
           <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -328,7 +399,7 @@ function TokenUsageSummary({ usage, onClick, provider, model, connectionId }: To
               </dd>
             </div>
             <div className="rounded-lg border border-border/60 bg-muted/35 px-2 py-1.5">
-              <dt className="text-[10px] text-muted-foreground">缓存命中</dt>
+              <dt className="text-[10px] text-muted-foreground">输入中缓存读取占比</dt>
               <dd className="mt-0.5 font-mono font-semibold text-sky-600 dark:text-sky-400">
                 {cacheHitPercent !== null ? `${cacheHitPercent}%` : '—'}
               </dd>
@@ -354,6 +425,21 @@ function TokenUsageSummary({ usage, onClick, provider, model, connectionId }: To
               </dd>
             </div>
           </dl>
+
+          {sessionCost && snap?.pricing && (
+            <div
+              className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-2 py-1.5 text-[11px]"
+              title={describeMonitorCost(sessionCost.cost)}
+            >
+              <span className="text-muted-foreground">
+                API 等价费用
+                {sessionCost.unpricedTokens > 0 && <span className="ml-1 text-[10px]">（部分模型未计价）</span>}
+              </span>
+              <span className="font-mono font-semibold text-amber-700 dark:text-amber-400">
+                {costLabel ?? '未计价'}
+              </span>
+            </div>
+          )}
 
           {connectionId && (
             <div className="mt-2.5 border-t border-border/70 pt-2">
@@ -415,7 +501,8 @@ function TokenUsageSummary({ usage, onClick, provider, model, connectionId }: To
               )}
             </div>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AgentConnections } from '@/modules/agent-connections/AgentConnections';
+import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
 import { api } from '@/shared/api';
 import type { AgentConnectionChoice, LLMProvider } from '@/shared/types';
 const fixtures = [
@@ -189,4 +190,55 @@ it('displays official subscription tiers after account labels across Codex, Clau
   expect(screen.getByRole('option', { name: 'agy · UltraAcc · u@example.com · Ultra' })).toBeTruthy();
   expect(screen.getByRole('option', { name: 'agy · FreeProAcc · fp@example.com · FreePro' })).toBeTruthy();
   expect(screen.getByRole('option', { name: 'agy · PaidProAcc · pp@example.com · PaidPro' })).toBeTruthy();
+});
+
+it('desktop chat puts a compact account switcher in the header slot and opens the manager on request', async () => {
+  let activeId = 'codex:c';
+  vi.mocked(api.agentConnections.list).mockImplementation(async () => Response.json({ activeId, connections: fixtures }));
+  vi.mocked(api.agentConnections.select).mockImplementation(async id => { activeId = id; return Response.json({ activeId, connections: fixtures }); });
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  const slot = document.createElement('div');
+  document.body.appendChild(slot);
+  const onChoice = vi.fn();
+  try {
+    function Workbench() {
+      const [provider, setProvider] = useState<LLMProvider>('codex');
+      return <AgentConnections provider={provider} sessionId="existing" disabled={false} onChoice={onChoice} onProviderChange={setProvider} desktopHeader desktopSlot={slot} />;
+    }
+    render(<Workbench />);
+    const chip = await within(slot).findByRole('button', { name: '切换账号' });
+    await waitFor(() => expect(chip.textContent).toContain('Codex A'));
+    // The full-width row is gone on desktop: no select, no separate manager button.
+    expect(screen.queryByRole('combobox', { name: '切换账号' })).toBeNull();
+    fireEvent.click(chip);
+    const menu = await screen.findByRole('menu');
+    expect((within(menu).getByRole('menuitem', { name: /Codex · Codex A/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /agy · agy A/ }));
+    await waitFor(() => expect(onChoice).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'antigravity', accountId: 'a' })));
+    expect(api.agentConnections.select).toHaveBeenCalledWith('antigravity:a', 'existing');
+    await waitFor(() => expect(within(slot).getByRole('button', { name: '切换账号' }).textContent).toContain('agy A'));
+    window.dispatchEvent(new Event(OPEN_ACCOUNT_MANAGER_EVENT));
+    expect(await screen.findByRole('dialog', { name: '账号管理' })).toBeTruthy();
+  } finally {
+    slot.remove();
+  }
+});
+
+it('the desktop account switcher refuses to switch while a reply is running', async () => {
+  vi.mocked(api.agentConnections.list).mockResolvedValue(Response.json({ activeId: 'codex:c', connections: fixtures }));
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  const slot = document.createElement('div');
+  document.body.appendChild(slot);
+  try {
+    render(<AgentConnections provider="codex" sessionId="existing" disabled onChoice={vi.fn()} onProviderChange={vi.fn()} desktopHeader desktopSlot={slot} />);
+    const chip = await within(slot).findByRole('button', { name: '切换账号' });
+    await waitFor(() => expect(chip.textContent).toContain('Codex A'));
+    fireEvent.click(chip);
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByText('回复生成中，结束后才能切换账号')).toBeTruthy();
+    expect((within(menu).getByRole('menuitem', { name: /agy · agy A/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(menu).getByRole('menuitem', { name: '管理账号…' }) as HTMLButtonElement).disabled).toBe(false);
+  } finally {
+    slot.remove();
+  }
 });

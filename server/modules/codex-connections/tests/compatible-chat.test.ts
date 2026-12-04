@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 test('Chat Completions persists native history, carries follow-up context, and masks provider failures', async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cloudcli-api-chat-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mintcli-api-chat-'));
   process.env.DATABASE_PATH = path.join(root, 'auth.db');
   const { initializeDatabase, sessionsDb, closeConnection } = await import('@/modules/database/index.js');
   const { runCompatibleChat, readCompatibleHistory } = await import('../compatible-chat.service.js');

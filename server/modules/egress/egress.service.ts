@@ -13,7 +13,7 @@ type Selection = { selections: Record<string, string> };
 const runFile = promisify(execFile);
 const direct = new Agent();
 const agents = new Map<number, ProxyAgent>();
-const root = () => process.env.MINTCLI_EGRESS_ROOT || '/var/lib/cloudcli/egress';
+const root = () => process.env.MINTCLI_EGRESS_ROOT || '/var/lib/mintcli/egress';
 const fail = (message: string, statusCode = 400) => new AppError(message, { code: 'EGRESS_ERROR', statusCode });
 function read<T>(file: string, fallback: T): T {
   try { return JSON.parse(fs.readFileSync(path.join(root(), file), 'utf8')) as T; }

@@ -323,6 +323,7 @@ async function queryCodex(
           service_tier: options.fastMode === true ? 'fast' : 'default',
           features: { fast_mode: options.fastMode === true },
         } : {}),
+        // Legacy id kept on purpose: Codex stores it in every session's metadata and filters history by it.
         model_provider: 'cloudcli_monitor',
         model_providers: { cloudcli_monitor: {
           name: selectedConnection.kind === 'api' ? selectedConnection.name : 'mintcli Codex', base_url: responseCapture.baseUrl,

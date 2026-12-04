@@ -10,3 +10,4 @@ export {
   translateThinkingText,
   useThinkTranslateConfig,
 } from '@/modules/antigravity/hooks/useThinkTranslate';
+export type { ThinkTranslateResultMeta } from '@/modules/antigravity/hooks/useThinkTranslate';

@@ -168,20 +168,21 @@
     --ring: 186 92% 42%;
   }
 
+  /* Dark follows the 良辰共此曲 artwork: mauve key color #695962 over warm ink, not B 站蓝. */
   .dark[data-theme-skin="mygo"] {
-    --background: 224 24% 9%;
-    --foreground: 206 38% 94%;
-    --card: 224 26% 13.5%;
-    --popover: 224 28% 11.5%;
-    --primary: 203 68% 58%;
-    --primary-foreground: 224 42% 8%;
-    --secondary: 222 24% 18%;
-    --muted: 224 22% 16%;
-    --muted-foreground: 206 24% 72%;
-    --accent: 204 44% 22%;
-    --border: 220 24% 23%;
-    --input: 222 22% 19%;
-    --ring: 185 100% 50%;
+    --background: 326 9% 9%;
+    --foreground: 24 22% 93%;
+    --card: 326 9% 12.5%;
+    --popover: 326 10% 11%;
+    --primary: 334 34% 72%;
+    --primary-foreground: 326 24% 10%;
+    --secondary: 326 8% 18%;
+    --muted: 326 7% 16%;
+    --muted-foreground: 24 10% 70%;
+    --accent: 326 8% 25%;
+    --border: 326 8% 22%;
+    --input: 326 8% 19%;
+    --ring: 330 20% 62%;
   }
 
   /* Doki Master Theme palettes, MIT (Alex Simons), revision 4467240b4583.

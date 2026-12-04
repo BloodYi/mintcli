@@ -87,7 +87,7 @@ function requestQuota(env: Record<string, string>, refreshToken = false, reset?:
           ? { status: 'completed', resetOutcome: outcome, windows: [], checkedAt: Date.now() } : unavailable());
       }
     });
-    send(0, 'initialize', { clientInfo: { name: 'cloudcli_usage_reader', title: 'CloudCLI usage', version: '1.0.0' } });
+    send(0, 'initialize', { clientInfo: { name: 'mintcli_usage_reader', title: 'mintcli usage', version: '1.0.0' } });
   });
 }
 

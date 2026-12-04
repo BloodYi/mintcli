@@ -121,3 +121,24 @@ it('toggles compact session detail counts while preserving exact counts and zero
   expect(within(totals).getByText(exact)).toBeTruthy();
   expect(within(detail).getByText(exact)).toBeTruthy();
 });
+
+it('shows the reminder dot only for releases that change or may change the bundled parser', async () => {
+  vi.mocked(api.tokenMonitor.snapshot).mockImplementation(async id => Response.json(snapshot(id, 'returned-model')));
+  const release = { status: 'ok', updateAvailable: true, installedVersion: '0.102.1', latestVersion: '0.103.0', url: 'https://github.com/Javis603/token-monitor/releases/latest' };
+  const cases = [
+    { parserChanged: false, parserChangedFiles: [], dot: false, text: '上游新版本 0.103.0 未改动本适配器使用的解析器文件，不提醒；可选更新版本记录' },
+    { parserChanged: true, parserChangedFiles: ['src/shared/sessionDetail.js'], dot: true, text: '发现上游新版本 0.103.0，解析器有 1 个文件变化，可更新适配器并检查接口兼容性' },
+    { parserChanged: null, parserChangedFiles: [], dot: true, text: '发现上游新版本 0.103.0，暂无法确认解析器是否变化，可更新适配器并检查接口兼容性' },
+  ];
+  for (const { dot, text, ...parser } of cases) {
+    vi.mocked(api.tokenMonitor.updates).mockResolvedValue(Response.json({ ...release, ...parser }));
+    render(<Workbench id="release" />);
+    await screen.findByText('返回：returned-model');
+    await waitFor(() => expect(api.tokenMonitor.updates).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: '开关监控窗口' }));
+    await screen.findByText(text, { exact: false });
+    fireEvent.click(screen.getByRole('button', { name: '关闭监控窗口' }));
+    expect(screen.queryAllByLabelText('监控有提醒').length > 0).toBe(dot);
+    cleanup(); vi.mocked(api.tokenMonitor.updates).mockClear();
+  }
+});

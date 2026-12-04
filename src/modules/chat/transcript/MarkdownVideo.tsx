@@ -4,6 +4,7 @@ import { Film, VideoOff } from 'lucide-react';
 import { api } from '@/shared/api';
 import { useMarkdownWorkspaceProjectId } from '@/modules/chat/context/MarkdownWorkspaceContext';
 import { fetchMediaBlob, isBrowserLoadableMediaSrc } from '@/modules/chat/transcript/markdownMedia';
+import { isAppAssetPath } from '@/shared/utils';
 
 type MarkdownVideoProps = {
   src?: string;
@@ -15,7 +16,7 @@ type LoadedVideo = { key: string; url: string | null; failed: boolean };
 
 function useMarkdownVideoSrc(src: string, projectId: string | null): { src: string | null; failed: boolean } {
   const passthrough = isBrowserLoadableMediaSrc(src);
-  const canFetch = Boolean(projectId || api.antigravity?.download || src.includes('/.cloudcli/assets/'));
+  const canFetch = Boolean(projectId || api.antigravity?.download || isAppAssetPath(src));
   const key = `${projectId ?? ''}:${src}`;
   const [loaded, setLoaded] = useState<LoadedVideo | null>(null);
 

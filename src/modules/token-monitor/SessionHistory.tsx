@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, readApiJson } from '@/shared/api';
-import type { MonitorHistorySession, MonitorSessionsPayload } from '@/shared/types';
-import { formatTokenSpeed } from '@/shared/utils';
+import type { MonitorHistorySession, MonitorPricing, MonitorSessionsPayload } from '@/shared/types';
+import { formatMonitorUsd, formatTokenSpeed, summarizeMonitorSessionCost } from '@/shared/utils';
 
-type HistorySortMode = 'recent' | 'usage' | 'speed';
+type HistorySortMode = 'recent' | 'usage' | 'cost' | 'speed';
 
 const tokenShareFormat = new Intl.NumberFormat(undefined, { style: 'percent' });
 
@@ -23,7 +23,9 @@ function sameHistoryRow(previous: MonitorHistorySession, incoming: MonitorHistor
     && previous.title === incoming.title && previous.archived === incoming.archived
     && previous.configuredModel === incoming.configuredModel && previous.status === incoming.status
     && previous.totals?.total === incoming.totals?.total
+    && previous.totals?.cacheWrite === incoming.totals?.cacheWrite
     && previous.speed === incoming.speed
+    && previous.modelUsage?.length === incoming.modelUsage?.length
     && sameModels(previous.recordedModels, incoming.recordedModels)
     && sameModels(previous.reportedModels, incoming.reportedModels);
 }
@@ -48,6 +50,8 @@ export function SessionHistory({
   const [provider, setProvider] = useState('');
   // Keep the user's sort choice (recency, total usage, or tok/s speed) while search and live usage change.
   const [sortMode, setSortMode] = useState<HistorySortMode>('recent');
+  // List prices arrive with each index poll; kept apart so an unchanged index is still reused.
+  const [pricing, setPricing] = useState<MonitorPricing | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const onDataRef = useRef(onData);
   onDataRef.current = onData;
@@ -64,6 +68,10 @@ export function SessionHistory({
           setSessions(previous => previous?.length === data.sessions.length
             && previous.every((row, index) => sameHistoryRow(row, data.sessions[index]))
             ? previous : data.sessions);
+          setPricing(previous => previous?.updatedAt === data.pricing?.updatedAt
+            && previous?.origin === data.pricing?.origin
+            && Object.keys(previous?.models ?? {}).length === Object.keys(data.pricing?.models ?? {}).length
+            ? previous : data.pricing ?? null);
           onDataRef.current?.(data);
           setError('');
         }
@@ -74,16 +82,23 @@ export function SessionHistory({
     return () => { cancelled = true; controller.abort(); clearTimeout(timer); };
   }, [revision]);
   // Build subtotals from the full index, including archives, before applying the text search.
-  const { providers, rows, providerTotals, recordedTotal } = useMemo(() => {
+  const { providers, rows, providerTotals, providerCosts, recordedTotal } = useMemo(() => {
     const providerTotals = new Map<string, number | null>();
+    const providerCosts = new Map<string, number>();
     let recordedTotal = 0;
     const rows = sessions?.map(session => {
       const previous = providerTotals.get(session.provider) ?? null;
       const total = session.totals?.total;
       providerTotals.set(session.provider, total === undefined ? previous : (previous ?? 0) + total);
       recordedTotal += total ?? 0;
+      const cost = summarizeMonitorSessionCost(session, pricing);
+      const costTotal = cost && cost.pricedTokens > 0 ? cost.cost.total : null;
+      if (costTotal !== null) providerCosts.set(session.provider, (providerCosts.get(session.provider) ?? 0) + costTotal);
       return {
         session,
+        costTotal,
+        costLabel: costTotal === null ? null
+          : formatMonitorUsd(costTotal) + (cost && cost.unpricedTokens > 0 ? '（部分未计价）' : ''),
         tokenLabel: total?.toLocaleString() ?? '未记录',
         speedLabel: formatTokenSpeed(session.speed),
         searchText: [
@@ -92,8 +107,8 @@ export function SessionHistory({
         ].join(' ').toLowerCase(),
       };
     });
-    return { providers: [...providerTotals.keys()].sort(), rows, providerTotals, recordedTotal };
-  }, [sessions]);
+    return { providers: [...providerTotals.keys()].sort(), rows, providerTotals, providerCosts, recordedTotal };
+  }, [sessions, pricing]);
   const subtotal = providerTotals.get(provider) ?? null;
   const share = subtotal !== null && recordedTotal > 0 ? subtotal / recordedTotal : null;
   const filtered = useMemo(() => {
@@ -103,6 +118,8 @@ export function SessionHistory({
     if (sortMode === 'usage') {
       // Stable sorting keeps the index's recency order for ties. Missing usage follows measured zero.
       matches?.sort((a, b) => (b.session.totals?.total ?? -1) - (a.session.totals?.total ?? -1));
+    } else if (sortMode === 'cost') {
+      matches?.sort((a, b) => (b.costTotal ?? -1) - (a.costTotal ?? -1));
     } else if (sortMode === 'speed') {
       matches?.sort((a, b) => (b.session.speed ?? -1) - (a.session.speed ?? -1));
     }
@@ -126,6 +143,7 @@ export function SessionHistory({
         }} className="min-w-0 flex-1 rounded border border-border bg-background p-2 text-sm">
           <option value="recent">最近活动</option>
           <option value="usage">Token 用量最多</option>
+          {pricing && <option value="cost">等价费用最高</option>}
           <option value="speed">输出速度最快</option>
         </select>
       </label>
@@ -135,6 +153,10 @@ export function SessionHistory({
         <dt>{providerLabel(provider)} 已记录 Token</dt>
         <dd className="font-mono font-medium">{subtotal?.toLocaleString() ?? '未记录'}</dd>
       </div>
+      {providerCosts.has(provider) && <div className="flex items-baseline gap-2">
+        <dt>API 等价费用</dt>
+        <dd className="font-mono font-medium text-amber-700 dark:text-amber-400">{formatMonitorUsd(providerCosts.get(provider))}</dd>
+      </div>}
       {share !== null && <div className="flex items-baseline gap-2 text-muted-foreground">
         <dt>占全部已记录 Token</dt>
         <dd className="font-mono">{share > 0 && share < 0.005 ? '<1%' : tokenShareFormat.format(share)}</dd>
@@ -143,13 +165,13 @@ export function SessionHistory({
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!sessions && !error && <p role="status" className="text-xs">正在扫描历史用量…</p>}
     <div ref={listRef} className="max-h-72 space-y-2 overflow-y-auto">
-      {filtered?.map(({ session, tokenLabel, speedLabel }) => <button type="button" key={session.sessionId} onClick={() => onSelect(session.sessionId)} aria-pressed={selectedId === session.sessionId}
+      {filtered?.map(({ session, tokenLabel, speedLabel, costLabel }) => <button type="button" key={session.sessionId} onClick={() => onSelect(session.sessionId)} aria-pressed={selectedId === session.sessionId}
         className="block w-full rounded border border-border p-2 text-left text-xs hover:bg-muted aria-pressed:bg-muted">
         <span className="block break-all font-medium">{session.title} · {session.provider}{session.archived ? ' · 已归档' : ''}</span>
         <span className="block break-all">返回模型：{session.reportedModels.join('、') || '历史未记录'}</span>
         <span className="block break-all text-muted-foreground">请求模型：{session.recordedModels.join('、') || session.configuredModel || '未记录'}</span>
         {speedLabel && <span className="block font-mono text-emerald-700 dark:text-emerald-400">速度：⚡ {speedLabel}</span>}
-        <span className="block font-mono">Token：{tokenLabel}</span>
+        <span className="block font-mono">Token：{tokenLabel}{costLabel && <span className="text-amber-700 dark:text-amber-400"> · ≈ {costLabel}</span>}</span>
       </button>)}
       {filtered?.length === 0 && <p className="text-xs">没有匹配的会话。</p>}
     </div>

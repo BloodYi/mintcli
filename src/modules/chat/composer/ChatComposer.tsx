@@ -14,6 +14,7 @@ import { PaperclipIcon, MessageSquareIcon, XIcon, Loader2, SendHorizonalIcon, Pe
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
+import { useComposerRowFit } from '@/modules/chat/hooks/useComposerRowFit';
 import type { BackgroundSendChoice, BackgroundSendPrompt, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption } from '@/shared/types';
 import {
   PromptInput,
@@ -215,6 +216,8 @@ export default function ChatComposer({
   const { t } = useTranslation('chat');
   const fileDropdownRef = useRef<HTMLDivElement | null>(null);
   const selectedFileRef = useRef<HTMLDivElement | null>(null);
+  const footerRef = useRef<HTMLDivElement | null>(null);
+  const controlsRef = useRef<HTMLDivElement | null>(null);
   const commandMenuPosition = useMemo(() => {
     if (!isCommandMenuOpen) {
       return { top: 0, left: 16, bottom: 90 };
@@ -271,6 +274,11 @@ export default function ChatComposer({
   const hasQuestionPanel = pendingPermissionRequests.some(
     (r) => r.toolName === 'AskUserQuestion'
   );
+
+  // Tools and controls share one row unless the composer is too narrow even
+  // with the model labels shortened; then the controls get a row of their own.
+  const footerLayout = useComposerRowFit(footerRef, controlsRef, !hasQuestionPanel);
+  const isFooterOneRow = footerLayout === 'one-row';
 
   // Hide the thinking/status bar while any permission request is pending
   const hasPendingPermissions = pendingPermissionRequests.length > 0;
@@ -464,8 +472,8 @@ export default function ChatComposer({
             />
         </PromptInputBody>
 
-        <PromptInputFooter className="flex-wrap gap-y-1">
-          <PromptInputTools className="min-w-0">
+        <PromptInputFooter ref={footerRef} className={isFooterOneRow ? 'flex-nowrap gap-x-2' : 'flex-wrap gap-y-1'}>
+          <PromptInputTools className={isFooterOneRow ? 'min-w-0 shrink-0' : 'min-w-0'}>
             <PromptInputButton
               tooltip={{ content: t('input.attachFiles') }}
               onClick={openAttachmentPicker}
@@ -513,7 +521,10 @@ export default function ChatComposer({
 
           </PromptInputTools>
 
-          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+          <div
+            ref={controlsRef}
+            className={`ml-auto flex items-center justify-end gap-1.5 sm:gap-2 ${footerLayout === 'wrap' ? 'max-w-full flex-wrap' : 'min-w-0 max-w-full flex-nowrap'}`}
+          >
             <span className={input.trim() ? 'inline-flex' : 'hidden sm:inline-flex'}>
               <ScheduleMessagePopover
                 disabled={!input.trim()}
@@ -539,21 +550,25 @@ export default function ChatComposer({
               </button>
             )}
 
-            <ComposerModelMenu
-              effort={effort}
-              effortOptions={availableEffortOptions}
-              onSelectEffort={onSelectEffort}
-              model={model}
-              modelOptions={availableModelOptions}
-              onSelectModel={onSelectModel}
-              onSelectModelAndEffort={onSelectModelAndEffort}
-              allowOptionEffort={allowOptionEffort}
-              modelsLoading={modelsLoading}
-            />
+            {/* One segmented control: what was asked for (model · effort) | what actually answered (real model · speed).
+                The child selectors only strip the two triggers' own frames; their menus render in portals. */}
+            <div className="flex min-w-0 shrink items-center rounded-lg border border-border/60 bg-muted/40 [&>button]:rounded-r-none [&>button]:border-0 [&>button]:bg-transparent [&>span>button]:rounded-l-none [&>span>button]:border-0 [&>span]:border-l [&>span]:border-border/60">
+              <ComposerModelMenu
+                effort={effort}
+                effortOptions={availableEffortOptions}
+                onSelectEffort={onSelectEffort}
+                model={model}
+                modelOptions={availableModelOptions}
+                onSelectModel={onSelectModel}
+                onSelectModelAndEffort={onSelectModelAndEffort}
+                allowOptionEffort={allowOptionEffort}
+                modelsLoading={modelsLoading}
+              />
 
-            <span className="hidden sm:inline-flex">
-              <MonitorButton model />
-            </span>
+              <span className="hidden min-w-0 sm:inline-flex">
+                <MonitorButton model />
+              </span>
+            </div>
 
             <ComposerPermissionMenu
               permissionMode={permissionMode}
@@ -598,15 +613,17 @@ export default function ChatComposer({
               ) : undefined}
             </PromptInputSubmit>
           </div>
-
-          <div
-            className={`order-last hidden basis-full px-2 text-center text-xs leading-4 text-muted-foreground/50 transition-opacity duration-200 lg:block ${
-              input.trim() && !canSendWhileLoading ? 'opacity-0' : 'opacity-100'
-            }`}
-          >
-            {submitHint}
-          </div>
         </PromptInputFooter>
+
+        {/* Below the footer, not inside it, so the footer's row never has to wrap for it.
+            -mt-1 and px-5 put it where it sat as the footer's last row. */}
+        <div
+          className={`-mt-1 hidden px-5 pb-2 text-center text-xs leading-4 text-muted-foreground/50 transition-opacity duration-200 lg:block ${
+            input.trim() && !canSendWhileLoading ? 'opacity-0' : 'opacity-100'
+          }`}
+        >
+          {submitHint}
+        </div>
       </PromptInput>
       </div>}
     </div>

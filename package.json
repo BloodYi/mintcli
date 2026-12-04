@@ -57,11 +57,9 @@
     "lint:client": "oxlint src/",
     "lint:fix": "oxlint src/ server/ --fix",
     "start": "npm run build && npm run server",
-    "release": "./release.sh",
     "prepublishOnly": "npm run build",
     "postinstall": "node scripts/fix-node-pty.js",
     "prepare": "husky",
-    "update:platform": "./update-platform.sh",
     "cli:install": "node scripts/update-provider-cli.mjs --all"
   },
   "build": {
@@ -87,9 +85,9 @@
     ],
     "protocols": [
       {
-        "name": "CloudCLI",
+        "name": "mintcli",
         "schemes": [
-          "cloudcli"
+          "mintcli"
         ]
       }
     ],
@@ -105,9 +103,9 @@
         "CFBundleDisplayName": "mintcli",
         "CFBundleURLTypes": [
           {
-            "CFBundleURLName": "CloudCLI",
+            "CFBundleURLName": "mintcli",
             "CFBundleURLSchemes": [
-              "cloudcli"
+              "mintcli"
             ]
           }
         ]
@@ -127,8 +125,7 @@
   "keywords": [
     "claude code",
     "claude-code",
-    "claude-code-ui",
-    "cloudcli",
+    "mintcli",
     "codex",
     "cursor",
     "cursor-cli",
@@ -140,7 +137,7 @@
     "ui",
     "mobile IDE"
   ],
-  "author": "CloudCLI UI Contributors",
+  "author": "mintcli contributors",
   "license": "AGPL-3.0-or-later",
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.165",

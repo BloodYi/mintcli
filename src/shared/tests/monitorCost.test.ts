@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest';
+
+import type { MonitorModelPrice, MonitorPricing } from '@/shared/types';
+import {
+  computeMonitorTokenCost,
+  describeMonitorCost,
+  formatMonitorUsd,
+  summarizeMonitorCost,
+  summarizeMonitorSessionCost,
+} from '@/shared/utils';
+
+const opus: MonitorModelPrice = {
+  model: 'claude-opus-5-5', matchedKey: 'claude-opus-5-5', match: 'exact', provider: 'anthropic',
+  input: 4e-6, output: 2e-5, cacheRead: 2e-7, cacheWrite: 5e-6, cacheWrite1h: 8e-6,
+};
+const pricing: MonitorPricing = {
+  currency: 'USD', basis: 'api-list-price', source: 'test', sourceUrl: 'https://example.invalid',
+  origin: 'bundled', updatedAt: 1, error: null,
+  models: { 'claude-opus-5-5': opus, 'gemini-pro-orchestrator': null },
+};
+
+describe('monitor cost helpers', () => {
+  it('prices disjoint buckets once and bills 1-hour cache writes at their own rate', () => {
+    const cost = computeMonitorTokenCost(
+      { input: 1_000_000, output: 100_000, cacheRead: 10_000_000, cacheWrite: 1_000_000, cacheWrite1h: 600_000, reasoning: 50_000, total: 12_100_000 },
+      opus,
+    );
+    expect(cost?.input).toBeCloseTo(4);
+    expect(cost?.output).toBeCloseTo(2); // reasoning is inside output, not billed again
+    expect(cost?.cacheRead).toBeCloseTo(2);
+    expect(cost?.cacheWrite).toBeCloseTo(400_000 * 5e-6 + 600_000 * 8e-6);
+    expect(cost?.total).toBeCloseTo(4 + 2 + 2 + 6.8);
+    expect(computeMonitorTokenCost({ input: 10, total: 10 }, null)).toBeNull();
+  });
+
+  it('keeps unpriced models out of the total and lists them', () => {
+    const summary = summarizeMonitorCost([
+      { model: 'claude-opus-5-5', tokens: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 1_000_000 } },
+      { model: 'gemini-pro-orchestrator', tokens: { input: 500, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 500 } },
+      { model: '__unattributed', tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 0 } },
+    ], pricing);
+    expect(summary.cost.total).toBeCloseTo(4);
+    expect(summary.pricedTokens).toBe(1_000_000);
+    expect(summary.unpricedTokens).toBe(500);
+    expect(summary.unpricedModels).toEqual(['gemini-pro-orchestrator']);
+  });
+
+  it('falls back to the reported model when a session has no per-model rows', () => {
+    const summary = summarizeMonitorSessionCost({
+      totals: { input: 0, output: 1_000_000, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 1_000_000 },
+      reportedModels: ['claude-opus-5-5'],
+      configuredModel: 'opus',
+    }, pricing);
+    expect(summary?.cost.total).toBeCloseTo(20);
+    expect(summarizeMonitorSessionCost({ totals: null }, pricing)).toBeNull();
+    expect(summarizeMonitorSessionCost({ totals: { total: 1 } }, undefined)).toBeNull();
+  });
+
+  it('formats amounts and explains the price source', () => {
+    expect(formatMonitorUsd(0)).toBe('$0.00');
+    expect(formatMonitorUsd(0.004)).toBe('<$0.01');
+    expect(formatMonitorUsd(0.1234)).toBe('$0.123');
+    expect(formatMonitorUsd(12.345)).toBe('$12.35');
+    expect(formatMonitorUsd(12345.6)).toBe('$12,346');
+    const text = describeMonitorCost({ input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0.25, total: 3.75 }, opus);
+    expect(text).toContain('输出 $2.00');
+    expect(text).toContain('缓存写 $5（1 小时 $8）');
+    expect(text).toContain('claude-opus-5-5');
+  });
+});

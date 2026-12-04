@@ -1,4 +1,5 @@
 import { api } from '@/shared/api';
+import { isAppAssetPath } from '@/shared/utils';
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i;
 const VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v|ogv)$/i;
@@ -76,7 +77,7 @@ export async function fetchMediaBlob(
   }
 
   let response: Response | null = null;
-  if (path.includes('/.cloudcli/assets/')) {
+  if (isAppAssetPath(path)) {
     const filename = path.split('/').pop()!;
     response =
       kind === 'image'

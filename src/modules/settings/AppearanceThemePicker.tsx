@@ -11,6 +11,12 @@ const BUILT_IN_MODES = [
   { id: 'system', icon: Monitor },
 ] as const;
 
+const SKIN_APPEARANCES = [
+  { id: 'light', icon: Sun, labelKey: 'appearanceSettings.theme.light' },
+  { id: 'dark', icon: Moon, labelKey: 'appearanceSettings.theme.dark' },
+  { id: 'system', icon: Monitor, labelKey: 'appearanceSettings.theme.auto' },
+] as const;
+
 const DYNAMIC_COVERS = {
   bella: { light: 'themes/bella-light-cover.jpg', dark: 'themes/bella-dark-cover.jpg' },
   mygo: { light: 'themes/mygo-light-cover.jpg', dark: 'themes/mygo-dark-cover.png' },
@@ -19,7 +25,7 @@ const DYNAMIC_COVERS = {
 /** Used by AppearanceSettingsTab to preview and apply MintCLI's installed themes. */
 export default function AppearanceThemePicker() {
   const { t } = useTranslation('settings');
-  const { isDarkMode, themeMode, setThemeMode, setSkinAppearance } = useTheme();
+  const { isDarkMode, themeMode, setThemeMode, skinAppearance, setSkinAppearance } = useTheme();
   const variant = isDarkMode ? 'dark' : 'light';
 
   return (
@@ -98,31 +104,24 @@ export default function AppearanceThemePicker() {
               </button>
 
               {supportsDualMode && (
-                <div className="mt-1 grid grid-cols-2 gap-1 px-1 pb-0.5">
-                  <button
-                    type="button"
-                    aria-pressed={selected && !isDarkMode}
-                    onClick={() => {
-                      setSkinAppearance('light');
-                      setThemeMode(skin.id);
-                    }}
-                    className="flex items-center justify-center gap-1 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:border-primary aria-pressed:bg-primary/15 aria-pressed:text-primary"
-                  >
-                    <Sun aria-hidden="true" className="h-3 w-3" />
-                    {t('appearanceSettings.theme.light')}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={selected && isDarkMode}
-                    onClick={() => {
-                      setSkinAppearance('dark');
-                      setThemeMode(skin.id);
-                    }}
-                    className="flex items-center justify-center gap-1 rounded-md border border-border/80 px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:border-primary aria-pressed:bg-primary/15 aria-pressed:text-primary"
-                  >
-                    <Moon aria-hidden="true" className="h-3 w-3" />
-                    {t('appearanceSettings.theme.dark')}
-                  </button>
+                // Each dual-mode skin chooses its own light, dark or automatic (follow the OS) appearance here.
+                <div className="mt-1 grid grid-cols-3 gap-1 px-1 pb-0.5">
+                  {SKIN_APPEARANCES.map(({ id: appearance, icon: Icon, labelKey }) => (
+                    <button
+                      key={appearance}
+                      type="button"
+                      aria-pressed={selected && skinAppearance === appearance}
+                      onClick={() => {
+                        setSkinAppearance(appearance);
+                        setThemeMode(skin.id);
+                      }}
+                      className="flex min-w-0 items-center justify-center gap-1 rounded-md border border-border/80 px-1 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:border-primary aria-pressed:bg-primary/15 aria-pressed:text-primary"
+                    >
+                      {/* Two theme cards per row leave too little room for icon + label on phones; the label alone fits. */}
+                      <Icon aria-hidden="true" className="hidden h-3 w-3 shrink-0 sm:block" />
+                      <span className="truncate">{t(labelKey)}</span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>

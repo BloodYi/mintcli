@@ -7,7 +7,7 @@ import path from 'node:path';
 import { connectionService, formatCodexPlanTier, resolveCodexConnection } from '../connections.service.js';
 
 test('account selection captures isolated environments and never exposes saved API secrets', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cloudcli-connections-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mintcli-connections-'));
   const previous = process.env.CODEX_CONNECTIONS_ROOT;
   process.env.CODEX_CONNECTIONS_ROOT = root;
   try {

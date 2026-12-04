@@ -91,8 +91,54 @@ it('preserves collapse preferences and restores reset times when expanded', asyn
   expect(localStorage.getItem('account-quota-collapsed')).toBe('false');
 });
 
+it('floating desktop card shows compact windows and folds into a pill that keeps every percentage', async () => {
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, planType: 'Max', checkedAt: Date.parse('2030-02-01T03:47:27Z'), windows: [
+    { bucket: '5 小时', remainingPercent: 37, resetsAt: Date.parse('2030-02-01T07:30:00Z') / 1000 },
+    { bucket: '7 天 (all models)', remainingPercent: 61, resetsAt: Date.parse('2030-02-03T06:00:00Z') / 1000 },
+    { bucket: '7 天 (Opus only)', remainingPercent: 12, resetsAt: Date.parse('2030-02-03T06:00:00Z') / 1000 },
+  ] }));
+  vi.mocked(api.agentConnections.claudeResetStatus).mockImplementation(async id => Response.json(claudeStatus(id)));
+  const view = render(<AccountQuota id="claude:a" floating />);
+  const card = await screen.findByRole('region', { name: '当前账号额度' });
+  expect(within(card).getByText('Max')).toBeTruthy();
+  const fiveHour = within(card).getByRole('region', { name: '5 小时额度' });
+  expect(within(fiveHour).getByText('37%').className).toContain('text-amber-600');
+  expect(fiveHour.querySelector('time')?.getAttribute('datetime')).toBe('2030-02-01T07:30:00.000Z');
+  expect(fiveHour.textContent).toContain('重置');
+  expect(within(card).getByRole('region', { name: '7 天 (Opus only)额度' })).toBeTruthy();
+  // Utilities and the Claude reset live in the card footer, not a separate bar.
+  expect(await within(screen.getByTestId('floating-quota-actions')).findByRole('button', { name: '使用重置卡（3）' })).toBeTruthy();
+  fireEvent.click(within(card).getByRole('button', { name: '收起账号额度' }));
+  expect(localStorage.getItem('account-quota-collapsed')).toBe('true');
+  const pill = screen.getByRole('button', { name: '展开账号额度' });
+  expect(pill.textContent).toContain('5h');
+  expect(pill.textContent).toContain('37%');
+  expect(pill.textContent).toContain('7d');
+  expect(pill.textContent).toContain('61%');
+  expect(pill.textContent).toContain('Opus');
+  expect(pill.textContent).toContain('12%');
+  expect(view.container.querySelector('time')).toBeNull();
+  fireEvent.click(pill);
+  expect(screen.getByRole('region', { name: '当前账号额度' })).toBeTruthy();
+});
 
-const claudeGrant = (id: string, left: number, extra: Record<string, unknown> = {}) => ({ id, label: 'Free limit reset', resetsLeft: left, resetsTotal: left, endsAt: '2030-02-16T04:59:00Z', clears: ['five_hour', 'seven_day'], paused: false, usableNow: true, useRequiresLimit: false, type: 'full', unavailableReason: null, ...extra });
+it('floating pill summarizes each agy group by its tightest window', async () => {
+  localStorage.setItem('account-quota-collapsed', 'true');
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [
+    { model: 'Gemini Models', type: 'five_hour', bucket: 'Five Hour Limit Remaining', remainingPercent: 57, resetsAt: null },
+    { model: 'Gemini Models', type: 'weekly', bucket: 'Weekly Limit Remaining', remainingPercent: 93, resetsAt: null },
+    { model: 'Claude and GPT models', type: 'weekly', bucket: 'Weekly Limit Remaining', remainingPercent: 100, resetsAt: null },
+  ] }));
+  render(<AccountQuota id="antigravity:a" floating />);
+  const pill = screen.getByRole('button', { name: '展开账号额度' });
+  await within(pill).findByText('57%');
+  expect(pill.textContent).toContain('Gemini');
+  expect(pill.textContent).toContain('Claude/GPT');
+  expect(within(pill).getByText('100%')).toBeTruthy();
+  expect(within(pill).queryByText('93%')).toBeNull();
+});
+
+const claudeGrant =(id: string, left: number, extra: Record<string, unknown> = {}) => ({ id, label: 'Free limit reset', resetsLeft: left, resetsTotal: left, endsAt: '2030-02-16T04:59:00Z', clears: ['five_hour', 'seven_day'], paused: false, usableNow: true, useRequiresLimit: false, type: 'full', unavailableReason: null, ...extra });
 const claudeStatus = (accountId: string, extra: Record<string, unknown> = {}) => ({ accountId, eligible: true, ineligibleReason: null, atLimit: false, grants: [claudeGrant('free_reset_nov', 2), claudeGrant('free_reset_oct', 1)], nextGrantId: 'free_reset_nov', availableCount: 3, cooldownUntil: null, weeklyResetsAt: null, ...extra });
 
 it('uses a Claude reset card in place, only after confirmation, with the official next grant', async () => {

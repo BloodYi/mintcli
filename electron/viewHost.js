@@ -37,7 +37,7 @@ function isSafeExternalUrl(url) {
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return true;
     }
-    return parsed.protocol === 'cloudcli:' && parsed.hostname === 'auth';
+    return parsed.protocol === 'mintcli:' && parsed.hostname === 'auth';
   } catch {
     return false;
   }
@@ -273,19 +273,19 @@ export class ViewHost {
     this.attach(view);
     const html = buildPlaceholderHtml(target.name || this.appName, message);
     await view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    view.__cloudcliStartupHtml = html;
-    view.__cloudcliLoadedUrl = null;
+    view.__mintcliStartupHtml = html;
+    view.__mintcliLoadedUrl = null;
   }
 
   async showLocalStartupTarget(tabId, target, logs) {
     const view = this.getOrCreateTabView(tabId);
-    if (view.__cloudcliLoadingUrl) return;
+    if (view.__mintcliLoadingUrl) return;
     this.attach(view);
-    const html = buildPlaceholderHtml(target.name || this.appName, 'Starting Local CloudCLI...', logs);
-    if (view.__cloudcliStartupHtml === html) return;
+    const html = buildPlaceholderHtml(target.name || this.appName, 'Starting Local mintcli...', logs);
+    if (view.__mintcliStartupHtml === html) return;
     await view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    view.__cloudcliStartupHtml = html;
-    view.__cloudcliLoadedUrl = null;
+    view.__mintcliStartupHtml = html;
+    view.__mintcliLoadedUrl = null;
   }
 
   async showContentTarget(tabId, target) {
@@ -295,17 +295,17 @@ export class ViewHost {
     }
     const view = this.getOrCreateTabView(tabId);
     this.attach(view);
-    if (target.forceLoad || view.__cloudcliLoadedUrl !== target.url) {
-      view.__cloudcliLoadingUrl = loadUrl;
+    if (target.forceLoad || view.__mintcliLoadedUrl !== target.url) {
+      view.__mintcliLoadingUrl = loadUrl;
       try {
         await loadUrlWithTimeout(view.webContents, loadUrl);
-        view.__cloudcliLoadedUrl = target.url;
-        view.__cloudcliStartupHtml = null;
+        view.__mintcliLoadedUrl = target.url;
+        view.__mintcliStartupHtml = null;
         delete target.loadUrl;
         delete target.forceLoad;
       } finally {
-        if (view.__cloudcliLoadingUrl === loadUrl) {
-          view.__cloudcliLoadingUrl = null;
+        if (view.__mintcliLoadingUrl === loadUrl) {
+          view.__mintcliLoadingUrl = null;
         }
       }
     }
@@ -323,8 +323,8 @@ export class ViewHost {
     const view = this.getActiveView();
     if (!view) return false;
     await loadUrlWithTimeout(view.webContents, url);
-    view.__cloudcliLoadedUrl = url;
-    view.__cloudcliStartupHtml = null;
+    view.__mintcliLoadedUrl = url;
+    view.__mintcliStartupHtml = null;
     return true;
   }
 

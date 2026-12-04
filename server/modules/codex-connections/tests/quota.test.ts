@@ -17,7 +17,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
 `;
 
 test('real RPC transport isolates accounts, deduplicates probes, and preserves unknown/new limit fields', async () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cloudcli-quota-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mintcli-quota-'));
   const executable = path.join(directory, 'fake-codex'); fs.writeFileSync(executable, fake, {mode:0o700});
   try {
     const make = (name: string, fixture: unknown) => {

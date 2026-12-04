@@ -11,15 +11,18 @@ it('shows both names for each reply with one poll and supports collapse/expand',
   const { container } = render(<ReplyModelProvider sessionId="session">{details('one')}{details('two')}</ReplyModelProvider>);
   await screen.findByText('real-one');
   expect(screen.getByText('requested-one')).toBeTruthy();
-  expect(screen.getByText('requested-two')).toBeTruthy();
+  // The collapsed line shows the substitution when the returned model differs…
+  expect(screen.getByText('requested-one → real-one')).toBeTruthy();
+  // …and just the requested name (also listed in the details) when nothing was reported.
+  expect(screen.getAllByText('requested-two')).toHaveLength(2);
   expect(screen.getByText('未报告')).toBeTruthy();
   expect(api.tokenMonitor.replyModels).toHaveBeenCalledTimes(1);
   const disclosure = container.querySelector('details')!;
-  expect(disclosure.open).toBe(true);
-  disclosure.open = false; fireEvent(disclosure, new Event('toggle'));
   expect(disclosure.open).toBe(false);
   disclosure.open = true; fireEvent(disclosure, new Event('toggle'));
   expect(disclosure.open).toBe(true);
+  disclosure.open = false; fireEvent(disclosure, new Event('toggle'));
+  expect(disclosure.open).toBe(false);
 });
 it('does not guess across colliding timestamps or use another session index', async () => {
   vi.mocked(api.tokenMonitor.replyModels).mockResolvedValue(Response.json({ sessionId: 'session', status: 'ok', models: [row('one', 'real-one'), row('two', 'real-two')] }));
@@ -48,7 +51,8 @@ it('refreshes captured names and aborts polling on unmount', async () => {
 });
 it('uses Claude row response fields when available without copying a chosen model into the real label', () => {
   render(<ReplyModelDetails sessionId={null} timestamp="" model="claude-reported" provider="claude" />);
-  expect(screen.getAllByText('claude-reported')).toHaveLength(2);
+  // The collapsed line plus the used and returned rows of the details.
+  expect(screen.getAllByText('claude-reported')).toHaveLength(3);
 });
 
 it('uses an exact unique timestamp to distinguish reused native ids across turns', async () => {

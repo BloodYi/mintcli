@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +8,6 @@ import type { CliApplication, CliPackageMetadata } from '@/shared/types.js';
 import { findApplicationRoot, getModuleDirectory } from '@/shared/utils.js';
 
 import { createCliService } from './cli.service.js';
-import { createSandboxCommandService } from './sandbox.service.js';
 
 /**
  * Creates the production CLI application for the executable entrypoint. This is
@@ -39,36 +37,14 @@ export function createCliApplication(): CliApplication {
     error: (message?: string) => console.error(message),
   };
   const homeDirectory = os.homedir();
-  const sandboxService = createSandboxCommandService({
-    homeDirectory,
-    fileSystem,
-    output,
-    runSandboxCommand: (argumentsList, inheritOutput = false) => {
-      const result = execFileSync('sbx', argumentsList, {
-        encoding: 'utf8',
-        stdio: inheritOutput ? 'inherit' : 'pipe',
-      });
-      return result || '';
-    },
-    spawnDetachedSandbox: (argumentsList) => {
-      const childProcess = spawn('sbx', argumentsList, {
-        detached: true,
-        stdio: ['ignore', 'ignore', 'ignore'],
-      });
-      childProcess.unref();
-    },
-    wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
-  });
-
   return createCliService({
     applicationRoot,
-    defaultDatabasePath: path.join(homeDirectory, '.cloudcli', 'auth.db'),
+    defaultDatabasePath: path.join(homeDirectory, '.mintcli', 'auth.db'),
     homeDirectory,
     packageMetadata,
     environment: process.env,
     fileSystem,
     output,
-    sandboxService,
     startServer: async () => {
       // The server executable is an entrypoint rather than a feature module,
       // so it has no barrel contract to import through.

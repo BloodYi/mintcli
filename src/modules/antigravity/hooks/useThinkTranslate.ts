@@ -85,18 +85,34 @@ export function getCachedThinkingTranslationMeta(text: string): ThinkTranslateRe
   return translationMetaCache.get(cacheKeyFor(cleaned)) ?? null;
 }
 
+const NON_PROSE_PATTERNS: RegExp[] = [
+  /```[\s\S]*?(?:```|$)/g, // fenced code (an unterminated fence runs to the end)
+  /`[^`\n]*`/g, // inline code
+  /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, // URLs
+  /\S*[\\/]\S*/g, // paths
+  /\S*[_=<>{}()[\]#$@]\S*/g, // identifiers, flags, expressions
+  /\S+\.[a-z0-9]{1,5}\b/gi, // file names
+];
+
 /**
- * Heuristic used only by auto-translate: skip texts that are already predominantly Chinese
- * so we don't waste quota translating Chinese thoughts. Manual button clicks bypass this.
+ * Heuristic used only by auto-translate: true when the text contains English
+ * prose. Proper nouns and technical tokens alone (Claude Code, React, a file
+ * name, `code`) are kept as-is by the translator, so text that is Chinese
+ * apart from those is left alone and does not spend quota. Manual button
+ * clicks bypass this.
+ *
+ * Prose is a run of at least three Latin words of which at least two are
+ * lower-case: proper nouns are capitalised, sentences are not.
  */
 export function shouldAutoTranslateThinking(text: string): boolean {
-  const cleaned = text.trim();
-  if (cleaned.length < 4) return false;
-  const cjkCount = (cleaned.match(/[一-鿿]/g) || []).length;
-  const latinCount = (cleaned.match(/[A-Za-z]/g) || []).length;
-  if (latinCount < 8) return false;
-  if (cjkCount >= 12 && cjkCount * 3 >= latinCount) return false;
-  return true;
+  let prose = text.trim();
+  if (prose.length < 4) return false;
+  for (const pattern of NON_PROSE_PATTERNS) prose = prose.replace(pattern, ' ');
+  const runs = prose.match(/[A-Za-z][A-Za-z'’-]*(?:[ \t]*[,;:]?[ \t]+[A-Za-z][A-Za-z'’-]*){2,}/g) || [];
+  return runs.some((run) => {
+    const words = run.split(/[^A-Za-z'’-]+/).filter(Boolean);
+    return words.filter((word) => /^[a-z]/.test(word)).length >= 2;
+  });
 }
 
 export async function translateThinkingText(text: string): Promise<string> {

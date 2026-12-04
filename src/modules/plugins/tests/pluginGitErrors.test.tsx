@@ -161,7 +161,7 @@ describe('PluginsContext reads the structured error envelope of every plugin cal
   it('exposes the message of a failed plugin list as pluginsError', async () => {
     const message = 'Plugins directory is not readable';
     stubPluginsApi({
-      '/api/plugins': { status: 500, body: envelope('PLUGINS_UNREADABLE', message, { path: '~/.claude-code-ui/plugins' }) },
+      '/api/plugins': { status: 500, body: envelope('PLUGINS_UNREADABLE', message, { path: '~/.mintcli/plugins' }) },
     });
 
     const { result } = renderHook(() => usePlugins(), { wrapper: PluginsProvider });
@@ -211,7 +211,7 @@ describe('Settings > Plugins displays the installed inventory and the AGY contro
 
     const fast = await screen.findByRole<HTMLInputElement>('switch', { name: 'agy-fast' });
     const claude = screen.getByRole<HTMLInputElement>('switch', { name: 'Claude → agy' });
-    const thinking = screen.getByRole<HTMLInputElement>('switch', { name: 'Thinking translation' });
+    const thinking = screen.getByRole<HTMLInputElement>('switch', { name: 'Auto translation' });
     expect(fast.disabled).toBe(false);
     expect(claude.disabled).toBe(false);
     expect(screen.getByLabelText('Thinking visibility').textContent).toBe('false');

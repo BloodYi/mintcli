@@ -145,18 +145,13 @@
   "appearanceSettings": {
     "animatedThemes": {
       "title": "動態主題背景",
-      "bella": "貝拉 · 2026 冒險動態主題",
-      "mygo": "MyGO!!!!! · 動態主題",
       "builtinReady": "已內建 B 站動態主題頭圖與底欄（支援上傳圖片/影片替換）",
-      "useTheme": "啟用主題",
-      "activeTheme": "目前主題",
       "restoreBuiltin": "恢復預設",
       "import": "自訂背景",
       "replace": "更換背景",
       "importing": "正在儲存背景…",
       "importFailed": "儲存失敗，請選擇 64MB 以內的 PNG/JPG/WebP/GIF/MP4/WebM 檔案。",
       "localStorage": "切換主題後自動套用動態頭圖與光效；自訂背景僅儲存在目前瀏覽器。",
-      "appearanceLabel": "動態主題明暗模式",
       "intensityLabel": "動態背景亮度",
       "intensity": {
         "standard": "標準",
@@ -182,6 +177,7 @@
     },
     "companion": {
       "title": "桌邊搭子（微進度陪伴）",
+      "modeLabel": "顯示方式",
       "description": "在輸入框桌邊顯示工作狀態小搭子，統一適配 Antigravity、Codex 與 Claude Code",
       "dynamic": "動態動畫",
       "static": "靜態換裝",
@@ -196,7 +192,13 @@
       "description": "選擇淺色或深色外觀，或跟隨作業系統設定",
       "light": "淺色",
       "dark": "深色",
-      "system": "跟隨系統外觀"
+      "system": "跟隨系統外觀",
+      "auto": "自動"
+    },
+    "keepProjectsExpanded": {
+      "section": "側邊欄",
+      "label": "保持專案展開",
+      "description": "可同時展開多個專案，重新整理頁面後仍保持展開。"
     },
     "projectSorting": {
       "label": "專案排序",
@@ -592,8 +594,8 @@
       "fastUpdating": "正在更新…",
       "fastUpdate": "更新並適配",
       "fastSync": "同步適配",
-      "translation": "思考翻譯",
-      "translationDescription": "自動翻譯思考內容。也可在每則思考旁手動翻譯。",
+      "translation": "自動翻譯",
+      "translationDescription": "對所有 CLI 的思考與回覆自動翻譯（專有名詞保留原文）。每則思考與回覆旁也有翻譯按鈕。",
       "translationSettings": "翻譯帳號與模型",
       "translationAccount": "翻譯帳號",
       "translationActiveAccount": "跟隨目前使用的帳號",
@@ -604,10 +606,8 @@
       "claudeDescription": "由 Claude Code 執行工具，由 Antigravity 提供模型。"
     },
     "title": "外掛",
-    "description": "透過自訂外掛擴充介面。從 git 安裝或直接將資料夾放入 ~/.claude-code-ui/plugins/",
     "installPlaceholder": "https://github.com/user/my-plugin",
     "installButton": "安裝",
-    "installing": "安裝中…",
     "securityWarning": "僅安裝您已審查過原始碼或信任作者的外掛。",
     "scanningPlugins": "正在掃描外掛…",
     "noPluginsInstalled": "未安裝外掛",
@@ -623,19 +623,9 @@
     "uninstallFailed": "解除安裝失敗",
     "toggleFailed": "切換失敗",
     "buildYourOwn": "建立您自己的外掛",
-    "starter": "入門範本",
-    "docs": "文件",
-    "starterPlugin": {
-      "name": "專案統計",
-      "badge": "入門",
-      "description": "查看專案的檔案數、程式碼行數、檔案類型分佈以及最近活動。",
-      "install": "安裝"
-    },
-    "morePlugins": "更多",
     "enable": "啟用",
     "disable": "停用",
     "installAriaLabel": "外掛 git 儲存庫 URL",
-    "tab": "分頁",
     "runningStatus": "執行中"
   }
 }

@@ -7,13 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 /**
- * Installs the versioned local server runtime used by CloudCLI Desktop.
+ * Installs the versioned local server runtime used by mintcli Desktop.
  *
  * Server bundles are cached under:
- *   ~/.cloudcli/server/<version>/dist-server/server/index.js
+ *   ~/.mintcli/server/<version>/dist-server/server/index.js
  */
 
-const DEFAULT_INSTALL_ROOT = path.join(os.homedir(), '.cloudcli', 'server');
+const DEFAULT_INSTALL_ROOT = path.join(os.homedir(), '.mintcli', 'server');
 const DEFAULT_BUNDLE_BASE_URL = 'https://github.com/BloodYi/mintcli/releases/download';
 const MAX_REDIRECTS = 5;
 const LOCAL_DOWNLOAD_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
@@ -33,9 +33,9 @@ export class ServerInstaller {
     version,
     platform = process.platform,
     arch = process.arch,
-    installRoot = process.env.CLOUDCLI_SERVER_DIR || DEFAULT_INSTALL_ROOT,
-    bundleBaseUrl = process.env.CLOUDCLI_SERVER_BUNDLE_URL || DEFAULT_BUNDLE_BASE_URL,
-    bundleReleaseTag = process.env.CLOUDCLI_SERVER_BUNDLE_RELEASE_TAG || '',
+    installRoot = process.env.MINTCLI_SERVER_DIR || process.env.CLOUDCLI_SERVER_DIR || DEFAULT_INSTALL_ROOT,
+    bundleBaseUrl = process.env.MINTCLI_SERVER_BUNDLE_URL || process.env.CLOUDCLI_SERVER_BUNDLE_URL || DEFAULT_BUNDLE_BASE_URL,
+    bundleReleaseTag = process.env.MINTCLI_SERVER_BUNDLE_RELEASE_TAG || process.env.CLOUDCLI_SERVER_BUNDLE_RELEASE_TAG || '',
     onLog,
   } = {}) {
     if (!version) throw new Error('ServerInstaller requires the app version');

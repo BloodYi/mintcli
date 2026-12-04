@@ -5,6 +5,7 @@ import {
   buildSessionModelUsage,
 } from './model-usage.service.js';
 import { readResponseCapture } from './response-capture.service.js';
+import { pricingService } from './pricing.service.js';
 import { open, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Agent, fetch as directFetch } from 'undici';
@@ -15,9 +16,11 @@ import { AppError, buildLookupMap, findApplicationRoot, getModuleDirectory, norm
 import { getThinkTranslateMonitorSummary } from '@/modules/antigravity/index.js';
 import type {
   AnyRecord as Row,
+  MonitorPricing,
   MonitorThinkTranslateSummary,
   MonitorTimedUsageEvent,
   MonitorTokens as Tokens,
+  ReplyModelEvidence,
 } from '@/shared/index.js';
 type UsageEvent = { kind: string; timestamp: string; tokens?: Tokens; tools?: string[] };
 const appRoot = findApplicationRoot(getModuleDirectory(import.meta.url));
@@ -26,8 +29,55 @@ const parser = createRequire(import.meta.url)(path.join(vendorRoot, 'session-det
   parseCodexTranscript(text: string): UsageEvent[];
   parseClaudeTranscript(text: string): UsageEvent[];
 };
-const provenance = JSON.parse(await readFile(path.join(vendorRoot, 'provenance.json'), 'utf8')) as { version: string; commit: string; repository: string };
+// `inputs` lists every upstream source file bundled into session-detail.cjs (from the esbuild metafile).
+const provenance = JSON.parse(await readFile(path.join(vendorRoot, 'provenance.json'), 'utf8')) as { version: string; commit: string; repository: string; inputs?: string[] };
 const MAX_BYTES = 4 * 1024 * 1024;
+const UPSTREAM_API = 'https://api.github.com/repos/Javis603/token-monitor';
+const UPSTREAM_HEADERS = { Accept: 'application/vnd.github+json', 'User-Agent': 'mintcli-token-monitor' };
+const HOUR_MS = 3600000;
+const RETRY_MS = 300000;
+
+/** Reads public upstream metadata; a direct connection is tried only after a configured proxy fails. */
+async function readUpstreamJson(url: string, timeoutMs = 5000): Promise<Row> {
+  try {
+    const response = await fetch(url, { headers: UPSTREAM_HEADERS, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+    if (!response.ok) throw new Error('upstream request failed');
+    return await response.json() as Row;
+  } catch (error) {
+    if (!process.env.HTTPS_PROXY && !process.env.https_proxy && !process.env.ALL_PROXY && !process.env.all_proxy) throw error;
+    const dispatcher = new Agent();
+    try {
+      const response = await directFetch(url, { dispatcher, headers: UPSTREAM_HEADERS, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+      if (!response.ok) throw new Error('upstream request failed');
+      return await response.json() as Row;
+    } finally { await dispatcher.destroy(); }
+  }
+}
+
+/**
+ * Lists the bundled parser inputs changed between the pinned commit and a newer tag.
+ * `files` is null when the diff cannot prove the parser is unchanged; `retry` marks network-side gaps.
+ */
+async function changedParserInputs(tag: string): Promise<{ files: string[] | null; retry: boolean }> {
+  const inputs = new Set(provenance.inputs ?? []);
+  if (!inputs.size || !/^[0-9a-f]{40}$/.test(provenance.commit)) return { files: null, retry: false };
+  try {
+    // per_page=1 keeps the commit list small; the file list always covers the whole comparison (max 300).
+    const diff = await readUpstreamJson(`${UPSTREAM_API}/compare/${provenance.commit}...${encodeURIComponent(tag)}?per_page=1`, 15000);
+    // Only a fast-forward diff starts at the pinned commit, and a capped file list may omit parser inputs.
+    if (!['ahead', 'identical'].includes(String(diff.status)) || !Array.isArray(diff.files) || diff.files.length >= 300) {
+      return { files: null, retry: false };
+    }
+    const changed = new Set<string>();
+    for (const file of diff.files as Row[]) {
+      // A rename out of the input set also changes the bundle.
+      for (const name of [file?.filename, file?.previous_filename]) if (typeof name === 'string' && inputs.has(name)) changed.add(name);
+    }
+    return { files: [...changed].sort(), retry: false };
+  } catch {
+    return { files: null, retry: true };
+  }
+}
 
 function codexTitleIndexPath(transcript: string): string | null {
   if (!path.isAbsolute(transcript) || !transcript.endsWith('.jsonl')) return null;
@@ -93,7 +143,7 @@ function usageFields(value: Row): Row {
 }
 function sumTokens(events: UsageEvent[]): Tokens {
   const total: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 0 };
-  for (const event of events) if (event.tokens) for (const key of Object.keys(total) as (keyof Tokens)[]) total[key] += event.tokens[key];
+  for (const event of events) if (event.tokens) for (const key of Object.keys(total) as Exclude<keyof Tokens, 'cacheWrite1h'>[]) total[key] += event.tokens[key];
   return total;
 }
 
@@ -112,10 +162,78 @@ function untimedFallbackTurns(events: UsageEvent[]): MonitorTimedUsageEvent[] {
     }));
 }
 
+const parsedHistoryMemo = new WeakMap<object, { usage: UsageEvent[]; cumulative: Tokens | null }>();
+
+function parseProjectedHistory(history: { projected: string }, provider: string): { usage: UsageEvent[]; cumulative: Tokens | null } {
+  const hit = parsedHistoryMemo.get(history);
+  if (hit) return hit;
+  const events = provider === 'codex'
+    ? parser.parseCodexTranscript(history.projected)
+    : parser.parseClaudeTranscript(history.projected);
+  let cumulative: Tokens | null = null;
+  if (provider === 'codex') {
+    for (const line of history.projected.split('\n')) {
+      if (!line) continue;
+      const row = JSON.parse(line) as Row;
+      if (row.payload?.info?.total_token_usage) {
+        cumulative = codexTokens(row.payload.info.total_token_usage);
+      }
+    }
+  }
+  const computed = {
+    usage: events.filter(event => event.kind === 'turn' && event.tokens),
+    cumulative,
+  };
+  parsedHistoryMemo.set(history, computed);
+  return computed;
+}
+
+async function readCodexCaptureFallback(sessionId: string, configuredModel: string | null) {
+  const captured = await readResponseCapture(sessionId);
+  const validName = (v: unknown): string | null =>
+    typeof v === 'string' && v.trim() && v.length <= 256 && !v.trim().startsWith('<') ? v.trim() : null;
+  const reportedSet = new Set<string>();
+  const seenIds = new Set<string>();
+  const replyModels: ReplyModelEvidence[] = [];
+  for (const record of captured) {
+    const model = validName(record.model);
+    if (model) reportedSet.add(model);
+    if (record.kind === 'response' && Array.isArray(record.itemIds)) {
+      const ids = record.itemIds.filter((id): id is string => typeof id === 'string' && !!id && !seenIds.has(id));
+      if (ids.length > 0) {
+        ids.forEach(id => seenIds.add(id));
+        replyModels.push({
+          messageIds: ids,
+          timestamp: record.timestamp,
+          requestedModel: validName(configuredModel),
+          reportedModel: model,
+        });
+      }
+    }
+  }
+  const latestCapture = [...captured].reverse().find(record => record.kind !== 'end');
+  return {
+    reportedModels: [...reportedSet],
+    returnedModel: validName(latestCapture?.model),
+    replyModels,
+  };
+}
+
+/** Model labels whose list prices a monitor payload needs (per-model rows plus the session's own labels). */
+function pricedModelNames(rows: Row[]): string[] {
+  const names = new Set<string>();
+  for (const row of rows) {
+    for (const item of Array.isArray(row?.modelUsage) ? row.modelUsage : []) if (typeof item?.model === 'string') names.add(item.model);
+    for (const name of [row?.returnedModel, row?.configuredModel]) if (typeof name === 'string' && name) names.add(name);
+  }
+  return [...names];
+}
+
 const defaultMonitorDependencies = {
   getSession: (id: string) => sessionsDb.getSessionById(id) ?? sessionsDb.getSessionByProviderSessionId(id),
   listSessions: () => sessionsDb.getMonitorSessions(),
   readThinkTranslate: (): Promise<MonitorThinkTranslateSummary | undefined> => getThinkTranslateMonitorSummary(),
+  readPricing: (models: string[]) => pricingService.pricing(models),
 };
 
 /** Used by monitoring routes and focused tests; reads only DB-indexed transcripts, never caller-supplied paths. */
@@ -124,12 +242,18 @@ export function createTokenMonitorService(
     getSession: (id: string) => Row | null;
     listSessions?: () => Row[];
     readThinkTranslate?: () => Promise<MonitorThinkTranslateSummary | undefined>;
+    readPricing?: (models: string[]) => Promise<MonitorPricing>;
   } = defaultMonitorDependencies,
 ) {
+  // Prices are optional decoration: a pricing failure must never hide token usage.
+  const withPricing = async <T extends Row>(payload: T, rows: Row[]): Promise<T & { pricing?: MonitorPricing }> => {
+    const pricing = await dependencies.readPricing?.(pricedModelNames(rows)).catch(() => undefined);
+    return pricing ? { ...payload, pricing } : payload;
+  };
   // Coalesce release checks across tabs and users; network failure is cached briefly, not reported as up-to-date.
   let releaseCache: { expires: number; value: Row } | null = null;
   let releasePending: Promise<Row> | null = null;
-  return {
+  const service = {
     async sessions() {
       const sessions = (dependencies.listSessions?.() || []).slice();
       const results: Row[] = [];
@@ -157,17 +281,35 @@ export function createTokenMonitorService(
                 modelUsage: snapshot.modelUsage,
               };
             }
-            if (!['codex', 'claude'].includes(session.provider) || !session.jsonl_path) throw new Error('unavailable');
-            const history = await readSessionHistory(session.session_id, session.jsonl_path, session.provider);
-            const events = session.provider === 'codex' ? parser.parseCodexTranscript(history.projected) : parser.parseClaudeTranscript(history.projected);
-            let cumulative: Tokens | null = null;
-            if (session.provider === 'codex') for (const line of history.projected.split('\n')) {
-              if (!line) continue;
-              const row = JSON.parse(line); if (row.payload?.info?.total_token_usage) cumulative = codexTokens(row.payload.info.total_token_usage);
+            if (!['codex', 'claude'].includes(session.provider)) throw new Error('unavailable');
+            if (!session.jsonl_path) {
+              if (session.provider === 'codex') {
+                const fallback = await readCodexCaptureFallback(session.session_id, base.configuredModel);
+                if (fallback.reportedModels.length > 0) {
+                  return {
+                    ...base,
+                    status: 'ok',
+                    recordedModels: [],
+                    reportedModels: fallback.reportedModels,
+                    returnedModel: fallback.returnedModel,
+                    totals: null,
+                    totalsScope: 'session',
+                    speed: null,
+                    timedOutputTokens: 0,
+                    timedDurationMs: 0,
+                    modelUsage: [],
+                  };
+                }
+              }
+              throw new Error('unavailable');
             }
-            const usage = events.filter(event => event.kind === 'turn' && event.tokens);
+            const history = await readSessionHistory(session.session_id, session.jsonl_path, session.provider);
+            const { usage, cumulative } = parseProjectedHistory(history, session.provider);
             const totals = cumulative || (usage.length ? sumTokens(usage) : null);
             const turns = history.timedTurns.length ? history.timedTurns : untimedFallbackTurns(usage);
+            if (session.provider === 'claude' && totals) {
+              totals.reasoning = turns.reduce((sum, turn) => sum + (turn.reasoningTokens ?? 0), 0);
+            }
             const attribution = buildSessionModelUsage({
               totals,
               turns,
@@ -194,13 +336,13 @@ export function createTokenMonitorService(
       }
       const { models, summary } = aggregateGlobalModelUsage(results);
       const thinkTranslate = await dependencies.readThinkTranslate?.().catch(() => undefined);
-      return {
+      return withPricing({
         sessions: results,
         models,
         summary,
         ...(thinkTranslate ? { thinkTranslate } : {}),
         checkedAt: Date.now(),
-      };
+      }, results);
     },
     async updates() {
       if (releaseCache && releaseCache.expires > Date.now()) return releaseCache.value;
@@ -208,33 +350,27 @@ export function createTokenMonitorService(
       releasePending = (async () => {
         const checkedAt = Date.now();
         let value: Row;
+        let cacheMs = 6 * HOUR_MS;
         try {
-          const url = 'https://api.github.com/repos/Javis603/token-monitor/releases/latest';
-          const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'mintcli-token-monitor' };
-          let body: Row;
-          try {
-            const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000), redirect: 'error' });
-            if (!response.ok) throw new Error('release check failed');
-            body = await response.json() as Row;
-          } catch (error) {
-            if (!process.env.HTTPS_PROXY && !process.env.https_proxy && !process.env.ALL_PROXY && !process.env.all_proxy) throw error;
-            // Only public release metadata uses this fallback when the configured proxy is unavailable.
-            const dispatcher = new Agent();
-            try {
-              const response = await directFetch(url, { dispatcher, headers, signal: AbortSignal.timeout(5000), redirect: 'error' });
-              if (!response.ok) throw new Error('release check failed');
-              body = await response.json() as Row;
-            } finally { await dispatcher.destroy(); }
-          }
+          const body = await readUpstreamJson(`${UPSTREAM_API}/releases/latest`);
           const latestVersion = typeof body.tag_name === 'string' ? body.tag_name.replace(/^v/, '') : '';
           if (!/^\d+\.\d+\.\d+(?:[-+].*)?$/.test(latestVersion)) throw new Error('invalid release');
           const a = latestVersion.split('.').map(Number), b = provenance.version.split('.').map(Number);
           const newer = a[0] > b[0] || a[0] === b[0] && (a[1] > b[1] || a[1] === b[1] && a[2] > b[2]);
-          value = { checkedAt, installedVersion: provenance.version, latestVersion, updateAvailable: newer, status: 'ok', url: provenance.repository + '/releases/latest' };
+          // Releases that only touch the desktop app leave the bundled parser byte-identical,
+          // so clients remind only when a parser input changed or that cannot be ruled out.
+          const parser = newer ? await changedParserInputs(String(body.tag_name)) : { files: [], retry: false };
+          if (parser.retry) cacheMs = RETRY_MS;
+          value = {
+            checkedAt, installedVersion: provenance.version, latestVersion, updateAvailable: newer,
+            parserChanged: parser.files ? parser.files.length > 0 : null, parserChangedFiles: parser.files ?? [],
+            status: 'ok', url: provenance.repository + '/releases/latest',
+          };
         } catch {
-          value = { checkedAt, installedVersion: provenance.version, latestVersion: null, updateAvailable: false, status: 'unavailable', url: provenance.repository + '/releases' };
+          cacheMs = RETRY_MS;
+          value = { checkedAt, installedVersion: provenance.version, latestVersion: null, updateAvailable: false, parserChanged: null, parserChangedFiles: [], status: 'unavailable', url: provenance.repository + '/releases' };
         }
-        releaseCache = { value, expires: Date.now() + (value.status === 'ok' ? 6 * 3600000 : 300000) };
+        releaseCache = { value, expires: Date.now() + cacheMs };
         return value;
       })().finally(() => { releasePending = null; });
       return releasePending;
@@ -246,11 +382,22 @@ export function createTokenMonitorService(
         const native = await readAntigravityMonitor(session);
         return { sessionId, status: 'ok', models: native.replyModels };
       }
-      if (!['codex', 'claude'].includes(session.provider) || !session.jsonl_path) return { sessionId, status: 'unavailable', models: [] };
+      if (!['codex', 'claude'].includes(session.provider)) return { sessionId, status: 'unavailable', models: [] };
+      if (!session.jsonl_path) {
+        if (session.provider === 'codex') {
+          const fallback = await readCodexCaptureFallback(sessionId, session.model || null);
+          if (fallback.replyModels.length > 0) return { sessionId, status: 'ok', models: fallback.replyModels };
+        }
+        return { sessionId, status: 'unavailable', models: [] };
+      }
       try { return { sessionId, status: 'ok', models: (await readSessionHistory(sessionId, session.jsonl_path, session.provider)).replyModels }; }
       catch { return { sessionId, status: 'unavailable', models: [] }; }
     },
     async snapshot(sessionId: string) {
+      const result = await service.sessionSnapshot(sessionId) as Row;
+      return withPricing(result, [result]);
+    },
+    async sessionSnapshot(sessionId: string) {
       const session = dependencies.getSession(sessionId);
       if (!session) throw new AppError('Session not found', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
       const base = { sessionId, provider: session.provider, configuredModel: session.model || null, checkedAt: Date.now(), returnedModel: null as string | null };
@@ -258,8 +405,34 @@ export function createTokenMonitorService(
         try { return await readAntigravityMonitor({ ...session, session_id: sessionId }); }
         catch { return { ...base, status: 'unavailable', reason: 'AGY 原始记录暂不可读，稍后重试', replies: [], usage: [], totals: null, speed: null, latestSpeed: null, timedOutputTokens: 0, timedDurationMs: 0, modelUsage: [], limited: false, alerts: [] }; }
       }
-      if (!['codex', 'claude'].includes(session.provider) || !session.jsonl_path) {
+      if (!['codex', 'claude'].includes(session.provider)) {
         return { ...base, status: 'unavailable', reason: '此提供商尚未提供可读取的原始回复与用量记录', replies: [], usage: [], totals: null, speed: null, latestSpeed: null, timedOutputTokens: 0, timedDurationMs: 0, modelUsage: [], limited: false, alerts: [] };
+      }
+      if (!session.jsonl_path) {
+        if (session.provider === 'codex') {
+          const fallback = await readCodexCaptureFallback(sessionId, base.configuredModel);
+          if (fallback.reportedModels.length > 0) {
+            return {
+              ...base,
+              returnedModel: fallback.returnedModel,
+              reportedModels: fallback.reportedModels,
+              recordedModels: [],
+              status: 'unavailable',
+              reason: '本地会话转录路径缺失，已从响应捕获记录恢复真实返回模型（无正文与 token 计数）',
+              replies: [],
+              usage: [],
+              totals: null,
+              speed: null,
+              latestSpeed: null,
+              timedOutputTokens: 0,
+              timedDurationMs: 0,
+              modelUsage: [],
+              limited: false,
+              alerts: [],
+            };
+          }
+        }
+        return { ...base, status: 'unavailable', reason: '原始记录尚未生成或暂不可读，稍后自动重试', replies: [], usage: [], totals: null, speed: null, latestSpeed: null, timedOutputTokens: 0, timedDurationMs: 0, modelUsage: [], limited: false, alerts: [] };
       }
       let content: string, limited: boolean;
       try {
@@ -295,8 +468,7 @@ export function createTokenMonitorService(
           : row.type === 'monitor_response' ? payload : null;
         if (!message) continue;
         // A turn_context.model is the requested model. Only response records may establish returnedModel.
-        const observed = newestCaptured.find(record => record.kind === 'response' && record.itemIds?.includes(message.id))
-          || newestCaptured.find(record => Date.parse(record.timestamp) <= Date.parse(row.timestamp));
+        const observed = newestCaptured.find(record => record.kind === 'response' && record.itemIds?.includes(message.id));
         const model = typeof message.model === 'string' && message.model.trim() && message.model.length <= 256
           ? message.model : observed?.model || null;
         base.returnedModel = model;
@@ -320,16 +492,22 @@ export function createTokenMonitorService(
       const latestReply = [...replies.values()].at(-1);
       if (latestCapture && (!latestReply || Date.parse(latestCapture.timestamp) >= Date.parse(latestReply.timestamp))) base.returnedModel = latestCapture.model;
       const history = await readSessionHistory(sessionId, session.jsonl_path, session.provider).catch(() => null);
-      const events = session.provider === 'codex' ? parser.parseCodexTranscript(history?.projected || content) : parser.parseClaudeTranscript(history?.projected || content);
-      if (history && session.provider === 'codex') for (const line of history.projected.split('\n')) {
-        if (!line) continue;
-        const row = JSON.parse(line); if (row.payload?.info?.total_token_usage) cumulative = codexTokens(row.payload.info.total_token_usage);
+      let usage: UsageEvent[];
+      if (history) {
+        const memoized = parseProjectedHistory(history, session.provider);
+        usage = memoized.usage;
+        if (memoized.cumulative) cumulative = memoized.cumulative;
+      } else {
+        const events = session.provider === 'codex' ? parser.parseCodexTranscript(content) : parser.parseClaudeTranscript(content);
+        usage = events.filter(event => event.kind === 'turn' && event.tokens);
       }
-      const usage = events.filter(event => event.kind === 'turn' && event.tokens);
       const totals = cumulative || (usage.length ? sumTokens(usage) : null);
       const recordedModels = history?.recordedModels || [];
       const reportedModels = history?.reportedModels || [];
       const timedTurns = history?.timedTurns.length ? history.timedTurns : untimedFallbackTurns(usage);
+      if (session.provider === 'claude' && totals) {
+        totals.reasoning = timedTurns.reduce((sum, turn) => sum + (turn.reasoningTokens ?? 0), 0);
+      }
       const attribution = buildSessionModelUsage({
         totals,
         turns: timedTurns,
@@ -337,12 +515,15 @@ export function createTokenMonitorService(
         reportedModels,
         configuredModel: base.configuredModel,
       });
+      const reasoningTokens = session.provider === 'claude' && timedTurns.length && timedTurns.every(turn => turn.reasoningTokens != null)
+        ? timedTurns.reduce((sum, turn) => sum + (turn.reasoningTokens ?? 0), 0) : null;
       const alerts = lastError ? [lastError] : [];
       if (replies.size && !usage.length && !cumulative) alerts.push('回复记录未包含 token 用量；接口或 CLI 可能需要更新，请检查协议与版本');
       return {
         ...base,
         status: 'ok',
         replies: [...replies.values()].slice(-30).reverse(),
+        reasoningTokens,
         usage: timedTurns.slice(-60).reverse(),
         totals,
         speed: attribution.speed,
@@ -358,6 +539,7 @@ export function createTokenMonitorService(
       };
     },
   };
+  return service;
 }
 /** Used by the token-monitor routes for the current server instance. */
 export const tokenMonitorService = createTokenMonitorService();

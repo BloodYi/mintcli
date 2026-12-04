@@ -138,12 +138,13 @@ def build_translation_prompt(text: str, target_lang: str = DEFAULT_TARGET_LANG) 
     lang_code = normalize_target_lang(target_lang)
     lang_label = _LANG_LABELS.get(lang_code, lang_code)
     return (
-        f"You are a precise technical translator. Translate the following AI thinking/reasoning text into {lang_label}.\n"
+        f"You are a precise technical translator. Translate the following AI thinking/reasoning or reply text into {lang_label}.\n"
         "Strict rules:\n"
         "1. Output ONLY the translated text itself. Do NOT add any preamble, explanation, notes, or surrounding quotes.\n"
-        "2. Preserve all code blocks, inline code, file paths, CLI commands, identifiers, symbol names, URLs, and exact log/error quotes verbatim.\n"
-        "3. Preserve paragraph breaks, bullet lists, and Markdown formatting.\n"
-        "4. Do NOT call any tools, do NOT read/write any files, and do NOT answer or continue the reasoning — only translate it.\n\n"
+        "2. Translate ALL natural-language text, including English sentences, phrases and common technical words mixed into text that is already partly in the target language. Keep in the original only proper nouns (names of products, companies, people, models, libraries, tools and projects, e.g. Claude Code, React, GitHub).\n"
+        "3. Preserve all code blocks, inline code, file paths, CLI commands, identifiers, symbol names, URLs, and exact log/error quotes verbatim.\n"
+        "4. Preserve paragraph breaks, bullet lists, and Markdown formatting.\n"
+        "5. Do NOT call any tools, do NOT read/write any files, and do NOT answer or continue the reasoning — only translate it.\n\n"
         "Text to translate:\n"
         f"{text}"
     )

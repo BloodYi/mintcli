@@ -170,18 +170,13 @@
   "appearanceSettings": {
     "animatedThemes": {
       "title": "Dynamic Theme Backdrops",
-      "bella": "Bella · 2026 Adventure Dynamic Theme",
-      "mygo": "MyGO!!!!! · Dynamic Theme",
       "builtinReady": "Built-in Bilibili-style header & dock artwork (optional image/video override)",
-      "useTheme": "Use theme",
-      "activeTheme": "Active",
       "restoreBuiltin": "Reset",
       "import": "Custom media",
       "replace": "Replace media",
       "importing": "Saving backdrop…",
       "importFailed": "Failed to save. Choose a PNG/JPG/WebP/GIF/MP4/WebM file under 64 MB.",
       "localStorage": "Dynamic header artwork and glow apply automatically; custom media stays in this browser.",
-      "appearanceLabel": "Dynamic theme appearance",
       "intensityLabel": "Backdrop brightness",
       "intensity": {
         "standard": "Standard",
@@ -207,6 +202,7 @@
     },
     "companion": {
       "title": "Desk Companion (Live Progress)",
+      "modeLabel": "Display",
       "description": "Show a compact desk companion above the composer for Antigravity, Codex, and Claude Code",
       "dynamic": "Animated",
       "static": "Themed Static",
@@ -221,7 +217,8 @@
       "description": "Choose a light or dark appearance, or follow your operating system",
       "light": "Light",
       "dark": "Dark",
-      "system": "Follow the system appearance"
+      "system": "Follow the system appearance",
+      "auto": "Auto"
     },
     "projectSorting": {
       "label": "Project Sorting",
@@ -660,8 +657,8 @@
       "fastUpdating": "Updating…",
       "fastUpdate": "Update and adapt",
       "fastSync": "Sync adaptation",
-      "translation": "Thinking translation",
-      "translationDescription": "Automatically translate thinking. Manual translation is available from each thinking block.",
+      "translation": "Auto translation",
+      "translationDescription": "Automatically translate thinking and replies from every CLI, keeping proper nouns as-is. Each thinking block and reply also has a translate button.",
       "translationSettings": "Translation account and model",
       "translationAccount": "Translation account",
       "translationActiveAccount": "Follow the active account",
@@ -672,10 +669,8 @@
       "claudeDescription": "Use Claude Code to run tools with an Antigravity model."
     },
     "title": "Plugins",
-    "description": "Extend the interface with custom plugins. Install from git or drop a folder in ~/.claude-code-ui/plugins/",
     "installPlaceholder": "https://github.com/user/my-plugin",
     "installButton": "Install",
-    "installing": "Installing…",
     "securityWarning": "Only install plugins whose source code you have reviewed or from authors you trust.",
     "scanningPlugins": "Scanning plugins…",
     "noPluginsInstalled": "No plugins installed",
@@ -690,92 +685,9 @@
     "installFailed": "Installation failed",
     "uninstallFailed": "Uninstall failed",
     "toggleFailed": "Toggle failed",
-    "starterPluginLabel": "Starter Plugin",
-    "starter": "Starter",
-    "docs": "Docs",
-    "sections": {
-      "officialTitle": "Official Plugins",
-      "officialDescription": "Maintained by the mintcli team and ready for direct install.",
-      "unofficialTitle": "Other Plugins",
-      "unofficialDescription": "Unofficial plugins and integrations from other users. Review the source before installing."
-    },
-    "starterPlugin": {
-      "name": "Project Stats",
-      "badge": "starter",
-      "description": "File counts, lines of code, file-type breakdown, and recent activity for your project.",
-      "install": "Install"
-    },
-    "terminalPlugin": {
-      "name": "Terminal",
-      "badge": "official",
-      "description": "Integrated terminal with full shell access directly within the interface.",
-      "install": "Install"
-    },
-    "scheduledPromptPlugin": {
-      "name": "Scheduled Prompts",
-      "badge": "unofficial",
-      "description": "Schedule workspace prompts, review run history, and manage recurring local tasks.",
-      "install": "Install"
-    },
-    "prismCloudCLI": {
-      "name": "PRISM mintcli",
-      "badge": "unofficial",
-      "description": "Session intelligence for Claude Code, inside mintcli. See why your sessions are burning tokens without leaving the browser.",
-      "install": "Install"
-    },
-    "sessionManagerPlugin": {
-      "name": "Sessions",
-      "badge": "unofficial",
-      "description": "View, manage, and kill active Claude Code sessions.",
-      "install": "Install"
-    },
-    "tokenCostCalculatorPlugin": {
-      "name": "Token Cost Calculator",
-      "badge": "unofficial",
-      "description": "Calculate API costs from model prices and token usage, with preset model pricing support.",
-      "install": "Install"
-    },
-    "taskQueuePlugin": {
-      "name": "Task Queue",
-      "badge": "unofficial",
-      "description": "Task queue dashboard to view, filter, and launch agent tasks.",
-      "install": "Install"
-    },
-    "githubIssuesBoardPlugin": {
-      "name": "GitHub Issues Board",
-      "badge": "unofficial",
-      "description": "Kanban board for GitHub Issues with bidirectional TaskMaster sync and /github-task CLI skill auto-install",
-      "install": "Install"
-    },
-    "claudeUsagePlugin": {
-      "name": "Claude Usage",
-      "badge": "unofficial",
-      "description": "Track live Claude Code plan limits and explore 30-day token and cost history.",
-      "install": "Install"
-    },
-    "codexUsagePlugin": {
-      "name": "Codex Usage",
-      "badge": "unofficial",
-      "description": "Track live Codex plan limits, reset timing, and 30-day account token activity.",
-      "install": "Install"
-    },
-    "glmUsagePlugin": {
-      "name": "GLM Usage",
-      "badge": "unofficial",
-      "description": "Track live GLM/Zhipu coding-plan quotas and 30-day token history.",
-      "install": "Install"
-    },
-    "agentMonitorPlugin": {
-      "name": "Agent Monitor",
-      "badge": "unofficial",
-      "description": "See background subagents and shells that keep running after a chat ends, and stop them.",
-      "install": "Install"
-    },
-    "morePlugins": "More",
     "enable": "Enable",
     "disable": "Disable",
     "installAriaLabel": "Plugin git repository URL",
-    "tab": "tab",
     "runningStatus": "running"
   },
   "skillsPage": {
@@ -947,11 +859,6 @@
     "loadingServers": "Loading MCP servers...",
     "configCwd": "Cwd",
     "configEnvVars": "Env Vars"
-  },
-  "mcpTeamCard": {
-    "title": "Team MCP Configs",
-    "description": "Share MCP server configurations across your team. Everyone stays in sync automatically.",
-    "proLink": "Available with mintcli Pro"
   },
   "mcpServersAddErrors": {
     "loadFailedProvider": "Failed to load {{provider}} MCP servers",

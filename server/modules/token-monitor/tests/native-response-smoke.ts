@@ -40,5 +40,5 @@ try {
 } finally {
   await capture.close(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
   await rm(home, { recursive: true, force: true });
-  await rm(path.join(os.homedir(), '.claude-code-ui/token-monitor', 'native-smoke-' + process.pid + '.jsonl'), { force: true });
+  await rm(path.join(os.homedir(), '.mintcli/token-monitor', 'native-smoke-' + process.pid + '.jsonl'), { force: true });
 }

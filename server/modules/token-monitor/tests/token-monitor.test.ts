@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { mkdtemp, writeFile, rm, mkdir, appendFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,15 +59,59 @@ test('unknown sessions reject without reading caller supplied paths', async () =
   await assert.rejects(service.snapshot('../../etc/passwd'), { code: 'SESSION_NOT_FOUND' });
 });
 
+/** Serves the latest release and the pinned-commit compare from one mocked GitHub API. */
+function mockUpstream(t: TestContext, compare: (url: string) => Response) {
+  const urls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const url = input instanceof Request ? input.url : String(input); urls.push(url);
+    if (url.endsWith('/releases/latest')) return Response.json({ tag_name: 'v1.0.0', html_url: 'https://untrusted.invalid' });
+    return compare(url);
+  });
+  return urls;
+}
+
 test('upstream release checks coalesce and compare semantic versions instead of strings', async t => {
-  let calls = 0;
-  t.mock.method(globalThis, 'fetch', async () => { calls++; return Response.json({ tag_name: 'v1.0.0', html_url: 'https://untrusted.invalid' }); });
+  const urls = mockUpstream(t, () => Response.json({ status: 'ahead', files: [{ filename: 'src/electron/main.js' }] }));
   const service = createTokenMonitorService();
   const [a, b] = await Promise.all([service.updates(), service.updates()]);
   assert.equal(a.updateAvailable, true);
   assert.equal(b.latestVersion, '1.0.0');
-  assert.equal(calls, 1);
+  assert.equal(urls.length, 2);
+  assert.match(urls[1], /\/compare\/[0-9a-f]{40}\.\.\.v1\.0\.0\?per_page=1$/);
   assert.equal(a.url, 'https://github.com/Javis603/token-monitor/releases/latest');
+});
+
+test('a newer release reminds only when a bundled parser input changed', async t => {
+  mockUpstream(t, () => Response.json({ status: 'ahead', files: [{ filename: 'src/electron/main.js' }, { filename: 'docs/x.md' }] }));
+  const unchanged = await createTokenMonitorService().updates();
+  assert.equal(unchanged.updateAvailable, true);
+  assert.equal(unchanged.parserChanged, false);
+  assert.deepEqual(unchanged.parserChangedFiles, []);
+  t.mock.restoreAll();
+
+  mockUpstream(t, () => Response.json({ status: 'ahead', files: [
+    { filename: 'src/shared/sessionDetail.js' },
+    { filename: 'src/shared/renamed.js', previous_filename: 'src/shared/config.js' },
+  ] }));
+  const changed = await createTokenMonitorService().updates();
+  assert.equal(changed.parserChanged, true);
+  assert.deepEqual(changed.parserChangedFiles, ['src/shared/config.js', 'src/shared/sessionDetail.js']);
+});
+
+test('a parser change that cannot be ruled out stays a reminder', async t => {
+  const unprovable = [
+    () => Response.json({ status: 'diverged', files: [] }),
+    () => Response.json({ status: 'ahead', files: Array.from({ length: 300 }, (_, i) => ({ filename: `src/electron/${i}.js` })) }),
+    () => new Response('rate limited', { status: 403 }),
+  ];
+  for (const compare of unprovable) {
+    mockUpstream(t, compare);
+    const result = await createTokenMonitorService().updates();
+    assert.equal(result.status, 'ok');
+    assert.equal(result.updateAvailable, true);
+    assert.equal(result.parserChanged, null);
+    t.mock.restoreAll();
+  }
 });
 
 test('history includes archived conversations and distinguishes requested from response models', async () => {
@@ -190,7 +234,7 @@ test('Claude model index retains block aliases while excluding private content a
 test('live captured ids gain model labels before transcript replies flush, including same-ms captures', async () => {
   const id = randomUUID();
   const { service, dispose } = await fixture('codex', [{type:'turn_context',timestamp:'2026-01-01T00:00:00Z',payload:{model:'live-request'}}]);
-  const file = path.join(os.homedir(), '.claude-code-ui/token-monitor', id + '.jsonl');
+  const file = path.join(os.homedir(), '.mintcli/token-monitor', id + '.jsonl');
   await mkdir(path.dirname(file), {recursive:true});
   const capture = (item: string) => JSON.stringify({kind:'response',turnId:'turn',timestamp:'2026-01-01T00:00:01Z',model:'live-returned',itemIds:[item]}) + '\n';
   try {
@@ -210,4 +254,19 @@ test('live captured ids gain model labels before transcript replies flush, inclu
     } finally { await claude.dispose(); }
 
   } finally { await dispose(); await rm(file, {force:true}); }
+});
+
+test('Claude preserves missing, zero and measured reasoning without changing output totals', async () => {
+  for (const reasoning of [undefined, 0, 5]) {
+    const { service, dispose } = await fixture('claude', [{ type: 'assistant', uuid: 'one', message: {
+      id: 'one', model: 'opus', content: [], usage: { input_tokens: 10, output_tokens: 8, reasoning_output_tokens: reasoning },
+    } }]);
+    try {
+      const snapshot = await service.snapshot('claude-reasoning');
+      assert.ok('reasoningTokens' in snapshot);
+      assert.equal(snapshot.reasoningTokens, reasoning ?? null);
+      assert.equal(snapshot.usage[0].reasoningTokens, reasoning ?? null);
+      assert.equal(snapshot.totals?.total, 18);
+    } finally { await dispose(); }
+  }
 });

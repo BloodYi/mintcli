@@ -9,6 +9,9 @@ import { formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/
 import { ToolRenderer, ToolErrorDisplay, SubagentPanel, WorkflowPanel, shouldHideToolResult } from '@/modules/chat/tools';
 import { LLMProviderLogo } from '@/shared/ui';
 import { ThinkingTranslateBlock } from '@/modules/chat/transcript/ThinkingTranslateBlock';
+import { TranslateToggleButton } from '@/modules/chat/transcript/TranslateToggleButton';
+import { useSeenInViewport } from '@/modules/chat/hooks/useSeenInViewport';
+import { useAutoTranslateEnabled, useTextTranslation } from '@/modules/chat/hooks/useTextTranslation';
 import ChatMessageImages from '@/modules/chat/transcript/ChatMessageImages';
 import ChatMessageFiles from '@/modules/chat/transcript/ChatMessageFiles';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
@@ -91,6 +94,25 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
     !isCommandOrFileEditToolResponse &&
     !message.isThinking;
 
+  // Reply translation: same toggle, cache and auto rules as thinking blocks.
+  const trimmedReply = formattedMessageContent.trim();
+  const isTranslatableReply = message.type === 'assistant' &&
+    !message.isThinking &&
+    !message.isToolUse &&
+    !message.isLocalCommandStdout &&
+    !message.isCompactSummary &&
+    !message.isTaskNotification &&
+    !(/^[[{]/.test(trimmedReply) && /[\]}]$/.test(trimmedReply));
+  const autoTranslate = useAutoTranslateEnabled();
+  const replySeen = useSeenInViewport(messageRef, autoTranslate && isTranslatableReply && !isExporting);
+  const replyTranslation = useTextTranslation(isTranslatableReply ? formattedMessageContent : '', {
+    autoEnabled: autoTranslate,
+    ready: replySeen && !message.isStreaming && !isExporting,
+  });
+  const displayedReply = replyTranslation.showingTranslation && replyTranslation.translated
+    ? replyTranslation.translated
+    : formattedMessageContent;
+  const shouldShowReplyTranslate = shouldShowAssistantCopyControl && isTranslatableReply && !message.isStreaming;
 
   const formattedTime = useMemo(() => new Date(message.timestamp).toLocaleTimeString(), [message.timestamp]);
   const shouldHideThinkingMessage = Boolean(message.isThinking && !showThinking);
@@ -444,12 +466,24 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   // Normal rendering for non-JSON content
                   // One component for both states on purpose: swapping element
                   // types here remounted the whole reply the instant it finished.
+                  // The translate toggle floats top-right, like the one on thinking blocks.
+                  // The `&&` slot keeps StreamingMarkdown at the same child position.
                   return message.type === 'assistant' ? (
-                    <StreamingMarkdown
-                      content={content}
-                      isStreaming={Boolean(message.isStreaming)}
-                      className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert"
-                    />
+                    <>
+                      {shouldShowReplyTranslate && (
+                        <div className="float-right mb-1 ml-3">
+                          <TranslateToggleButton state={replyTranslation} subject="回复内容" />
+                        </div>
+                      )}
+                      {shouldShowReplyTranslate && replyTranslation.error && (
+                        <p className="mb-2 text-xs text-red-500">{replyTranslation.error}</p>
+                      )}
+                      <StreamingMarkdown
+                        content={isTranslatableReply ? displayedReply : content}
+                        isStreaming={Boolean(message.isStreaming)}
+                        className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert"
+                      />
+                    </>
                   ) : (
                     <div className="whitespace-pre-wrap">
                       {content}
@@ -468,10 +502,13 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             {(shouldShowAssistantCopyControl || !isGrouped) && (
               <div className="mt-1 flex w-full items-center gap-2 text-[11px] text-gray-400 dark:text-gray-500">
                 {shouldShowAssistantCopyControl && (
-                  <MessageCopyControl content={assistantCopyContent} messageType="assistant" />
+                  <MessageCopyControl
+                    content={replyTranslation.showingTranslation ? displayedReply : assistantCopyContent}
+                    messageType="assistant"
+                  />
                 )}
                 {shouldShowAssistantCopyControl && (
-                  <MessageSpeakControl content={assistantCopyContent} />
+                  <MessageSpeakControl content={replyTranslation.showingTranslation ? displayedReply : assistantCopyContent} />
                 )}
                 {/* Which model actually answered, as the provider recorded it
                     on this row. Provenance rather than an affordance, so unlike

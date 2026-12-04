@@ -1,3 +1,4 @@
+import { ChevronRight } from 'lucide-react';
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api, readApiJson } from '@/shared/api';
@@ -50,7 +51,7 @@ function timestampKey(value: string | number | Date) {
   return Number.isFinite(time) ? String(time) : '';
 }
 
-/** Used by chat MessageComponent for collapsible, per-reply request/response model annotations. */
+/** Used by chat MessageComponent: a one-line, expandable request/response model annotation under each reply. */
 export function ReplyModelDetails({ sessionId, messageId, timestamp, model, provider }: {
   sessionId: string | null; messageId?: string; timestamp: string | number | Date; model?: string; provider: string;
 }) {
@@ -75,9 +76,16 @@ export function ReplyModelDetails({ sessionId, messageId, timestamp, model, prov
         ? 'CLI'
         : null;
   const channelDetails = [transportLabel, ...(record?.plugins || [])].filter(Boolean);
-  return <details open className="mt-1 w-fit max-w-full text-[11px] text-muted-foreground" aria-label="回复模型信息">
-    <summary className="cursor-pointer select-none">模型信息</summary>
-    <dl className="mt-1 grid min-w-0 gap-0.5 pl-3">
+  // One quiet line per reply; the full request/response evidence stays one click away.
+  const differs = Boolean(reported && reported !== used);
+  const headline = differs ? `${used} → ${reported}` : reported || used;
+  return <details className="group mt-1 w-fit max-w-full text-[11px] text-muted-foreground" aria-label="回复模型信息">
+    <summary className="flex cursor-pointer select-none list-none items-center gap-1 rounded px-0.5 hover:text-foreground [&::-webkit-details-marker]:hidden" title="展开：使用模型、真实返回模型、速度与通道">
+      <ChevronRight aria-hidden="true" className="h-3 w-3 shrink-0 transition-transform group-open:rotate-90" />
+      <span className="min-w-0 truncate font-mono">{headline}</span>
+      {speedLabel && <span className="shrink-0 font-mono text-emerald-700 dark:text-emerald-400">· {speedLabel}{durationLabel ? ` · ${durationLabel}` : ''}</span>}
+    </summary>
+    <dl className="mt-1 grid min-w-0 gap-0.5 pl-4">
       <div className="break-all"><dt className="inline">使用模型：</dt><dd className="inline font-mono">{used}</dd></div>
       <div className="break-all"><dt className="inline">真实返回模型：</dt><dd className="inline font-mono">{real}</dd></div>
       {speedLabel && <div className="break-all"><dt className="inline">生成速度：</dt><dd className="inline font-mono text-emerald-700 dark:text-emerald-400">{speedLabel}{durationLabel ? ` (${durationLabel})` : ''}</dd></div>}

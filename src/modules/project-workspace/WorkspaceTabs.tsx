@@ -52,7 +52,7 @@ const TASKS_TAB: BuiltInTab = {
   icon: ClipboardCheck,
 };
 
-/** Rendered by WorkspaceHeader to show the built-in workspace tabs plus any enabled plugin tabs. */
+/** Rendered by WorkspaceHeader to show the built-in workspace tabs plus the plugin tab currently open, if any. */
 export default function WorkspaceTabs({
   activeTab,
   setActiveTab,
@@ -68,8 +68,9 @@ export default function WorkspaceTabs({
     ...(shouldShowTasksTab ? [TASKS_TAB] : []),
   ];
 
+  // Plugins open from WorkspacePluginsMenu; only the one being viewed appears here, so the bar shows where you are.
   const pluginTabs: PluginTab[] = plugins
-    .filter((p) => p.enabled)
+    .filter((p) => p.enabled && `plugin:${p.name}` === activeTab)
     .map((p) => ({
       kind: 'plugin',
       id: `plugin:${p.name}` as AppTab,

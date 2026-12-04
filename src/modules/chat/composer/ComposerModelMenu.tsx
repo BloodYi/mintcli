@@ -184,13 +184,15 @@ function ComposerModelMenu({
           updateAnchor();
           setIsOpen((current) => !current);
         }}
-        className="flex h-8 max-w-24 shrink-0 items-center gap-1 rounded-lg border border-border/60 bg-muted/40 px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted sm:max-w-60"
+        // Gives way before the monitor button when the composer row is tight
+        // (useComposerRowFit), so the real returned model stays readable.
+        className="flex h-8 min-w-0 max-w-24 shrink-[3] items-center gap-1 rounded-lg border border-border/60 bg-muted/40 px-2 text-xs font-medium text-foreground transition-colors hover:bg-muted sm:max-w-60"
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-label={ariaLabel}
         title={ariaLabel}
       >
-        <span className="truncate">{activeSummary.modelLabel}</span>
+        <span className="truncate" data-composer-shrink="">{activeSummary.modelLabel}</span>
         {activeSummary.showEffortBadge && activeSummary.effortLabel && (
           <span className="hidden shrink-0 text-muted-foreground sm:inline">
             · {activeSummary.effortLabel}

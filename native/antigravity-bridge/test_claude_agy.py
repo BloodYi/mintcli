@@ -477,7 +477,7 @@ export async function* query({ prompt, options }) {
     message: {
       content: [
         { type: 'text', text: 'First step.' },
-        { type: 'tool_use', name: 'Read', input: { file_path: '/opt/cloudcli-candidate/native/antigravity-bridge/app.py' } },
+        { type: 'tool_use', name: 'Read', input: { file_path: '/opt/mintcli/native/antigravity-bridge/app.py' } },
         { type: 'tool_use', name: 'Bash', input: { description: 'Run unit tests', command: 'pytest' } },
       ],
     },
@@ -500,7 +500,7 @@ export async function* query({ prompt, options }) {
         self.assertEqual(deltas, "First step.\n\nSecond step.")
         self.assertEqual(thinking, "step1\n\nstep2")
         self.assertEqual(tools, [
-            "Read: /opt/cloudcli-candidate/native/antigravity-bridge/app.py",
+            "Read: /opt/mintcli/native/antigravity-bridge/app.py",
             "Bash: Run unit tests",
         ])
         self.assertEqual(len(results), 1)
@@ -1189,10 +1189,10 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_output_style_syncs_to_claude_agy_and_orchestrator_while_stripping_auth_overrides(self):
         with tempfile.TemporaryDirectory(prefix="mintcli-style-sync-test-") as tmp:
             root = Path(tmp)
-            cloudcli_root = root / "cloudcli"
-            antigravity_home = cloudcli_root / "antigravity-home"
+            app_root = root / "mintcli"
+            antigravity_home = app_root / "antigravity-home"
             account_home = antigravity_home / "scratch" / ".agy-account-homes" / "acc-1"
-            global_claude = cloudcli_root / ".claude"
+            global_claude = app_root / ".claude"
             project_dir = root / "project"
             project_claude = project_dir / ".claude"
             profile_dir = root / "isolated-profile"

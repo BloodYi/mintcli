@@ -11,6 +11,7 @@ import {
   isBrowserLoadableMediaSrc,
   isVideoPath,
 } from '@/modules/chat/transcript/markdownMedia';
+import { isAppAssetPath } from '@/shared/utils';
 
 type MarkdownImageProps = {
   node?: unknown;
@@ -28,7 +29,7 @@ type LoadedImage = { key: string; url: string | null; failed: boolean };
  */
 function useMarkdownImageSrc(src: string, projectId: string | null): { src: string | null; failed: boolean } {
   const passthrough = isBrowserLoadableMediaSrc(src);
-  const canFetch = Boolean(projectId || api.antigravity?.download || src.includes('/.cloudcli/assets/'));
+  const canFetch = Boolean(projectId || api.antigravity?.download || isAppAssetPath(src));
   // Keyed by what was requested so a src change reads as "loading" until the
   // new fetch settles, without resetting state synchronously in the effect.
   const key = `${projectId ?? ''}:${src}`;

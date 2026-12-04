@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def egress_environment(source: dict[str, str]) -> dict[str, str]:
-    root = Path(os.getenv("MINTCLI_EGRESS_ROOT", "/var/lib/cloudcli/egress"))
+    root = Path(os.getenv("MINTCLI_EGRESS_ROOT", "/var/lib/mintcli/egress"))
     if not (root / "inventory.json").exists() and not (root / "selection.json").exists():
         return source.copy()
     selections = json.loads((root / "selection.json").read_text()) if (root / "selection.json").exists() else {"selections": {}}

@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { antigravityBridge } from '@/modules/antigravity/index.js';
 import {
   buildSessionModelUsage,
@@ -52,8 +56,80 @@ function addTokens(target: MonitorTokens, delta: MonitorTokens): void {
   target.total += delta.total;
 }
 
+let resolvedAgyPaths: { messagesDir: string; sessionDbDir: string } | null = null;
+
+function getAgyStoragePaths(): { messagesDir: string; sessionDbDir: string } {
+  if (resolvedAgyPaths) return resolvedAgyPaths;
+  let messagesDir = process.env.AGY_MESSAGES_DIR?.trim() || '';
+  if (!messagesDir && process.env.ANTIGRAVITY_ENV_FILE) {
+    try {
+      const envContent = readFileSync(process.env.ANTIGRAVITY_ENV_FILE, 'utf8');
+      for (const line of envContent.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('AGY_MESSAGES_DIR=')) {
+          messagesDir = trimmed.slice('AGY_MESSAGES_DIR='.length).trim().replace(/^['"]|['"]$/g, '');
+          break;
+        }
+      }
+    } catch {
+      // Fall back to default home path when env file is absent.
+    }
+  }
+  if (!messagesDir) {
+    messagesDir = path.join(os.homedir(), 'antigravity-home', 'data', 'messages');
+  }
+  const agyHome = path.dirname(path.dirname(messagesDir));
+  resolvedAgyPaths = {
+    messagesDir,
+    sessionDbDir: path.join(agyHome, '.gemini', 'antigravity-cli', 'conversations'),
+  };
+  return resolvedAgyPaths;
+}
+
+type AgyMonitorResult = Awaited<ReturnType<typeof buildAntigravityMonitorSnapshot>>;
+const agyMonitorCache = new Map<string, { key: string; value: AgyMonitorResult }>();
+
+async function computeAgyDiskCacheKey(cid: string, configuredModel: string | null): Promise<string | null> {
+  if (!/^[a-zA-Z0-9._-]{1,120}$/.test(cid)) return null;
+  const { messagesDir, sessionDbDir } = getAgyStoragePaths();
+  try {
+    const msgStat = await stat(path.join(messagesDir, `${cid}.json`));
+    const dbStat = await stat(path.join(sessionDbDir, `${cid}.db`)).catch(() => null);
+    return `${cid}\0${configuredModel || ''}\0${msgStat.size}:${msgStat.mtimeMs}:${dbStat ? `${dbStat.size}:${dbStat.mtimeMs}` : 'none'}`;
+  } catch {
+    return null;
+  }
+}
+
 /** Used by the monitor service to inspect persisted AGY replies and their response evidence. */
 export async function readAntigravityMonitor(session: Row) {
+  const cid = String(session.provider_session_id || session.session_id || '');
+  const configuredModel = (session.model as string | null) || null;
+  const cacheKey = await computeAgyDiskCacheKey(cid, configuredModel);
+  if (cacheKey) {
+    const cached = agyMonitorCache.get(cid);
+    if (cached?.key === cacheKey) {
+      return {
+        ...cached.value,
+        sessionId: session.session_id,
+        provider: session.provider,
+        configuredModel,
+        checkedAt: Date.now(),
+      };
+    }
+  }
+  const built = await buildAntigravityMonitorSnapshot(session);
+  if (cacheKey) {
+    if (agyMonitorCache.size >= 256) {
+      const oldest = agyMonitorCache.keys().next().value;
+      if (oldest !== undefined) agyMonitorCache.delete(oldest);
+    }
+    agyMonitorCache.set(cid, { key: cacheKey, value: built });
+  }
+  return built;
+}
+
+async function buildAntigravityMonitorSnapshot(session: Row) {
   const base = {
     sessionId: session.session_id,
     provider: session.provider,
@@ -75,6 +151,12 @@ export async function readAntigravityMonitor(session: Row) {
   const usage: MonitorTimedUsageEvent[] = [];
   const recorded = new Set<string>();
   const reported = new Set<string>();
+  let snapshotCount = 0;
+  let previousSnapshot: MonitorTokens | null = null;
+  const detail: MonitorTimedUsageEvent[] = [];
+  let cacheBasisKnown = true;
+  let promptRead = 0;
+  let promptBasis = 0;
 
   for (const [index, message] of (data.messages || []).entries()) {
     if (message.role !== 'assistant') continue;
@@ -111,7 +193,8 @@ export async function readAntigravityMonitor(session: Row) {
     const metrics = typeof message.metrics === 'string' ? message.metrics : '';
     const count = (pattern: RegExp) => Number(metrics.match(pattern)?.[1]?.replaceAll(',', '') || 0);
     const durationSeconds = Number(metrics.match(/⏱️\s*(\d+(?:\.\d+)?)s/)?.[1] || 0);
-    const durationMs = durationSeconds > 0 ? Math.round(durationSeconds * 1000) : null;
+    const rawDurationMs = durationSeconds > 0 ? Math.round(durationSeconds * 1000) : null;
+    let effectiveDurationMs: number | null = null;
     let tokensPerSec: number | null = null;
 
     if (/^[\d,]+ tokens/.test(metrics)) {
@@ -123,16 +206,45 @@ export async function readAntigravityMonitor(session: Row) {
         cacheWrite: count(/缓存写入 ([\d,]+)/),
         reasoning: count(/思考 ([\d,]+)/),
       };
-      tokensPerSec = computeTokensPerSec(tokens.output, durationMs);
+      // Legacy AGY print-mode (`snapshot`) reports cumulative output and conversation wall-clock age
+      // since Turn 1 (including inter-turn user idle time) on resumed turns (`snapshotCount >= 1`).
+      // Only Turn 1 (`snapshotCount === 0`) or per-turn ACP/Claude->agy entries measure pure generation time.
+      const isTimedTurn = isPerTurn || snapshotCount === 0;
+      if (!isPerTurn) snapshotCount += 1;
+      effectiveDurationMs = isTimedTurn ? rawDurationMs : null;
+      tokensPerSec = computeTokensPerSec(tokens.output, effectiveDurationMs);
       usage.push({
         kind: isPerTurn ? 'turn' : 'snapshot',
         timestamp,
         tokens,
-        model: base.returnedModel,
+        model: new Set(models).size === 1 ? base.returnedModel : null,
         requestedModel,
-        durationMs,
+        durationMs: effectiveDurationMs,
         tokensPerSec,
       });
+      const entry = usage[usage.length - 1];
+      const step = { ...tokens };
+      let reset = false;
+      if (!isPerTurn && previousSnapshot) {
+        for (const key of Object.keys(step) as Exclude<keyof MonitorTokens, 'cacheWrite1h'>[]) {
+          step[key] -= previousSnapshot[key];
+          if (step[key] < 0) reset = true;
+        }
+      }
+      if (!isPerTurn) previousSnapshot = tokens;
+      // Claude SDK reports uncached input. Other historical transports do not
+      // always specify whether input includes cache reads; preserve unknowns.
+      const separate = transport === 'claude_agy' || step.cacheRead > step.input ||
+        step.total === step.input + step.output + step.cacheRead + step.cacheWrite;
+      const known = !reset && /输入 [\d,]+/.test(metrics) && (separate || step.cacheRead === 0);
+      cacheBasisKnown &&= known;
+      if (known) {
+        promptRead += step.cacheRead;
+        promptBasis += step.input + step.cacheRead + step.cacheWrite;
+      }
+      detail.push({ ...entry, kind: reset ? 'snapshot' : 'turn', tokens: reset ? tokens : step,
+        newInputTokens: known ? step.input : null });
+
     }
 
     replyModels.push({
@@ -140,7 +252,7 @@ export async function readAntigravityMonitor(session: Row) {
       timestamp: String(timestamp),
       requestedModel,
       reportedModel: base.returnedModel,
-      ...(durationMs !== null && tokensPerSec !== null ? { durationMs, tokensPerSec } : {}),
+      ...(effectiveDurationMs !== null && tokensPerSec !== null ? { durationMs: effectiveDurationMs, tokensPerSec } : {}),
       ...(transport ? { transport } : {}),
       ...(plugins.length ? { plugins } : {}),
     });
@@ -187,6 +299,7 @@ export async function readAntigravityMonitor(session: Row) {
       const normalizedTurns: MonitorTimedUsageEvent[] = [];
       let prevSnap = emptyMonitorTokens();
       let latestSnap: MonitorTokens | null = null;
+      let seenSnapshots = 0;
       for (const entry of usage) {
         if (entry.kind === 'snapshot') {
           latestSnap = entry.tokens;
@@ -198,7 +311,15 @@ export async function readAntigravityMonitor(session: Row) {
             reasoning: Math.max(0, entry.tokens.reasoning - prevSnap.reasoning),
             total: Math.max(0, entry.tokens.total - prevSnap.total),
           };
-          normalizedTurns.push({ ...entry, kind: 'turn', tokens: delta });
+          const keepTiming = seenSnapshots === 0;
+          seenSnapshots += 1;
+          normalizedTurns.push({
+            ...entry,
+            kind: 'turn',
+            tokens: delta,
+            durationMs: keepTiming ? entry.durationMs : null,
+            tokensPerSec: keepTiming ? computeTokensPerSec(delta.output, entry.durationMs) : null,
+          });
           prevSnap = entry.tokens;
         } else {
           addTokens(sum, entry.tokens);
@@ -234,7 +355,8 @@ export async function readAntigravityMonitor(session: Row) {
     ...base,
     status: 'ok',
     replies: replies.slice(-30).reverse(),
-    usage: usage.slice(-60).reverse(),
+    cacheReadShare: cacheBasisKnown && promptBasis > 0 ? promptRead / promptBasis : null,
+    usage: detail.slice(-60).reverse(),
     replyModels,
     totals,
     totalsScope,

@@ -106,8 +106,8 @@ function sha256(filePath) {
   });
 }
 
-const platform = mapPlatform(process.env.CLOUDCLI_BUNDLE_PLATFORM || process.platform);
-const arch = mapArch(process.env.CLOUDCLI_BUNDLE_ARCH || process.arch);
+const platform = mapPlatform(process.env.MINTCLI_BUNDLE_PLATFORM || process.platform);
+const arch = mapArch(process.env.MINTCLI_BUNDLE_ARCH || process.arch);
 const version = packageJson.version;
 const bundleName = `mintcli-local-server-${version}-${platform}-${arch}.tar.gz`;
 const bundleRoot = path.join(rootDir, 'release', 'local-server');

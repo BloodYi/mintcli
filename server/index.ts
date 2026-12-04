@@ -15,7 +15,7 @@ import { tokenMonitorRoutes } from './modules/token-monitor/index.js';
 import { githubRoutes } from './modules/github/index.js';
 import { antigravityRoutes } from './modules/antigravity/index.js';
 
-import { AppError, findApplicationRoot, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
+import { AppError, findApplicationRoot, getAppDataDir, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
 import {
     closeSessionsWatcher,
     initializeSessionsWatcher,
@@ -125,7 +125,8 @@ function isAllowedCorsOrigin(origin: string, req: Request): boolean {
     if (configuredCorsOrigins.includes(origin)) {
         return true;
     }
-    if (origin.startsWith('app://') || origin.startsWith('cloudcli://')) {
+    // cloudcli:// is the scheme of desktop builds made before the rename.
+    if (origin.startsWith('app://') || origin.startsWith('mintcli://') || origin.startsWith('cloudcli://')) {
         return true;
     }
     if (origin === 'null') {
@@ -226,7 +227,7 @@ app.use('/api/file-tree', authenticateToken, fileTreeRoutes);
 // Projects API Routes (protected)
 app.use('/api/projects', authenticateToken, projectModuleRoutes);
 
-// Chat attachment upload/serving (global ~/.cloudcli/assets store, protected)
+// Chat attachment upload/serving (global ~/.mintcli/assets store, protected)
 app.use('/api/assets', authenticateToken, assetsRoutes);
 
 // Git API Routes (protected)
@@ -297,7 +298,7 @@ app.use(express.static(path.join(APP_ROOT, 'dist'), {
 // Frontend now uses window.location for WebSocket URLs
 
 // Chat uploads live under /api/assets (server/modules/assets), which stores
-// images and general files in the global ~/.cloudcli/assets folder.
+// images and general files in the global ~/.mintcli/assets folder.
 
 // Serve React app for all other routes (excluding static files)
 app.get('*', (req, res) => {
@@ -352,7 +353,7 @@ const SERVER_PORT = Number.parseInt(process.env.SERVER_PORT || '3001', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 const DISPLAY_HOST = getConnectableHost(HOST);
 const VITE_PORT = process.env.VITE_PORT || 5173;
-const LOCAL_SERVER_MARKER_PATH = path.join(os.homedir(), '.cloudcli', 'local-server.json');
+const LOCAL_SERVER_MARKER_PATH = path.join(getAppDataDir(), 'local-server.json');
 
 function getErrorCode(error: unknown): string | undefined {
     if (typeof error !== 'object' || error === null || !('code' in error)) {
@@ -429,12 +430,12 @@ async function startServer() {
 
             console.log('');
             console.log(terminalTextStyles.dim('═'.repeat(63)));
-            console.log(`  ${terminalTextStyles.bright('CloudCLI Server - Ready')}`);
+            console.log(`  ${terminalTextStyles.bright('mintcli Server - Ready')}`);
             console.log(terminalTextStyles.dim('═'.repeat(63)));
             console.log('');
             console.log(`${terminalTextStyles.info('[INFO]')} Server URL:  ${terminalTextStyles.bright('http://' + DISPLAY_HOST + ':' + SERVER_PORT)}`);
             console.log(`${terminalTextStyles.info('[INFO]')} Installed at: ${terminalTextStyles.dim(appInstallPath)}`);
-            console.log(`${terminalTextStyles.tip('[TIP]')}  Run "cloudcli status" for full configuration details`);
+            console.log(`${terminalTextStyles.tip('[TIP]')}  Run "mintcli status" for full configuration details`);
             console.log('');
 
             // Start watching the projects folder for changes

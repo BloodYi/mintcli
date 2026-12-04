@@ -1,8 +1,9 @@
-import { AlertTriangle, LogIn } from 'lucide-react';
+import { AlertTriangle, LogIn, Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import ProviderCliVersion from '@/modules/settings/tabs/agents-settings/sections/content/ProviderCliVersion';
 import { Badge, Button, LLMProviderLogo } from '@/shared/ui';
+import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
 import type { AgentProvider, ProviderAuthStatus, ProviderAuthSubscriptionOverride } from '@/shared/types';
 
 type AccountContentProps = {
@@ -95,13 +96,24 @@ function SubscriptionOverrideNotice({ override }: SubscriptionOverrideNoticeProp
   );
 }
 
+/** Closes settings and opens the chat's account manager, where every account is added, signed in and switched. */
+function OpenAccountManagerButton({ description }: { description: string }) {
+  return <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/30 p-3">
+    <p className="min-w-0 flex-1 text-sm text-muted-foreground">{description}</p>
+    <button type="button" onClick={() => window.dispatchEvent(new Event(OPEN_ACCOUNT_MANAGER_EVENT))}
+      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90">
+      <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />打开账号管理
+    </button>
+  </div>;
+}
+
 /** Rendered by AgentCategoryContentSection for the "account" category to show sign-in state for one provider. */
 export default function AccountContent({ agent, authStatus, onLogin }: AccountContentProps) {
   const { t } = useTranslation('settings');
   if (agent === 'antigravity') {
     return <div className="space-y-3" aria-label="Antigravity 账户设置">
       <h3 className="font-medium">统一账号管理</h3>
-      <p className="text-sm text-muted-foreground">请回到聊天页，在上方“管理账号”中添加、登录和切换 Antigravity 账号，并查看各账号额度。</p>
+      <OpenAccountManagerButton description="添加、登录和切换 Antigravity 账号，查看各账号额度。" />
       <p role="status" className="text-sm text-muted-foreground">{authStatus.loading ? '正在检查 Antigravity 连接…' : authStatus.authenticated ? `已连接${authStatus.email ? ' · ' + authStatus.email : ''}` : 'Antigravity 尚未连接，请检查原生服务和账号授权。'}</p>
       <ProviderCliVersion key={agent} agent={agent} installedVersion={authStatus.installedVersion ?? null} textClass="text-foreground" subtextClass="text-muted-foreground" />
       <p className="border-t border-border/50 pt-3 text-sm text-muted-foreground">Antigravity 通过原生服务连接；权限、MCP 和技能由原生服务管理。</p>
@@ -112,7 +124,7 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
     return (
       <div className="space-y-3">
         <h3 className="font-medium">统一账号管理</h3>
-        <p className="text-sm text-muted-foreground">请回到聊天页，在上方“管理账号”中添加、登录和切换 Codex、Claude、Cursor、OpenCode、Antigravity 及第三方 API，并查看各账号额度。</p>
+        <OpenAccountManagerButton description="添加、登录和切换 Codex、Claude、Cursor、OpenCode、Antigravity 及第三方 API，查看各账号额度。" />
         {authStatus.authenticated && !authStatus.loading && (
           <p className="text-sm text-muted-foreground">{t('agents.authStatus.loggedInAs', { email: authStatus.email || t('agents.authStatus.authenticatedUser') })}</p>
         )}

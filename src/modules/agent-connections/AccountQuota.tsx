@@ -1,21 +1,37 @@
 import { CodexResetButton } from '@/modules/codex-connections';
 import type { CodexResetCredits } from '@/shared/types';
 import { EgressButton } from '@/modules/egress';
-import { ChevronDown, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, readApiJson } from '@/shared/api';
 import { MonitorButton } from '@/modules/token-monitor';
 import { QuotaWindow } from '@/shared/ui/QuotaWindow';
+import { quotaTone } from '@/shared/utils';
 import { ClaudeResetButton } from '@/modules/agent-connections/ClaudeResetButton';
-type Quota = { resetCredits?: CodexResetCredits | null; connectionId: string; status: string; planType?: string; checkedAt?: number; reason?: string; source?: string; dashboardUrl?: string; windows: { bucket: string; model?: string; type?: string; minutes?: number | null; remainingPercent: number | null; resetsAt: number | null }[] };
+type QuotaWindowData = { bucket: string; model?: string; type?: string; minutes?: number | null; remainingPercent: number | null; resetsAt: number | null };
+type Quota = { resetCredits?: CodexResetCredits | null; connectionId: string; status: string; planType?: string; checkedAt?: number; reason?: string; source?: string; dashboardUrl?: string; windows: QuotaWindowData[] };
+const TYPE_MINUTES: Record<string, number> = { five_hour: 300, daily: 1440, weekly: 10080 };
+/** "5h" / "7d" for the collapsed pill; model-scoped Claude weeks keep their model name. */
+function shortWindowLabel(window: QuotaWindowData): string {
+  const minutes = window.minutes || (window.type ? TYPE_MINUTES[window.type] : undefined);
+  if (minutes) return minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+  const hours = /^(\d+)\s*小时/.exec(window.bucket);
+  if (hours) return `${hours[1]}h`;
+  const days = /^(\d+)\s*天(?:\s*\((.+?)(?:\s+only)?\))?/i.exec(window.bucket);
+  if (days) return days[2] && !/^all models$/i.test(days[2]) ? days[2] : `${days[1]}d`;
+  return window.bucket.length > 8 ? window.bucket.slice(0, 8) + '…' : window.bucket;
+}
 /** Used by AgentConnections. Guards identity across slow quota responses and keeps unavailable values distinct from zero. */
 export function AccountQuota({
   id,
   embedded = false,
+  floating = false,
   showUtilities = !embedded,
 }: {
   id?: string;
   embedded?: boolean;
+  /** Desktop chat: a card floating over the transcript's top-right corner instead of a full-width bar. */
+  floating?: boolean;
   showUtilities?: boolean;
 }) {
   // Keep the user’s compact quota preference across refreshes and account switches.
@@ -48,6 +64,84 @@ export function AccountQuota({
   }
   const groupName = (name: string) => /^Gemini Models$/i.test(name) ? 'Gemini 模型' : /^Claude and GPT models$/i.test(name) ? 'Claude 与 GPT 模型' : name;
   const order = (type?: string) => type === 'weekly' ? 0 : type === 'five_hour' ? 1 : 2;
+  const windowLabel = (window: QuotaWindowData) => window.bucket + (window.minutes ? ` · ${window.minutes >= 1440 ? window.minutes / 1440 + ' 天' : window.minutes / 60 + ' 小时'}` : '');
+  if (floating) {
+    const refresh = () => setRevision(value => value + 1);
+    // right-14 / mt-3 park the card just left of the transcript's sticky export button (h-8, 1rem inset) and level with it.
+    const shell = 'absolute right-14 top-full z-30 mt-3 border border-border/70 bg-background/90 text-xs shadow-[0_14px_36px_-16px_rgba(0,0,0,0.32)] backdrop-blur-md';
+    if (collapsed) {
+      // One entry per agy group (its tightest window) keeps the pill short; other providers show every window.
+      const pills = groups.size
+        ? [...groups].map(([name, windows]) => {
+          const known = windows.map(window => window.remainingPercent).filter((value): value is number => typeof value === 'number');
+          return { key: name, label: /gemini/i.test(name) ? 'Gemini' : /claude/i.test(name) ? 'Claude/GPT' : groupName(name), percent: known.length ? Math.min(...known) : null };
+        })
+        : (current?.windows || []).map((window, index) => ({ key: `${window.bucket}-${index}`, label: shortWindowLabel(window), percent: window.remainingPercent }));
+      return <button
+        type="button"
+        aria-expanded={false}
+        aria-label="展开账号额度"
+        aria-busy={busy}
+        title={current?.checkedAt ? `剩余额度 · 更新于 ${new Date(current.checkedAt).toLocaleTimeString()}` : '剩余额度'}
+        onClick={toggleCollapsed}
+        className={`${shell} flex h-8 items-center gap-3 rounded-full pl-3 pr-1.5 font-semibold transition-colors hover:bg-background`}
+      >
+        {pills.length ? pills.map(pill => {
+          const tone = quotaTone(pill.percent);
+          return <span key={pill.key} className="flex items-center gap-1.5">
+            <span className="text-[10.5px] font-medium text-muted-foreground">{pill.label}</span>
+            <span className={`tabular-nums ${tone.text}`}>{pill.percent === null ? '—' : `${pill.percent}%`}</span>
+            <span aria-hidden="true" className="h-1 w-8 overflow-hidden rounded-full bg-muted"><span className={`block h-full rounded-full ${tone.fill}`} style={{ width: pill.percent === null ? '100%' : `${pill.percent}%` }} /></span>
+          </span>;
+        }) : <span className="font-medium text-muted-foreground">剩余额度</span>}
+        <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 text-muted-foreground" />
+      </button>;
+    }
+    const hasActions = showUtilities || Boolean(id?.startsWith('codex:') || id?.startsWith('claude:'));
+    return <section aria-label="当前账号额度" aria-busy={busy} className={`${shell} w-64 rounded-2xl px-3 pb-2.5 pt-2`}>
+      <div className="flex items-center gap-1.5">
+        <strong className="shrink-0 text-[13px] font-semibold text-foreground">剩余额度</strong>
+        {current?.planType && <span className="min-w-0 truncate rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">{current.planType}</span>}
+        <span className="flex-1" />
+        <button type="button" disabled={busy || !id} aria-label="刷新额度" title="刷新额度" onClick={refresh}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground disabled:opacity-50">
+          <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+        </button>
+        <button type="button" aria-expanded aria-label="收起账号额度" title="收起" onClick={toggleCollapsed}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground">
+          <ChevronUp aria-hidden="true" className="h-4 w-4" />
+        </button>
+      </div>
+      {groups.size > 0 && <div className="mt-1.5 divide-y divide-border/60 border-t border-border/60" aria-label="agy 模型额度分组">
+        {[...groups].map(([name, windows]) => <section key={name} className="pt-2">
+          <h3 className="text-[10.5px] font-medium text-muted-foreground">{groupName(name)}</h3>
+          {[...windows].sort((a, b) => order(a.type) - order(b.type)).map((window, index) => <QuotaWindow key={index} compact
+            label={window.type === 'weekly' ? '每周' : window.type === 'five_hour' ? '5 小时' : window.type === 'daily' ? '每日' : window.bucket}
+            remainingPercent={window.remainingPercent} resetsAt={window.resetsAt} />)}
+        </section>)}
+      </div>}
+      {!groups.size && Boolean(current?.windows.length) && <div className="mt-1.5 divide-y divide-border/60 border-t border-border/60">
+        {current?.windows.map((window, index) => <QuotaWindow key={`${window.bucket}-${index}`} compact label={windowLabel(window)} remainingPercent={window.remainingPercent} resetsAt={window.resetsAt} />)}
+      </div>}
+      {!current?.windows.length && <p role="status" className="mt-2 rounded-lg bg-muted/50 px-2.5 py-2 text-muted-foreground">{current?.reason || (busy ? '正在读取原生额度…' : '请选择账号')}</p>}
+      {/* Normalizes the shared buttons to one chip size; flex-auto (content basis) lets a long reset label wrap to its own full-width row. */}
+      {hasActions && <div
+        data-testid="floating-quota-actions"
+        className="mt-1 flex flex-wrap gap-1.5 border-t border-border/60 pt-2.5 [&>button]:h-7 [&>button]:flex-auto [&>button]:justify-center [&>button]:whitespace-nowrap [&>button]:rounded-lg [&>button]:border-border/70 [&>button]:bg-background [&>button]:px-2 [&>button]:text-[11px] [&>button]:font-medium"
+      >
+        {showUtilities && <EgressButton connectionId={id} />}
+        {showUtilities && <MonitorButton />}
+        {id?.startsWith('codex:') && <CodexResetButton connectionId={id.slice(6)} credits={current?.resetCredits} onReset={refresh} />}
+        {id?.startsWith('claude:') && <ClaudeResetButton accountId={id.slice(7)} revision={revision} onReset={refresh} />}
+      </div>}
+      {(current?.checkedAt || current?.dashboardUrl) && <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
+        {current?.dashboardUrl && ['https://cursor.com/dashboard?tab=usage', 'https://opencode.ai/console'].includes(current.dashboardUrl)
+          ? <a href={current.dashboardUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline underline-offset-2">查看官方额度 ↗</a>
+          : <span />}
+        {current?.checkedAt && <time dateTime={new Date(current.checkedAt).toISOString()} title={current.source}>更新于 {new Date(current.checkedAt).toLocaleTimeString()}</time>}
+      </div>}
+    </section>;
+  }
   if (embedded) {
     const hasProviderReset = Boolean(id?.startsWith('codex:') || id?.startsWith('claude:'));
     return (

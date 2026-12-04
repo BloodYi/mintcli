@@ -1,7 +1,7 @@
 {
   "name": "mintcli",
   "short_name": "mintcli",
-  "description": "mintcli web application",
+  "description": "mintcli — self-hosted workspace for coding agents",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",

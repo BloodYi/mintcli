@@ -3466,7 +3466,7 @@ def _sync_active_account_to_storage() -> None:
 
 ACCOUNT_TIER_TTL_SECONDS = 1800.0
 ACCOUNT_TIER_RETRY_SECONDS = 120.0
-ACCOUNT_TIER_CACHE_VERSION = 2
+ACCOUNT_TIER_CACHE_VERSION = 3
 _tier_cache_lock = threading.Lock()
 _tier_refresh_tasks: dict[str, asyncio.Task] = {}
 _tier_retry_at: dict[str, float] = {}
@@ -3691,12 +3691,15 @@ async def _refresh_account_tier(account_id: str) -> str | None:
             paid_tier = lca.get("paidTier") if isinstance(lca, dict) else None
             paid_id = str(paid_tier.get("id") or "").strip().lower() if isinstance(paid_tier, dict) else ""
             if paid_id and (paid_id == "g1-pro-tier" or ("pro" in paid_id and "ultra" not in paid_id)):
-                fam_url = f"{base_url}/v1internal:fetchAvailableModels"
-                project = lca.get("cloudaicompanionProject") or "aicode-consumers"
+                # Raw fetchAvailableModels returns the whole catalog for every Pro account, so it cannot
+                # tell PaidPro from FreePro; `agy models` lists only the models this account may use.
                 try:
-                    fam = await asyncio.to_thread(_http_post_json, fam_url, access_token, {"project": project}, env)
+                    cli_models = await _fetch_account_models(account_id)
                 except Exception as exc:
-                    logger.debug("fetchAvailableModels failed for %s: %s", account_id, exc)
+                    cli_models = []
+                    logger.debug("agy models failed for %s: %s", account_id, exc)
+                if cli_models:
+                    fam = {"models": {m["id"]: {} for m in cli_models}}
 
             tier = _classify_antigravity_tier(lca, fam)
             if tier:

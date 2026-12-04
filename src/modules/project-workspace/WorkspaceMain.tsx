@@ -79,6 +79,8 @@ function WorkspaceMain({
   const [mobileAccountSlot, setMobileAccountSlot] = useState<HTMLDivElement | null>(null);
   const [mobileToolsSlot, setMobileToolsSlot] = useState<HTMLDivElement | null>(null);
   const [mobileExportSlot, setMobileExportSlot] = useState<HTMLDivElement | null>(null);
+  // Header element the chat's desktop account switcher portals into; set by WorkspaceHeader's callback ref.
+  const [desktopAccountSlot, setDesktopAccountSlot] = useState<HTMLDivElement | null>(null);
   const isMobileAccountOpen = isMobile && mobileAccountOpen;
   const isMobileControlsOpen = isMobile && mobileControlsOpen;
 
@@ -216,6 +218,7 @@ function WorkspaceMain({
         onStartNewSession={isMobile ? handleStartNewSession : undefined}
         onRenameSession={onRenameSession}
         onOpenPlugins={handleOpenPlugins}
+        onDesktopAccountSlotChange={isMobile ? undefined : setDesktopAccountSlot}
       />
 
       {isMobile && (
@@ -251,6 +254,7 @@ function WorkspaceMain({
                 isActive={activeTab === 'chat'}
                 isMobile={isMobile}
                 mobileAccountSlot={isMobile ? mobileAccountSlot : null}
+                desktopAccountSlot={isMobile ? null : desktopAccountSlot}
                 mobileToolsSlot={isMobile ? mobileToolsSlot : null}
                 mobileExportSlot={isMobile ? mobileExportSlot : null}
                 onCloseMobileAccount={isMobile ? handleCloseMobileAccount : undefined}

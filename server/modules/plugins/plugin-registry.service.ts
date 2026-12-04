@@ -2,7 +2,7 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { findApplicationRoot, getModuleDirectory } from '@/shared/index.js';
+import { findApplicationRoot, getAppDataDir, getModuleDirectory } from '@/shared/index.js';
 
 import { spawn } from 'cross-spawn';
 
@@ -10,8 +10,8 @@ import {
   createPluginGitError, createPluginGitSpawnError, getPluginGitSpawnOptions, stopPluginGitOnServerExit,
 } from './plugin-git.service.js';
 
-const PLUGINS_DIR = path.join(os.homedir(), '.claude-code-ui', 'plugins');
-const PLUGINS_CONFIG_PATH = path.join(os.homedir(), '.claude-code-ui', 'plugins.json');
+const PLUGINS_DIR = path.join(getAppDataDir(), 'plugins');
+const PLUGINS_CONFIG_PATH = path.join(getAppDataDir(), 'plugins.json');
 const GITHUB_PLUGIN_DIR = path.join(findApplicationRoot(getModuleDirectory(import.meta.url)), 'plugins', 'github');
 
 const REQUIRED_MANIFEST_FIELDS = ['name', 'displayName', 'entry'];

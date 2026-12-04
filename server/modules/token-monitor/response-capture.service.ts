@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 
 function responseCapturePath(sessionId: string): string {
-  return path.join(os.homedir(), '.claude-code-ui', 'token-monitor', encodeURIComponent(sessionId) + '.jsonl');
+  return path.join(os.homedir(), '.mintcli', 'token-monitor', encodeURIComponent(sessionId) + '.jsonl');
 }
 
 /** Used by Codex runtime to observe response model labels without persisting prompts, headers or reasoning. */

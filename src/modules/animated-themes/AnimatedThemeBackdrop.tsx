@@ -83,7 +83,7 @@ const BUILTIN_PACKS: Record<AnimatedThemeId, { light: ThemePackMedia; dark: Them
         'themes/mygo-dark-i4.png',
       ],
       badge: 'themes/mygo-badge.png',
-      auroraGradient: 'radial-gradient(ellipse 70% 50% at 78% 12%, rgba(51,136,187,0.30), rgba(0,235,255,0.12) 48%, transparent 78%)',
+      auroraGradient: 'radial-gradient(ellipse 70% 50% at 78% 12%, rgba(158,128,121,0.30), rgba(105,89,98,0.18) 48%, transparent 78%)',
     },
   },
 };

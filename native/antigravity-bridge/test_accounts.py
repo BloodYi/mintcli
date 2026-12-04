@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import unittest
@@ -215,6 +216,37 @@ class AccountStorageTests(unittest.TestCase):
                 self.assertEqual(listed[0]["subscription_tier"], "PaidPro")
                 app._remove_tier_cache_entry("alice@example.com")
                 self.assertIsNone(app._list_stored_accounts()[0]["subscription_tier"])
+
+    def test_pro_tier_refresh_uses_cli_model_list(self):
+        # loadCodeAssist says g1-pro-tier for both kinds of Pro; only the CLI model list differs.
+        lca = {"currentTier": {"id": "free-tier"}, "paidTier": {"id": "g1-pro-tier", "name": "Google AI Pro"}}
+        hydrogen = {"id": "gemini-4-hydrogen-high", "name": "Gemini 4 Hydrogen (High)"}
+        opus = {"id": "claude-opus-5-5-high", "name": "Claude Opus 5.5 (High)"}
+        for cli_models, expected in (([hydrogen], "FreePro"), ([hydrogen, opus], "PaidPro"), ([], "Pro")):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                accounts_dir = Path(tmp) / "accounts"
+                accounts_dir.mkdir()
+                (accounts_dir / "pro@example.com.json").write_text(
+                    json.dumps({"token": {"access_token": "tok", "refresh_token": "ref"}})
+                )
+                posted: list[str] = []
+
+                def fake_post(url, *_args, **_kwargs):
+                    posted.append(url.rsplit(":", 1)[-1])
+                    return lca
+
+                async def fake_models(account_id):
+                    self.assertEqual(account_id, "pro@example.com")
+                    return cli_models
+
+                with patch.object(app, "ACCOUNTS_DIR", accounts_dir), patch.object(
+                    app, "_tier_refresh_sem", None
+                ), patch.object(app, "egress_environment", new=lambda env: env), patch.object(
+                    app, "_http_post_json", new=fake_post
+                ), patch.object(app, "_fetch_account_models", new=fake_models):
+                    self.assertEqual(asyncio.run(app._refresh_account_tier("pro@example.com")), expected)
+                    self.assertEqual(app._load_tier_cache()["pro@example.com"]["tier"], expected)
+                self.assertEqual(posted, ["loadCodeAssist"])
 
 
 if __name__ == "__main__":

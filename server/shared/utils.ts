@@ -1463,6 +1463,16 @@ export function findApplicationRoot(startDirectory: string): string {
     : parentDirectory;
 }
 
+/**
+ * The per-user data directory, `~/.mintcli`: chat attachments, plugins and plugin data,
+ * browser profiles, session handoffs and the local-server marker all live under it.
+ * Read at call time from the server's HOME. load-env.ts moves a legacy `~/.mintcli` /
+ * `~/.claude-code-ui` here on startup and leaves symlinks, so stored absolute paths keep resolving.
+ */
+export function getAppDataDir(): string {
+  return path.join(os.homedir(), '.mintcli');
+}
+
 // ---------------------------
 //----------------- MANAGED CLI EXECUTABLES ------------
 /** Used by providers and account services to select only mintcli's isolated CLI installations. */

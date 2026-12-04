@@ -530,10 +530,8 @@
   },
   "pluginSettings": {
     "title": "Eklentiler",
-    "description": "Arayüzü özel eklentilerle genişlet. Git'ten yükle veya ~/.claude-code-ui/plugins/ klasörüne bir dizin bırak.",
     "installPlaceholder": "https://github.com/kullanici/benim-eklentim",
     "installButton": "Yükle",
-    "installing": "Yükleniyor…",
     "securityWarning": "Yalnızca kaynak kodunu incelediğin veya güvendiğin geliştiricilerin eklentilerini yükle.",
     "scanningPlugins": "Eklentiler taranıyor…",
     "noPluginsInstalled": "Yüklü eklenti yok",
@@ -548,26 +546,9 @@
     "installFailed": "Yükleme başarısız",
     "uninstallFailed": "Kaldırma başarısız",
     "toggleFailed": "Açıp kapama başarısız",
-    "starterPluginLabel": "Başlangıç Eklentisi",
-    "starter": "Başlangıç",
-    "docs": "Dokümanlar",
-    "starterPlugin": {
-      "name": "Proje İstatistikleri",
-      "badge": "başlangıç",
-      "description": "Projen için dosya sayıları, kod satırları, dosya türü dağılımı ve son etkinlik.",
-      "install": "Yükle"
-    },
-    "terminalPlugin": {
-      "name": "Terminal",
-      "badge": "resmi",
-      "description": "Arayüzün içinde tam shell erişimiyle entegre terminal.",
-      "install": "Yükle"
-    },
-    "morePlugins": "Daha Fazla",
     "enable": "Etkinleştir",
     "disable": "Devre Dışı Bırak",
     "installAriaLabel": "Eklenti git deposu URL'si",
-    "tab": "sekme",
     "runningStatus": "çalışıyor"
   }
 }

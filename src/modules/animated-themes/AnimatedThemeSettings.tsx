@@ -3,19 +3,21 @@ import { useTranslation } from 'react-i18next';
 
 import type { BackdropIntensity } from '@/modules/animated-themes/context/AnimatedThemesContext';
 import { useAnimatedThemes } from '@/modules/animated-themes/context/useAnimatedThemes';
-import { useTheme, type SkinAppearance } from '@/shared/context/ThemeContext';
+import { useTheme } from '@/shared/context/ThemeContext';
 import type { AnimatedThemeId } from '@/shared/types';
 import { Button } from '@/shared/ui';
 
 const PACKS = ['bella', 'mygo'] as const satisfies readonly AnimatedThemeId[];
 const INTENSITIES: readonly BackdropIntensity[] = ['standard', 'subtle', 'off'];
-const APPEARANCES: readonly SkinAppearance[] = ['light', 'dark', 'system'];
 
-/** Used by AppearanceSettingsTab to configure Bilibili-style dynamic theme modes, brightness, and custom media. */
+/**
+ * Used by AppearanceSettingsTab for what only the dynamic themes have: backdrop intensity and custom media.
+ * Choosing a theme and its light/dark/auto appearance lives in AppearanceThemePicker, not here.
+ */
 export default function AnimatedThemeSettings() {
   const { t } = useTranslation('settings', { keyPrefix: 'appearanceSettings.animatedThemes' });
-  const { t: tTheme } = useTranslation('settings', { keyPrefix: 'appearanceSettings.theme' });
-  const { themeMode, setThemeMode, skinAppearance, setSkinAppearance } = useTheme();
+  const { t: tSkin } = useTranslation('settings', { keyPrefix: 'appearanceSettings.skins' });
+  const { setThemeMode } = useTheme();
   const context = useAnimatedThemes();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -47,19 +49,6 @@ export default function AnimatedThemeSettings() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 id="animated-theme-title" className="text-sm font-semibold text-muted-foreground">{t('title')}</h3>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-border bg-card p-0.5" role="group" aria-label={t('appearanceLabel')}>
-            {APPEARANCES.map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={skinAppearance === mode}
-                onClick={() => setSkinAppearance(mode)}
-                className="rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground aria-pressed:bg-primary/15 aria-pressed:text-primary"
-              >
-                {tTheme(mode)}
-              </button>
-            ))}
-          </div>
           <div className="inline-flex rounded-lg border border-border bg-card p-0.5" role="group" aria-label={t('intensityLabel')}>
             {INTENSITIES.map((level) => (
               <button
@@ -80,25 +69,15 @@ export default function AnimatedThemeSettings() {
       <div className="divide-y divide-border rounded-lg border border-border bg-card">
         {PACKS.map((id) => {
           const custom = customBackdrops[id];
-          const active = themeMode === id;
           return (
             <div key={id} className="flex flex-wrap items-center justify-between gap-2 p-3">
               <div className="min-w-0">
-                <h4 className="text-sm font-medium text-foreground">{t(id)}</h4>
+                <h4 className="text-sm font-medium text-foreground">{tSkin(id)}</h4>
                 <p className="max-w-96 truncate text-xs text-muted-foreground">
                   {custom?.name ?? t('builtinReady')}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant={active ? 'outline' : 'secondary'}
-                  size="sm"
-                  disabled={busy || active}
-                  onClick={() => setThemeMode(id)}
-                >
-                  {t(active ? 'activeTheme' : 'useTheme')}
-                </Button>
                 {custom && (
                   <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void run(() => resetBackdrop(id))}>
                     {t('restoreBuiltin')}
@@ -109,7 +88,7 @@ export default function AnimatedThemeSettings() {
                     type="file"
                     accept="image/png,image/jpeg,image/webp,image/gif,image/avif,video/mp4,video/webm"
                     className="sr-only"
-                    aria-label={`${t('import')} · ${t(id)}`}
+                    aria-label={`${t('import')} · ${tSkin(id)}`}
                     disabled={busy || !ready}
                     onChange={(event) => {
                       handleUpload(id, event.currentTarget.files?.[0]);

@@ -11,9 +11,9 @@ import tempfile
 import urllib.request
 import yaml
 
-ROOT = Path('/var/lib/cloudcli/egress')
+ROOT = Path('/var/lib/mintcli/egress')
 CONFIG = Path('/etc/mintcli-egress')
-CORE = '/usr/local/libexec/cloudcli-mihomo'
+CORE = '/usr/local/libexec/mintcli-mihomo'
 DIRECT_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 

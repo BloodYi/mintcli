@@ -65,7 +65,7 @@ async function forward(req: Request, res: Response, next: NextFunction) {
       const value = response.headers.get(name);
       if (value) res.setHeader(name, value);
     }
-    // Cookies remain server-side. The browser uses the existing CloudCLI login only.
+    // Cookies remain server-side. The browser uses the existing mintcli login only.
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
     if (response.body) {
@@ -99,5 +99,5 @@ for (const route of ['/accounts/:id', '/conversations', '/conversations/:id']) {
   router.delete(route, forward);
 }
 
-/** Mounted by server/index.ts behind the existing authenticated CloudCLI API. */
+/** Mounted by server/index.ts behind the existing authenticated mintcli API. */
 export const antigravityRoutes = router;

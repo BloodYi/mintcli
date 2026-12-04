@@ -6,7 +6,6 @@ import type {
   CliFileSystem,
   CliOutput,
   CliPackageMetadata,
-  SandboxCommandService,
 } from '@/shared/types.js';
 import { terminalTextStyles } from '@/shared/utils.js';
 
@@ -18,7 +17,6 @@ type CliServiceDependencies = {
   environment: CliEnvironment;
   fileSystem: CliFileSystem;
   output: CliOutput;
-  sandboxService: SandboxCommandService;
   startServer(): Promise<void>;
   startBrowserUseMcp(): Promise<void>;
 };
@@ -55,10 +53,6 @@ function parseCliArguments(argumentsList: string[]): ParsedCliArguments {
       parsedArguments.command = 'version';
     } else if (!argument.startsWith('-')) {
       parsedArguments.command = argument;
-      if (argument === 'sandbox') {
-        parsedArguments.remainingArguments = argumentsList.slice(argumentIndex + 1);
-        break;
-      }
     }
   }
 
@@ -119,12 +113,10 @@ function showHelp(dependencies: CliServiceDependencies): void {
 ╚═══════════════════════════════════════════════════════════════╝
 
 Usage:
-  claude-code-ui [command] [options]
   mintcli [command] [options]
 
 Commands:
   start            Start the mintcli server (default)
-  sandbox          Manage Docker sandbox environments
   browser-use-mcp  Run Browser MCP stdio server
   status           Show configuration and data locations
   help             Show this help information
@@ -139,7 +131,6 @@ Options:
 Examples:
   $ mintcli                        # Start with defaults
   $ mintcli --port 8080            # Start on port 8080
-  $ mintcli sandbox ~/my-project   # Run in a Docker sandbox
   $ mintcli status                 # Show configuration
 
 Environment Variables:
@@ -179,8 +170,6 @@ export function createCliService(dependencies: CliServiceDependencies): CliAppli
         case 'start':
           await dependencies.startServer();
           return 0;
-        case 'sandbox':
-          return dependencies.sandboxService.execute(parsedArguments.remainingArguments);
         case 'browser-use-mcp':
           await dependencies.startBrowserUseMcp();
           return 0;

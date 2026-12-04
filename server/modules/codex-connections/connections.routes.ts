@@ -33,5 +33,5 @@ router.post('/:id/reset', asyncHandler(async (req, res) => {
 }));
 router.get('/:id/models', asyncHandler(async (req, res) => { res.json(await connectionService.models(String(req.params.id))); }));
 
-/** Mounted by the server entrypoint behind native CloudCLI JWT authentication. */
+/** Mounted by the server entrypoint behind native mintcli JWT authentication. */
 export const codexConnectionsRoutes = router;

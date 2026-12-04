@@ -117,11 +117,11 @@ class BridgeHardeningTests(unittest.IsolatedAsyncioTestCase):
         ssh_key = ssh_dir / "id_rsa"
         ssh_key.write_text("PRIVATE KEY")
 
-        cloudcli_dir = self.root / ".cloudcli"
-        cloudcli_dir.mkdir()
-        auth_db = cloudcli_dir / "auth.db"
+        app_dir = self.root / ".mintcli"
+        app_dir.mkdir()
+        auth_db = app_dir / "auth.db"
         auth_db.write_text("sqlite secret")
-        safe_asset = cloudcli_dir / "assets" / "photo.png"
+        safe_asset = app_dir / "assets" / "photo.png"
         safe_asset.parent.mkdir()
         safe_asset.write_bytes(b"PNGDATA")
 

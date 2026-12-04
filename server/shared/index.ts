@@ -5,7 +5,7 @@ export type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter } from '.
 export { AppError, asyncHandler } from './utils.js';
 
 // Used by Token Monitor to resolve packaged parser assets.
-export { findApplicationRoot, getModuleDirectory } from './utils.js';
+export { findApplicationRoot, getAppDataDir, getModuleDirectory } from './utils.js';
 
 // Used by Token Monitor to read and normalize titles from indexed Codex homes.
 export { buildLookupMap, normalizeSessionName } from './utils.js';
@@ -20,6 +20,8 @@ export type {
   MonitorGlobalModelUsage,
   MonitorGlobalSummary,
   MonitorModelAttributionSource,
+  MonitorModelPrice,
+  MonitorPricing,
   MonitorSessionModelUsage,
   MonitorThinkTranslateCooldown,
   MonitorThinkTranslateEvent,

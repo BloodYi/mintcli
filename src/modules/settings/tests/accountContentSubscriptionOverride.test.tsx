@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 import '@/modules/i18n';
 import AccountContent from '@/modules/settings/tabs/agents-settings/sections/content/AccountContent';
 import type { ProviderAuthStatus } from '@/shared/types';
+import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
 
 // Issue #568: Claude Code prefers ANTHROPIC_API_KEY over the `claude /login`
 // subscription without saying so. The account panel has to make the bypass
@@ -92,5 +93,19 @@ describe('AccountContent subscription override notice', () => {
     }));
 
     expect(screen.queryByTestId(NOTICE)).toBeNull();
+  });
+});
+
+describe('AccountContent account manager entry', () => {
+  it('asks the chat workspace to open its account manager instead of leaving a dead end', () => {
+    const opened = vi.fn();
+    window.addEventListener(OPEN_ACCOUNT_MANAGER_EVENT, opened);
+    try {
+      renderClaudeAccount(apiKeyStatus());
+      fireEvent.click(screen.getByRole('button', { name: '打开账号管理' }));
+      expect(opened).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(OPEN_ACCOUNT_MANAGER_EVENT, opened);
+    }
   });
 });

@@ -169,11 +169,11 @@ export function AntigravityWorkspace() {
             className={CONTROL + ' rounded-r-none border-r-0' + (agyThinkTranslate ? ' border-violet-500/50 bg-violet-500/15 text-violet-600 dark:text-violet-400' : '')}
             onClick={() => togglePref('agyThinkTranslate', !agyThinkTranslate)}
           >
-            🌐 思考翻译
+            🌐 自动翻译
           </button>
           <button
             type="button"
-            aria-label="配置思考翻译账号与模型"
+            aria-label="配置自动翻译账号与模型"
             className={CONTROL + ' rounded-l-none px-2.5' + (agyThinkTranslate ? ' border-violet-500/50 bg-violet-500/15 text-violet-600 dark:text-violet-400' : '')}
             onClick={() => {
               setThinkCfgOpen((prev) => {
@@ -188,7 +188,7 @@ export function AntigravityWorkspace() {
           {thinkCfgOpen && (
             <div className="absolute right-0 top-12 z-50 w-72 rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg">
               <div className="mb-2 flex items-center justify-between">
-                <span className="font-semibold">思考翻译账号与模型</span>
+                <span className="font-semibold">自动翻译账号与模型</span>
                 <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => setThinkCfgOpen(false)}>✕</button>
               </div>
               <div className="space-y-2">

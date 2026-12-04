@@ -1,29 +1,15 @@
-import { ChevronDown, ChevronLeft, ChevronRight, Puzzle, SlidersHorizontal, SquarePen } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, SlidersHorizontal, SquarePen } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { AgentConnectionChoice, AppTab, LLMProvider, Project, ProjectSession } from '@/shared/types';
 import { LLMProviderLogo } from '@/shared/ui';
-import { cn } from '@/shared/utils';
+import { cn, formatCompactAccountLabel } from '@/shared/utils';
 import MobileMenuButton from '@/modules/project-workspace/MobileMenuButton';
 import WorkspaceConnectionStatus from '@/modules/project-workspace/WorkspaceConnectionStatus';
+import WorkspacePluginsMenu from '@/modules/project-workspace/WorkspacePluginsMenu';
 import WorkspaceTabs from '@/modules/project-workspace/WorkspaceTabs';
 import WorkspaceTitle from '@/modules/project-workspace/WorkspaceTitle';
-
-function formatCompactAccountLabel(account: AgentConnectionChoice | null | undefined): string {
-  if (!account) {
-    return '账号管理';
-  }
-  const raw = (account.name || account.email || '').trim();
-  if (!raw) {
-    return '账号管理';
-  }
-  if (raw.includes('@')) {
-    const localPart = raw.split('@')[0]?.trim();
-    if (localPart) return localPart;
-  }
-  return raw;
-}
 
 type WorkspaceHeaderProps = {
   activeTab: AppTab;
@@ -45,6 +31,8 @@ type WorkspaceHeaderProps = {
   mobileControlsOpen?: boolean;
   onStartNewSession?: () => void;
   onOpenPlugins?: () => void;
+  /** Desktop only: receives the header element the chat's account switcher portals into. */
+  onDesktopAccountSlotChange?: (element: HTMLDivElement | null) => void;
   /** Persists a new title for a session; resolves false when the backend refuses it. */
   onRenameSession: (sessionId: string, summary: string) => Promise<boolean>;
 };
@@ -67,6 +55,7 @@ export default function WorkspaceHeader({
   mobileControlsOpen = false,
   onStartNewSession,
   onOpenPlugins,
+  onDesktopAccountSlotChange,
   onRenameSession,
 }: WorkspaceHeaderProps) {
   const { t } = useTranslation();
@@ -267,7 +256,7 @@ export default function WorkspaceHeader({
   return (
     <header className="pwa-header-safe flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
       <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-        <div className="flex min-w-0 items-center gap-2 sm:max-w-[min(34%,24rem)] sm:flex-[1_1_18rem]">
+        <div className={cn('flex min-w-0 items-center gap-2 sm:flex-[1_1_18rem]', onDesktopAccountSlotChange && activeTab === 'chat' ? 'sm:max-w-[min(52%,40rem)]' : 'sm:max-w-[min(34%,24rem)]')}>
           {isMobile && <MobileMenuButton onMenuClick={onMenuClick} />}
           <WorkspaceTitle
             activeTab={activeTab}
@@ -277,6 +266,10 @@ export default function WorkspaceHeader({
             onRenameSession={onRenameSession}
           />
           <WorkspaceConnectionStatus />
+          {/* The account switcher only matters beside the conversation, so the slot hides on other tabs. */}
+          {onDesktopAccountSlotChange && (
+            <div ref={onDesktopAccountSlotChange} className={cn('min-w-0 shrink-[2] items-center', activeTab === 'chat' ? 'flex' : 'hidden')} />
+          )}
         </div>
 
         <div className="-mx-3 flex min-w-0 items-center justify-end gap-2 sm:mx-0 sm:flex-1">
@@ -326,14 +319,7 @@ export default function WorkspaceHeader({
           </div>
 
           {onOpenPlugins && (
-            <button
-              type="button"
-              onClick={onOpenPlugins}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-            >
-              <Puzzle className="h-3.5 w-3.5" />
-              {t('settings:mainTabs.plugins')}
-            </button>
+            <WorkspacePluginsMenu activeTab={activeTab} setActiveTab={setActiveTab} onOpenPlugins={onOpenPlugins} />
           )}
         </div>
       </div>

@@ -36,10 +36,12 @@ type ActionMenuProps = {
   iconOnly?: boolean;
   portal?: boolean;
   header?: React.ReactNode;
+  /** Replaces the trigger's icon and label (the chevron stays), for triggers that need a logo or badge. */
+  triggerContent?: React.ReactNode;
   onOpenChange?: (open: boolean) => void;
 };
 
-/** Used by the mcp and sidebar modules for the "…" overflow menu on a server or session row. */
+/** Used by the mcp and sidebar modules for "…" overflow menus, chat for export, agent-connections for the desktop account switcher and project-workspace for the plugins menu. */
 export function ActionMenu({
   label,
   items,
@@ -55,6 +57,7 @@ export function ActionMenu({
   iconOnly = false,
   portal = false,
   header,
+  triggerContent,
   onOpenChange,
 }: ActionMenuProps) {
   const [isOpen, setIsOpen] = React.useState(false);
@@ -114,7 +117,14 @@ export function ActionMenu({
       return;
     }
 
-    const closeOnViewportChange = () => setMenuOpen(false);
+    // A fixed menu would drift away from a trigger that scrolls, so page scrolling closes it. Scrolling
+    // the menu's own list must not: tall menus (the account switcher) are scrolled to reach lower items.
+    const closeOnViewportChange = (event: Event) => {
+      if (event.type === 'scroll' && event.target instanceof Node && menuRef.current?.contains(event.target)) {
+        return;
+      }
+      setMenuOpen(false);
+    };
     window.addEventListener('resize', closeOnViewportChange);
     window.addEventListener('scroll', closeOnViewportChange, true);
     return () => {
@@ -172,7 +182,8 @@ export function ActionMenu({
         top: rect.bottom + 6 + estimatedHeight <= window.innerHeight - 8
           ? rect.bottom + 6
           : Math.max(8, rect.top - estimatedHeight - 6),
-        left: Math.max(8, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)),
+        // A portaled menu has no positioned parent to align against, so `align` picks the trigger edge here.
+        left: Math.max(8, Math.min(align === 'left' ? rect.left : rect.right - menuWidth, window.innerWidth - menuWidth - 8)),
       });
     }
     setMenuOpen(true);
@@ -186,7 +197,8 @@ export function ActionMenu({
       tabIndex={-1}
       data-escape-layer
       className={cn(
-        portal ? 'fixed z-[70]' : 'absolute top-full z-50 mt-2',
+        // overscroll-contain: wheeling past the end of a long menu must not scroll (and so close) the page behind it.
+        portal ? 'fixed z-[70] overscroll-contain' : 'absolute top-full z-50 mt-2',
         'min-w-[220px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg',
         'animate-in fade-in-0 zoom-in-95',
         !portal && (align === 'right' ? 'right-0' : 'left-0'),
@@ -253,8 +265,10 @@ export function ActionMenu({
           toggleMenu();
         }}
       >
-        {TriggerIcon && <TriggerIcon className="h-4 w-4" />}
-        {!iconOnly && (
+        {triggerContent ?? (TriggerIcon && <TriggerIcon className="h-4 w-4" />)}
+        {triggerContent ? (
+          <ChevronDown className={cn('h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform', isOpen && 'rotate-180')} />
+        ) : !iconOnly && (
           <>
             <span>{label}</span>
             <ChevronDown className={cn('h-4 w-4 transition-transform', isOpen && 'rotate-180')} />

@@ -18,12 +18,14 @@ import {
 } from '@/modules/sidebar/utils/sidebarStoredPreferences';
 
 
-const EXPANDED_PROJECTS_STORAGE_KEY = 'cloudcli-expanded-projects';
+const EXPANDED_PROJECTS_STORAGE_KEY = 'mintcli-expanded-projects';
+// Written by versions before the rename; read once when the new key is still empty.
+const LEGACY_EXPANDED_PROJECTS_STORAGE_KEY = 'cloudcli-expanded-projects';
 
 /** Read browser-local project expansion, tolerating missing or invalid storage. */
 function readExpandedProjects(): Set<string> | null {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(EXPANDED_PROJECTS_STORAGE_KEY) ?? 'null');
+    const saved: unknown = JSON.parse(localStorage.getItem(EXPANDED_PROJECTS_STORAGE_KEY) ?? localStorage.getItem(LEGACY_EXPANDED_PROJECTS_STORAGE_KEY) ?? 'null');
     return Array.isArray(saved)
       ? new Set(saved.filter((id): id is string => typeof id === 'string'))
       : null;

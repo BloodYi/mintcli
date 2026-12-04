@@ -14,7 +14,7 @@ import { MarkdownVideo } from '@/modules/chat/transcript/MarkdownVideo';
 import { isImagePath, isVideoPath } from '@/modules/chat/transcript/markdownMedia';
 import { normalizeInlineCodeFences } from '@/modules/chat/utils/chatFormatting';
 import { normalizeLatexDelimiters } from '@/modules/chat/utils/latexDelimiters';
-import { copyTextToClipboard } from '@/shared/utils';
+import { copyTextToClipboard, isAppAssetPath } from '@/shared/utils';
 import { SyntaxHighlighter } from '@/shared/syntaxHighlighter';
 import { usePaletteOps } from '@/modules/command-palette';
 import { buildSyntaxTheme } from '@/modules/chat/utils/syntaxHighlightTheme';
@@ -434,7 +434,7 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
             return <MarkdownDownload path={targetPath}>{linkChildren}</MarkdownDownload>;
           }
         }
-        if (href && !isExternalHref(href) && (href.startsWith('/mnt/data/') || href.includes('/.cloudcli/assets/') ||
+        if (href && !isExternalHref(href) && (href.startsWith('/mnt/data/') || isAppAssetPath(href) ||
           /\.(?:zip|gz|7z|pdf|docx?|xlsx?|pptx?|csv|png|jpe?g|gif|webp|svg|avif|bmp|mp[34]|wav|webm|mov|m4v|ogv)$/i.test(href))) {
           let path = href;
           try { path = decodeURIComponent(href); } catch { /* Preserve a literal percent sign. */ }

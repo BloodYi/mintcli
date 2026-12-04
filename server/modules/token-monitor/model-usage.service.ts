@@ -28,6 +28,8 @@ function addTokensInto(target: MonitorTokens, delta: MonitorTokens): void {
   target.cacheWrite += safeNonNegative(delta.cacheWrite);
   target.reasoning += safeNonNegative(delta.reasoning);
   target.total += safeNonNegative(delta.total);
+  const write1h = safeNonNegative(delta.cacheWrite1h);
+  if (write1h > 0) target.cacheWrite1h = safeNonNegative(target.cacheWrite1h) + write1h;
 }
 
 function cloneTokens(source: MonitorTokens): MonitorTokens {
@@ -258,7 +260,20 @@ type MutableModelBucket = {
   turnCount: number;
   timedOutputTokens: number;
   timedDurationMs: number;
+  /** Raw per-turn cache-write totals, used to carry the 1-hour share through reconciliation. */
+  observedCacheWrite: number;
+  observedCacheWrite1h: number;
 };
+
+/** Re-applies the observed 1-hour cache-write share after totals were reconciled or rescaled. */
+function applyCacheWrite1hShare(bucket: MutableModelBucket): void {
+  for (const tokens of [bucket.tokens, bucket.reportedTokens]) {
+    delete tokens.cacheWrite1h;
+    if (bucket.observedCacheWrite1h <= 0 || bucket.observedCacheWrite <= 0 || tokens.cacheWrite <= 0) continue;
+    const ratio = Math.min(1, bucket.observedCacheWrite1h / bucket.observedCacheWrite);
+    tokens.cacheWrite1h = Math.min(tokens.cacheWrite, Math.round(tokens.cacheWrite * ratio));
+  }
+}
 
 function resolveBucketSource(bucket: MutableModelBucket): MonitorModelAttributionSource {
   if (bucket.unattributed || bucket.model === UNATTRIBUTED_MODEL) return 'unattributed';
@@ -299,14 +314,17 @@ export function buildSessionModelUsage(options: {
   timedDurationMs: number;
   modelUsage: MonitorSessionModelUsage[];
 } {
-  const { totals, turns, recordedModels, reportedModels, configuredModel, nativeCumulative = false } = options;
+  const { totals, turns, recordedModels, configuredModel, nativeCumulative = false } = options;
   let timedOutputTokens = 0;
   let timedDurationMs = 0;
   let latestSpeed: number | null = null;
 
-  const fallbackSingleReported = reportedModels.length === 1 ? reportedModels[0] : null;
   const fallbackSingleRequested =
-    recordedModels.length === 1 ? recordedModels[0] : configuredModel || recordedModels[0] || null;
+    recordedModels.length === 1
+      ? recordedModels[0]
+      : recordedModels.length === 0
+        ? configuredModel || null
+        : null;
 
   const buckets = new Map<string, MutableModelBucket>();
   const ensureBucket = (model: string): MutableModelBucket => {
@@ -322,6 +340,8 @@ export function buildSessionModelUsage(options: {
         turnCount: 0,
         timedOutputTokens: 0,
         timedDurationMs: 0,
+        observedCacheWrite: 0,
+        observedCacheWrite1h: 0,
       };
       buckets.set(model, bucket);
     }
@@ -329,7 +349,7 @@ export function buildSessionModelUsage(options: {
   };
 
   for (const turn of turns) {
-    const reported = turn.model || fallbackSingleReported;
+    const reported = turn.model;
     const requested = turn.requestedModel || fallbackSingleRequested;
     const key = reported || requested || UNATTRIBUTED_MODEL;
     const bucket = ensureBucket(key);
@@ -341,6 +361,11 @@ export function buildSessionModelUsage(options: {
       bucket.unattributed = true;
     }
     bucket.turnCount += 1;
+    bucket.observedCacheWrite += safeNonNegative(turn.tokens.cacheWrite);
+    bucket.observedCacheWrite1h += Math.min(
+      safeNonNegative(turn.tokens.cacheWrite),
+      safeNonNegative(turn.tokens.cacheWrite1h),
+    );
 
     if (turn.durationMs !== null && turn.durationMs > 0 && turn.tokens.output > 0) {
       timedOutputTokens += turn.tokens.output;
@@ -368,13 +393,11 @@ export function buildSessionModelUsage(options: {
   if (nativeCumulative) {
     // Native AGY totals represent one authoritative snapshot; never sum cumulative snapshots together.
     if (buckets.size === 0) {
-      const key = fallbackSingleReported || fallbackSingleRequested || UNATTRIBUTED_MODEL;
+      const key = fallbackSingleRequested || UNATTRIBUTED_MODEL;
       const bucket = ensureBucket(key);
-      if (fallbackSingleReported) bucket.hasReported = true;
-      else if (fallbackSingleRequested) bucket.hasRequested = true;
+      if (fallbackSingleRequested) bucket.hasRequested = true;
       else bucket.unattributed = true;
       bucket.tokens = cloneTokens(totals);
-      if (fallbackSingleReported) bucket.reportedTokens = cloneTokens(totals);
     } else if (buckets.size === 1) {
       const sole = [...buckets.values()][0];
       sole.tokens = cloneTokens(totals);
@@ -395,7 +418,7 @@ export function buildSessionModelUsage(options: {
       if (monotonic) {
         let prev = emptyMonitorTokens();
         for (const turn of turns) {
-          const reported = turn.model || fallbackSingleReported;
+          const reported = turn.model;
           const requested = turn.requestedModel || fallbackSingleRequested;
           const bucket = ensureBucket(reported || requested || UNATTRIBUTED_MODEL);
           const delta: MonitorTokens = {
@@ -414,7 +437,7 @@ export function buildSessionModelUsage(options: {
         const rawWeights = new Map<string, number>();
         let weightSum = 0;
         for (const turn of turns) {
-          const key = turn.model || fallbackSingleReported || turn.requestedModel || fallbackSingleRequested || UNATTRIBUTED_MODEL;
+          const key = turn.model || turn.requestedModel || fallbackSingleRequested || UNATTRIBUTED_MODEL;
           const w = Math.max(1, turn.tokens.total);
           rawWeights.set(key, (rawWeights.get(key) || 0) + w);
           weightSum += w;
@@ -451,18 +474,32 @@ export function buildSessionModelUsage(options: {
         });
       }
     }
+    // Ensure nativeCumulative timedOutputTokens never exceeds reconciled bucket or session output.
+    let reclampedOut = 0;
+    let reclampedDur = 0;
+    for (const bucket of buckets.values()) {
+      if (bucket.timedOutputTokens > bucket.tokens.output) {
+        const ratio = bucket.timedOutputTokens > 0 ? bucket.tokens.output / bucket.timedOutputTokens : 0;
+        bucket.timedOutputTokens = bucket.tokens.output;
+        bucket.timedDurationMs = ratio > 0 ? Math.max(1, Math.round(bucket.timedDurationMs * ratio)) : 0;
+      }
+      if (bucket.timedOutputTokens > 0 && bucket.timedDurationMs > 0) {
+        reclampedOut += bucket.timedOutputTokens;
+        reclampedDur += bucket.timedDurationMs;
+      }
+    }
+    timedOutputTokens = reclampedOut;
+    timedDurationMs = reclampedDur;
   } else {
     // Reconcile any cumulative difference (e.g. Codex total_token_usage vs turn sum) without losing or inflating tokens.
     const attributed = emptyMonitorTokens();
     for (const bucket of buckets.values()) addTokensInto(attributed, bucket.tokens);
     if (buckets.size === 0) {
-      const key = fallbackSingleReported || fallbackSingleRequested || UNATTRIBUTED_MODEL;
+      const key = fallbackSingleRequested || UNATTRIBUTED_MODEL;
       const bucket = ensureBucket(key);
-      if (fallbackSingleReported) bucket.hasReported = true;
-      else if (fallbackSingleRequested) bucket.hasRequested = true;
+      if (fallbackSingleRequested) bucket.hasRequested = true;
       else bucket.unattributed = true;
       bucket.tokens = cloneTokens(totals);
-      if (fallbackSingleReported) bucket.reportedTokens = cloneTokens(totals);
     } else if (attributed.total < totals.total) {
       const remainder: MonitorTokens = {
         input: Math.max(0, totals.input - attributed.input),
@@ -472,15 +509,9 @@ export function buildSessionModelUsage(options: {
         reasoning: Math.max(0, totals.reasoning - attributed.reasoning),
         total: Math.max(0, totals.total - attributed.total),
       };
-      if (buckets.size === 1) {
-        const sole = [...buckets.values()][0];
-        addTokensInto(sole.tokens, remainder);
-        if (sole.hasReported && !sole.hasRequested) addTokensInto(sole.reportedTokens, remainder);
-      } else {
-        const unattributed = ensureBucket(UNATTRIBUTED_MODEL);
-        unattributed.unattributed = true;
-        addTokensInto(unattributed.tokens, remainder);
-      }
+      const bucket = ensureBucket(fallbackSingleRequested || UNATTRIBUTED_MODEL);
+      if (fallbackSingleRequested) bucket.hasRequested = true;
+      addTokensInto(bucket.tokens, remainder);
     } else if (attributed.total > totals.total) {
       if (buckets.size === 1) {
         const sole = [...buckets.values()][0];
@@ -529,6 +560,9 @@ export function buildSessionModelUsage(options: {
     }
   }
 
+  for (const bucket of buckets.values()) applyCacheWrite1hShare(bucket);
+
+  const reconciledSpeed = computeTokensPerSec(timedOutputTokens, timedDurationMs);
   const denominator = Math.max(
     totals.total,
     [...buckets.values()].reduce((sum, bucket) => sum + bucket.tokens.total, 0),
@@ -553,7 +587,7 @@ export function buildSessionModelUsage(options: {
       return right.tokens.total - left.tokens.total || left.model.localeCompare(right.model);
     });
 
-  return { speed, latestSpeed, timedOutputTokens, timedDurationMs, modelUsage };
+  return { speed: reconciledSpeed, latestSpeed, timedOutputTokens, timedDurationMs, modelUsage };
 }
 
 /** Used by token-monitor service `sessions()` to aggregate token usage and tok/s across all models. */

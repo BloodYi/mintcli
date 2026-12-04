@@ -212,13 +212,15 @@ test('AGY parses per-turn timer speed while keeping native session totals non-ad
   });
 
   const snap = await service.snapshot('agy-speed');
-  // Native non-additive invariant: session total equals latest snapshot (20,000), never 30,000.
+  // Native non-additive invariant: session total equals latest snapshot (20,000), never 30,000;
+  // resumed snapshots carry cumulative output & conversation wall-clock age, so only Turn 1 (2000 / 40s = 50 tok/s) is timed.
   assert.equal(snap.totals?.total, 20000);
-  assert.equal(snap.usage[0].tokensPerSec, 100);
+  assert.equal(snap.usage[0].tokensPerSec, null);
   assert.equal(snap.usage[1].tokensPerSec, 50);
-  // Session weighted speed: (2000 + 5000) / 90s = 77.8 tok/s
-  assert.equal(snap.speed, 77.8);
-  assert.equal(snap.latestSpeed, 100);
+  assert.equal(snap.timedOutputTokens, 2000);
+  assert.ok(snap.timedOutputTokens <= (snap.totals?.output ?? 0));
+  assert.equal(snap.speed, 50);
+  assert.equal(snap.latestSpeed, 50);
   // Per-model usage sums to exact native total (20,000)
   const sumAttributed = snap.modelUsage.reduce((sum: number, item: { tokens: { total: number } }) => sum + item.tokens.total, 0);
   assert.equal(sumAttributed, 20000);
@@ -226,4 +228,94 @@ test('AGY parses per-turn timer speed while keeping native session totals non-ad
   const globalData = await service.sessions();
   assert.equal(globalData.summary.tokens.total, 20000);
   assert.equal(globalData.models.length, 2);
+});
+
+test('multi-model session does not misattribute unlabeled turns to the first requested model', async () => {
+  const { buildSessionModelUsage, UNATTRIBUTED_MODEL } = await import('../model-usage.service.js');
+  const result = buildSessionModelUsage({
+    totals: { input: 300, output: 150, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 450 },
+    turns: [
+      {
+        kind: 'turn',
+        timestamp: '2026-12-01T00:00:01Z',
+        tokens: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 150 },
+        model: 'gpt-6.1-sol',
+        requestedModel: 'gpt-6.1-sol',
+        durationMs: 1000,
+        tokensPerSec: 50,
+      },
+      {
+        kind: 'turn',
+        timestamp: '2026-12-01T00:00:02Z',
+        tokens: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 150 },
+        model: 'gpt-6.2-sol',
+        requestedModel: 'gpt-6.2-sol',
+        durationMs: 1000,
+        tokensPerSec: 50,
+      },
+      {
+        kind: 'turn',
+        timestamp: '2026-12-01T00:00:03Z',
+        tokens: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 150 },
+        model: null,
+        requestedModel: null,
+        durationMs: 1000,
+        tokensPerSec: 50,
+      },
+    ],
+    recordedModels: ['gpt-6.1-sol', 'gpt-6.2-sol'],
+    reportedModels: ['gpt-6.1-sol', 'gpt-6.2-sol'],
+    configuredModel: 'gpt-6.1-sol',
+  });
+  const unattributed = result.modelUsage.find(item => item.model === UNATTRIBUTED_MODEL);
+  assert.ok(unattributed);
+  assert.equal(unattributed?.tokens.total, 150);
+});
+
+test('Codex session missing jsonl_path recovers HTTP response-capture models', async () => {
+  const { randomUUID } = await import('node:crypto');
+  const { mkdir } = await import('node:fs/promises');
+  const id = 'orphan-codex-' + randomUUID();
+  const captureFile = path.join(os.homedir(), '.mintcli', 'token-monitor', id + '.jsonl');
+  await mkdir(path.dirname(captureFile), { recursive: true });
+  await writeFile(
+    captureFile,
+    [
+      { kind: 'turn', turnId: 't1', timestamp: '2026-12-01T00:00:00Z', model: null },
+      { kind: 'response', turnId: 't1', timestamp: '2026-12-01T00:00:02Z', id: 'resp_1', model: 'gpt-6.1-sol', itemIds: ['item_1'] },
+    ]
+      .map(r => JSON.stringify(r))
+      .join('\n') + '\n',
+  );
+  const session = { session_id: id, provider: 'codex', jsonl_path: null, model: null };
+  const service = createTokenMonitorService({
+    getSession: () => session,
+    listSessions: () => [session],
+  });
+  try {
+    const list = await service.sessions();
+    assert.equal(list.sessions[0].status, 'ok');
+    assert.deepEqual(list.sessions[0].reportedModels, ['gpt-6.1-sol']);
+    const snap = await service.snapshot(id);
+    assert.equal(snap.returnedModel, 'gpt-6.1-sol');
+    assert.match(("reason" in snap && typeof snap.reason === "string") ? snap.reason : "", /响应捕获记录/);
+    const replies = await service.replyModels(id);
+    assert.equal(replies.status, 'ok');
+    assert.equal(replies.models[0].reportedModel, 'gpt-6.1-sol');
+  } finally {
+    await rm(captureFile, { force: true });
+  }
+});
+
+test('a reported model never confirms a different request or a cumulative remainder', async () => {
+  const { buildSessionModelUsage } = await import('../model-usage.service.js');
+  const tokens = { input: 8, output: 2, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 10 };
+  const turns = ['A', 'B'].map((requestedModel, i) => ({
+    kind: 'turn', timestamp: '', model: i ? null : 'A', requestedModel, tokens, durationMs: null, tokensPerSec: null,
+  }));
+  const rows = buildSessionModelUsage({ totals: { ...tokens, input: 24, output: 6, total: 30 },
+    turns, configuredModel: null, recordedModels: ['A','B'], reportedModels: ['A'] }).modelUsage;
+  assert.deepEqual(rows.find(x => x.model === 'A')?.reportedTokens, tokens);
+  assert.equal(rows.find(x => x.model === 'B')?.source, 'requested');
+  assert.equal(rows.find(x => x.model === '__unattributed')?.tokens.total, 10);
 });

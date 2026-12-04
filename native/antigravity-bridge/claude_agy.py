@@ -335,7 +335,7 @@ def _worker_environment(source, agy_bin, temporary):
             "MINTCLI_MAGPIE_AGY", "/opt/mintcli-magpie-agy"
         ),
         "MINTCLI_CLAUDE_PATH": os.getenv(
-            "MINTCLI_CLAUDE_PATH", "/var/lib/cloudcli/cli/bin/claude"
+            "MINTCLI_CLAUDE_PATH", "/var/lib/mintcli/cli/bin/claude"
         ),
     })
     return env, str(profile)

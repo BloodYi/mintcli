@@ -2,9 +2,9 @@
 
 A customized, self-hosted coding workspace for managing coding agents, accounts, and conversations in one browser interface.
 
-Based on [siteboon/claudecodeui](https://github.com/siteboon/claudecodeui), with upstream **v1.37.6** merged while preserving the integrations in this repository. The original project documentation is available in [README.upstream.md](README.upstream.md).
+mintcli is an independently maintained, modified version of CloudCLI UI (https://github.com/siteboon/claudecodeui). It is not the original software and is not affiliated with or endorsed by its authors; see [Source and license](#source-and-license).
 
-mintcli is maintained independently. Upstream release polling and application update execution are disabled, including the system API and CLI update command. The interface has no upstream GitHub Star badge, issue-report link, or community link.
+Release polling and in-app application updates are disabled, including the system API and CLI update command.
 
 ## What this version adds
 
@@ -17,13 +17,7 @@ mintcli is maintained independently. Upstream release polling and application up
 - **Codex fast mode:** Control fast mode from the composer when supported by the selected account and model.
 - **Video attachments:** Upload and preview video files alongside other chat attachments, with a general upload limit of 200 MB. Individual backends may enforce smaller limits.
 
-The upstream workspace also provides a file explorer, code editing, Git tools, a terminal, session history, scheduled messages, and a plugin system. Existing Cursor CLI and OpenCode integrations are retained.
-
-## Upstream v1.37.6 improvements
-
-This version includes visible permission-mode names in the composer, CLI version information in Settings, optional project expansion persistence, Chinese Git translations, and fixes for queued follow-ups, session loading, background task indicators, and scheduled-message updates.
-
-The customized Settings page keeps the unified account-manager entry while exposing the upstream CLI version controls.
+The workspace also provides a file explorer, code editing, Git tools, a terminal, session history, scheduled messages, and a plugin system. Existing Cursor CLI and OpenCode integrations are retained.
 
 ## Run from source
 
@@ -50,8 +44,6 @@ For development:
 ```bash
 npm run dev
 ```
-
-Installing the upstream npm package does not install the customizations in this repository; build this source tree to use them.
 
 ## Check and update provider CLIs
 
@@ -95,7 +87,7 @@ When the native login does not expose a readable remaining-quota response, mintc
 
 ## Configuration
 
-See [.env.example](.env.example) for the upstream server settings. The custom integrations also recognize these environment variables:
+See [.env.example](.env.example) for the base server settings. The custom integrations also recognize these environment variables:
 
 | Variable | Purpose |
 | --- | --- |
@@ -112,7 +104,7 @@ Saved credentials, account profiles, databases, conversation files, local proxy 
 
 ## Validation
 
-The v1.37.6 integration was checked with TypeScript, a production build, all **899 frontend tests**, backend regression tests, and a preview instance using a database copy. Backend tests were adapted to include the additional provider and to avoid requiring live account authorization in route tests.
+Run the type checks, tests, build and lint before deploying a change:
 
 ```bash
 npm run typecheck
@@ -124,12 +116,12 @@ npm run lint
 
 The installed oxlint binary crashed in its allocator on the deployment host, including before this upgrade. Lint did not complete on that host.
 
-## CI workflow archive
+## Source and license
 
-The original GitHub Actions definitions are preserved in [docs/upstream-workflows](docs/upstream-workflows). They are archived rather than activated for this repository. To enable them, review their publishing and secret requirements, then move the desired files into `.github/workflows/` using a GitHub credential with workflow permissions.
+来源与许可 · mintcli is a modified version of:
 
-## Upstream and license
+> CloudCLI UI (https://github.com/siteboon/claudecodeui)
 
-This is a customized distribution of CloudCLI UI, originally developed by Siteboon AI B.V. and contributors. It is not an official upstream release.
+originally developed by Siteboon AI B.V. and contributors. mintcli contributors have modified it since 2026; this tree was last modified on 2026-12-03. It is not the original software, not an official release of that project, and not endorsed by its authors.
 
-The upstream Git history, attribution, [NOTICE](NOTICE), and [AGPL-3.0-or-later license](LICENSE) are preserved. See [CONTRIBUTING.md](CONTRIBUTING.md) and the upstream documentation for the original project's contribution and deployment guidance.
+mintcli is released under the [GNU Affero General Public License v3.0 or later](LICENSE), including the additional terms under Section 7 at the end of that file. The original copyright notices, [NOTICE](NOTICE) and Git history are preserved. If you run a modified version for users over a network, AGPL section 13 requires offering them its corresponding source.

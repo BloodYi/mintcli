@@ -1,10 +1,10 @@
 {
   "name": "token-monitor",
   "displayName": "Token Monitor · 真实返回与用量",
-  "version": "1.24.0",
+  "version": "1.26.0",
   "entry": "index.js",
-  "description": "mintcli 适配版：全模型累计用量、模型生成速度（tok/s）、Claude → agy / ACP 逐轮计量、思考翻译监控与自动容灾、历史会话归档及真实返回模型。",
-  "author": "mintcli integration / Javis603 / tokscale",
+  "description": "mintcli 适配版：全模型累计用量与 API 等价费用（LiteLLM 官方标价）、模型生成速度（tok/s）、Claude → agy / ACP 逐轮计量、思考翻译监控与自动容灾、历史会话归档及真实返回模型。",
+  "author": "mintcli integration / Javis603 / tokscale / LiteLLM prices",
   "icon": "Activity",
   "type": "module",
   "slot": "tab"

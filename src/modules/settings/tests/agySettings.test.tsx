@@ -27,7 +27,8 @@ it('Antigravity appears alongside all CLI providers and uses its native connecti
   fireEvent.click(screen.getByRole('button', { name: 'Antigravity' }));
   expect(screen.getByRole('button', { name: 'Antigravity' }).getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByText('已连接 · agy@example.test')).toBeTruthy();
-  expect(screen.getByText(/在上方“管理账号”中添加、登录和切换 Antigravity 账号/)).toBeTruthy();
+  expect(screen.getByText(/添加、登录和切换 Antigravity 账号/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: '打开账号管理' })).toBeTruthy();
   expect(screen.getByTestId('provider-cli-version')).toBeTruthy();
   expect(api.providers.cliStatus).toHaveBeenCalledWith('antigravity', false);
   expect(screen.getAllByRole('tab')).toHaveLength(1);

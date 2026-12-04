@@ -127,6 +127,7 @@ it('renders all-model token usage, tok/s speed, scope toggle and speed sorting',
   });
   expect(within(section).queryByText('legacy-requested-only')).toBeNull();
   expect(within(section).getByText(/2 个模型 · 总计 7,500/)).toBeTruthy();
+  expect(within(section).getByText('2 个有记录会话')).toBeTruthy();
 
   // Sort by fastest output speed (gemini-4-neon 96.4 tok/s ahead of gpt-6.2-sol 42.5 tok/s)
   fireEvent.change(within(section).getByRole('combobox', { name: '模型统计排序' }), {
@@ -350,5 +351,38 @@ it('renders ThinkTranslateOverview failover diagnostics and AGY channel/plugin a
   await within(dialog).findByText(/思考翻译模型监控/);
   expect(within(dialog).getByText(/已自动旁路额度受限的翻译账号/)).toBeTruthy();
   expect(within(dialog).getByText(/容灾成功/)).toBeTruthy();
-  expect(within(dialog).getByText(/mintcli 适配版 v1\.21\.0/)).toBeTruthy();
+  expect(within(dialog).getByText(/mintcli 适配版 v1\.26\.0/)).toBeTruthy();
+});
+
+it('shows API-equivalent cost per model and in total, leaving unknown models unpriced', () => {
+  const price = (model: string, input: number, output: number, cacheRead: number) => ({
+    model, matchedKey: model, match: 'exact' as const, provider: 'test', input, output, cacheRead, cacheWrite: input, cacheWrite1h: input,
+  });
+  render(
+    <ModelUsageOverview
+      data={{
+        ...samplePayload,
+        pricing: {
+          currency: 'USD', basis: 'api-list-price', source: 'test', sourceUrl: 'https://example.invalid',
+          origin: 'bundled', updatedAt: Date.UTC(2026, 11, 3), error: null,
+          models: { 'gpt-6.2-sol': price('gpt-6.2-sol', 2e-6, 1e-5, 1e-7), 'gemini-4-neon': null },
+        },
+      }}
+    />,
+  );
+  // gpt-6.2-sol: 1000*2e-6 + 500*1e-5 + 4000*1e-7 = 0.0074; gemini-4-neon has no price.
+  const overview = screen.getByLabelText('全部模型用量与速度统计');
+  expect(within(overview).getAllByText('<$0.01').length).toBeGreaterThan(0);
+  expect(within(overview).getAllByText('未计价').length).toBeGreaterThan(0);
+  expect(within(overview).getByText(/未计价：gemini-4-neon/)).toBeTruthy();
+  fireEvent.change(within(overview).getByLabelText('模型统计排序'), { target: { value: 'cost' } });
+  const names = within(overview).getAllByText(/^(gpt-6\.2-sol|gemini-4-neon)$/).map(node => node.textContent);
+  expect(names[0]).toBe('gpt-6.2-sol');
+});
+
+it('hides cost controls when the server sent no price table', () => {
+  render(<ModelUsageOverview data={samplePayload} />);
+  const overview = screen.getByLabelText('全部模型用量与速度统计');
+  expect(within(overview).queryByText('API 等价费用')).toBeNull();
+  expect(within(overview).queryByRole('option', { name: '等价费用最高' })).toBeNull();
 });

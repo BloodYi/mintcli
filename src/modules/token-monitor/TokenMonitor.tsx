@@ -3,23 +3,33 @@ import { ReplyModelProvider } from '@/modules/token-monitor/ReplyModels';
 import { MonitorUpdater } from '@/modules/token-monitor/MonitorUpdater';
 import { SessionHistory } from '@/modules/token-monitor/SessionHistory';
 import { ThinkTranslateOverview } from '@/modules/token-monitor/ThinkTranslateOverview';
+import { MonitorPricingNote } from '@/modules/token-monitor/MonitorPricingNote';
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Activity, X } from 'lucide-react';
 import { api, readApiJson } from '@/shared/api';
 import type {
+  MonitorCostSummary,
+  MonitorPricing,
   MonitorSessionModelUsage,
   MonitorSessionsPayload,
   MonitorTokens,
 } from '@/shared/types';
 import { Dialog, DialogContent, DialogTitle } from '@/shared/ui';
 import {
+  computeMonitorTokenCost,
+  describeMonitorCost,
   formatMonitorDuration,
   formatMonitorSharePercent,
+  formatMonitorUsd,
   formatTokenSpeed,
+  summarizeMonitorSessionCost,
 } from '@/shared/utils';
 
 type MonitorUsageRow = {
+  kind?: string;
+  newInputTokens?: number | null;
+  reasoningTokens?: number | null;
   timestamp: string | number;
   tokens: MonitorTokens;
   model?: string | null;
@@ -30,6 +40,8 @@ type MonitorUsageRow = {
 
 /** Server snapshot for one session; configured and returned model identities remain separate. */
 export type MonitorSnapshot = {
+  cacheReadShare?: number | null;
+  reasoningTokens?: number | null;
   sessionId: string;
   provider: string;
   configuredModel: string | null;
@@ -47,14 +59,34 @@ export type MonitorSnapshot = {
   timedOutputTokens?: number;
   timedDurationMs?: number;
   modelUsage?: MonitorSessionModelUsage[];
+  /** API list prices for this session's models (cost estimates are derived client-side). */
+  pricing?: MonitorPricing;
   usageNote?: string;
   alerts: string[];
   replies: { id: string; timestamp: string; model: string | null; content: string; raw: Record<string, unknown>; truncated: boolean }[];
   usage: MonitorUsageRow[];
 };
 
-/** Cached upstream release check; unavailable is distinct from no update. */
-type MonitorUpdate = { checkedAt: number; installedVersion: string; latestVersion: string | null; updateAvailable: boolean; status: string; url: string };
+/**
+ * Cached upstream release check; unavailable is distinct from no update.
+ * `parserChanged` is null when the server cannot prove the bundled parser inputs are unchanged.
+ */
+type MonitorUpdate = {
+  checkedAt: number; installedVersion: string; latestVersion: string | null; updateAvailable: boolean; status: string; url: string;
+  parserChanged?: boolean | null; parserChangedFiles?: string[];
+};
+
+// Only releases that change (or may change) the bundled parser warrant the reminder dot.
+const updateNeedsReminder = (update: MonitorUpdate | null) =>
+  Boolean(update && (update.status === 'unavailable' || update.updateAvailable && update.parserChanged !== false));
+
+function releaseStatusText(update: MonitorUpdate) {
+  if (update.status !== 'ok') return '上游版本检查暂不可用，稍后自动重试';
+  if (!update.updateAvailable) return `上游版本已检查：${update.latestVersion}`;
+  if (update.parserChanged === false) return `上游新版本 ${update.latestVersion} 未改动本适配器使用的解析器文件，不提醒；可选更新版本记录`;
+  if (update.parserChanged) return `发现上游新版本 ${update.latestVersion}，解析器有 ${update.parserChangedFiles?.length ?? 0} 个文件变化，可更新适配器并检查接口兼容性`;
+  return `发现上游新版本 ${update.latestVersion}，暂无法确认解析器是否变化，可更新适配器并检查接口兼容性`;
+}
 
 type MonitorContextValue = { open: boolean; toggle: () => void; snapshot: MonitorSnapshot | null; warning: boolean };
 const MonitorContext = createContext<MonitorContextValue | null>(null);
@@ -68,19 +100,39 @@ const compactTokenCount = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1,
 });
 
-function TokenCounts({ tokens, native = false, count }: {
+function TokenCounts({ tokens, native = false, reasoning, count }: {
   tokens: MonitorTokens;
   native?: boolean;
+  reasoning?: number | null;
   count: (value: number) => string;
 }) {
   return <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3" aria-label="token 统计">
-    {([['总计', tokens.total], [native ? '输入（原生）' : '输入（未缓存）', tokens.input], [native ? '输出（原生）' : '输出（含推理）', tokens.output], ['缓存读取', tokens.cacheRead], ['缓存写入', tokens.cacheWrite], [native ? '推理（原生）' : '推理（输出子集）', tokens.reasoning]] as const).map(([label, value]) => <div key={label} className="rounded-lg border border-border bg-muted/30 p-3"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 font-mono text-lg">{count(value)}</dd></div>)}
+    {([['总计', tokens.total], [native ? '输入（原生）' : '输入（未缓存）', tokens.input], [native ? '输出（原生）' : '输出（含推理）', tokens.output], ['缓存读取', tokens.cacheRead], ['缓存写入', tokens.cacheWrite], [native ? '推理（原生）' : '推理（输出子集）', reasoning === undefined ? tokens.reasoning : reasoning]] as const).map(([label, value]) => <div key={label} className="rounded-lg border border-border bg-muted/30 p-3"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="mt-1 font-mono text-lg">{value === null ? '未单独上报' : count(value)}</dd></div>)}
   </dl>;
 }
 
-function SessionModelBreakdown({ rows, count }: {
+function SessionCost({ summary, pricing }: { summary: MonitorCostSummary; pricing: MonitorPricing }) {
+  const { cost } = summary;
+  return (
+    <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3" aria-label="本会话 API 等价费用">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span className="text-xs text-muted-foreground">本会话 API 等价费用</span>
+        <span className="font-mono text-lg font-semibold text-amber-700 dark:text-amber-400">{formatMonitorUsd(cost.total)}</span>
+      </div>
+      <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
+        {([['输入', cost.input], ['输出', cost.output], ['缓存读', cost.cacheRead], ['缓存写', cost.cacheWrite]] as const).map(([label, value]) => (
+          <div key={label} className="flex gap-1.5"><dt>{label}</dt><dd className="text-foreground">{formatMonitorUsd(value)}</dd></div>
+        ))}
+      </dl>
+      <div className="mt-2"><MonitorPricingNote pricing={pricing} summary={summary} /></div>
+    </div>
+  );
+}
+
+function SessionModelBreakdown({ rows, count, pricing }: {
   rows: MonitorSessionModelUsage[];
   count: (value: number) => string;
+  pricing?: MonitorPricing;
 }) {
   if (!rows.length) return null;
   return (
@@ -92,6 +144,8 @@ function SessionModelBreakdown({ rows, count }: {
         {rows.map(item => {
           const speedLabel = formatTokenSpeed(item.speed);
           const label = item.model === '__unattributed' ? '未标注模型' : item.model;
+          const price = pricing?.models[item.model] ?? null;
+          const cost = computeMonitorTokenCost(item.tokens, price);
           return (
             <div
               key={item.model}
@@ -106,6 +160,14 @@ function SessionModelBreakdown({ rows, count }: {
               <span className="flex shrink-0 items-center gap-2 font-mono">
                 {speedLabel && (
                   <span className="text-emerald-700 dark:text-emerald-400">⚡ {speedLabel}</span>
+                )}
+                {pricing && (
+                  <span
+                    className={cost ? 'text-amber-700 dark:text-amber-400' : 'font-sans text-[11px] text-muted-foreground'}
+                    title={cost ? describeMonitorCost(cost, price) : '价格表中没有此模型，未计入费用'}
+                  >
+                    {cost ? formatMonitorUsd(cost.total) : '未计价'}
+                  </span>
                 )}
                 <span>{count(item.tokens.total)}</span>
                 <span className="text-muted-foreground">{formatMonitorSharePercent(item.share)}</span>
@@ -175,7 +237,8 @@ export function MonitorButton({
     onClick={handleClick} title={model ? '查看接口报告的模型、速度、回复与用量' : 'Token Monitor'}
     className="flex h-8 min-w-0 items-center gap-1 rounded-lg border border-border px-2 text-xs hover:bg-muted">
     <Activity className="h-3.5 w-3.5 shrink-0" />
-    <span className={model ? 'hidden max-w-32 truncate sm:inline' : ''}>{model ? (monitor.snapshot?.returnedModel ? '返回：' + monitor.snapshot.returnedModel : '真实返回') : '监控窗口'}</span>
+    {/* data-composer-shrink: the chat composer may shorten this label to keep its footer on one row. */}
+    <span className={model ? 'hidden max-w-32 truncate sm:inline' : ''} data-composer-shrink={model ? '' : undefined}>{model ? (monitor.snapshot?.returnedModel ? '返回：' + monitor.snapshot.returnedModel : '真实返回') : '监控窗口'}</span>
     {model && speedLabel && <span className="hidden shrink-0 font-mono text-[11px] text-emerald-700 dark:text-emerald-400 md:inline">· {speedLabel}</span>}
     {monitor.warning && <span role="status" className="text-amber-600" aria-label="监控有提醒">●</span>}
   </button>;
@@ -240,7 +303,8 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
   const sessionSpeedLabel = formatTokenSpeed(current?.speed);
   const latestSpeedLabel = formatTokenSpeed(current?.latestSpeed);
   const sessionDurationLabel = formatMonitorDuration(current?.timedDurationMs);
-  const warning = Boolean(currentError || current?.alerts.length || update?.updateAvailable || update?.status === 'unavailable');
+  const warning = Boolean(currentError || current?.alerts.length || updateNeedsReminder(update));
+  const sessionCost = current ? summarizeMonitorSessionCost(current, current.pricing) : null;
   return <ReplyModelProvider sessionId={sessionId}><MonitorContext.Provider value={{ open, toggle: () => setOpen(value => !value), snapshot: current, warning }}>
     {children}
     <Dialog open={open} onOpenChange={setOpen}>
@@ -265,16 +329,37 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
           {(current?.totals || !!current?.usage.length) && <button type="button" aria-pressed={compactCounts}
             className="mb-2 rounded border border-border px-3 py-1 text-xs aria-pressed:bg-muted"
             onClick={() => setCompactCounts(value => !value)}>缩写 Token 数量</button>}
-          {current?.totals ? <><p className="mb-2 text-xs text-muted-foreground">{current.totalsScope === 'native' ? '原生累计快照' : current.totalsScope === 'session' ? '会话累计用量' : '最近记录用量（非完整会话）'} · 按提供商原始用量口径展示</p><TokenCounts count={count} tokens={current.totals} native={current.totalsScope === 'native'} />{!!current.modelUsage?.length && <SessionModelBreakdown count={count} rows={current.modelUsage} />}</> : current?.status === 'ok' && <p className="text-sm text-muted-foreground">原始记录尚未报告 token 用量。</p>}
+          {current?.totals ? <><p className="mb-2 text-xs text-muted-foreground">{current.totalsScope === 'native' ? '原生累计快照' : current.totalsScope === 'session' ? '会话累计用量' : '最近记录用量（非完整会话）'} · 按提供商原始用量口径展示</p><TokenCounts count={count} tokens={current.totals} native={current.provider === 'antigravity'} reasoning={current.provider === 'claude' ? current.reasoningTokens ?? null : undefined} />{sessionCost && current.pricing && <SessionCost summary={sessionCost} pricing={current.pricing} />}{!!current.modelUsage?.length && <SessionModelBreakdown count={count} rows={current.modelUsage} pricing={current.pricing} />}</> : current?.status === 'ok' && <p className="text-sm text-muted-foreground">原始记录尚未报告 token 用量。</p>}
+          {current?.provider === 'antigravity' && current.totals && <p className="mt-2 text-xs text-muted-foreground">输入中缓存读取占比：{current.cacheReadShare == null ? '原始记录不足' : formatMonitorSharePercent(current.cacheReadShare)}（按新增输入、缓存读和缓存写合计）</p>}
           {current?.usageNote && <p className="mt-2 text-xs text-muted-foreground">{current.usageNote}</p>}
           {current?.limited && <p className="mt-2 text-xs text-muted-foreground">回复正文仅读取最近 4 MiB，最多展示 30 条回复和 60 次用量；历史用量另行扫描完整记录。</p>}
-          {!!current?.usage.length && <details className="mt-4"><summary className="cursor-pointer text-sm">{current.totalsScope === 'native' ? '原生累计快照' : '每次返回的 token 明细'}（{current.usage.length}）</summary><div className="mt-2 overflow-x-auto"><table className="w-full whitespace-nowrap text-left text-xs"><thead><tr>{['时间', '模型', '速度', '耗时', '输入', '输出', '缓存读', '缓存写', '推理', '总计'].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead><tbody>{current.usage.map((event, index) => <tr key={index} className="border-t border-border"><td className="p-2">{event.timestamp ? new Date(typeof event.timestamp === 'number' && event.timestamp < 1e12 ? event.timestamp * 1000 : event.timestamp).toLocaleTimeString() : '—'}</td><td className="max-w-40 truncate p-2 font-mono" title={event.model || event.requestedModel || ''}>{event.model || (event.requestedModel ? `${event.requestedModel}*` : '—')}</td><td className="p-2 font-mono text-emerald-700 dark:text-emerald-400">{formatTokenSpeed(event.tokensPerSec) || '—'}</td><td className="p-2 font-mono text-muted-foreground">{formatMonitorDuration(event.durationMs) || '—'}</td>{(['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'total'] as const).map(key => <td key={key} className="p-2 font-mono">{count(event.tokens[key])}</td>)}</tr>)}</tbody></table></div></details>}
+          {!!current?.usage.length && <details className="mt-4">
+            <summary className="cursor-pointer text-sm">逐轮用量与耗时（最近 {current.usage.length} 条）</summary>
+            <div className="mt-2 overflow-x-auto"><table className="w-full whitespace-nowrap text-left text-xs">
+              <thead><tr>{['时间', '模型', '缓存读取', '新增输入', '输出', '耗时', '速度', '缓存写入', '推理', '原始总计'].map(label => <th key={label} className="p-2">{label}</th>)}</tr></thead>
+              <tbody>{current.usage.map((event, index) => {
+                const t = event.tokens;
+                const snapshot = event.kind === 'snapshot';
+                const input = current.provider === 'antigravity' ? event.newInputTokens : t.input;
+                const reasoning = current.provider === 'claude' ? event.reasoningTokens : t.reasoning;
+                return <tr key={index} className="border-t border-border">
+                  <td className="p-2">{event.timestamp ? new Date(typeof event.timestamp === 'number' && event.timestamp < 1e12 ? event.timestamp * 1000 : event.timestamp).toLocaleTimeString() : '—'}{snapshot && '（累计快照重置）'}</td>
+                  <td className="p-2">{event.model || (event.requestedModel ? event.requestedModel + '（请求）' : '未标注')}</td>
+                  {[snapshot ? null : t.cacheRead, input, snapshot ? null : t.output].map((v, i) => <td key={i} className="p-2 font-mono">{v == null ? '—' : count(v)}</td>)}
+                  <td className="p-2">{formatMonitorDuration(event.durationMs) || '—'}</td>
+                  <td className="p-2">{formatTokenSpeed(event.tokensPerSec) || '—'}</td>
+                  <td className="p-2">{snapshot ? '—' : count(t.cacheWrite)}</td>
+                  <td className="p-2">{snapshot || reasoning == null ? '未单独上报' : count(reasoning)}</td>
+                  <td className="p-2">{count(t.total)}</td>
+                </tr>;
+              })}</tbody></table></div>
+          </details>}
           <h3 className="mb-2 mt-4 text-sm font-medium">回复原文与返回字段</h3>
           {current?.replies.map(reply => <article key={reply.id} className="mb-3 rounded-lg border border-border p-3 text-xs"><div className="mb-2 flex flex-wrap gap-2 text-muted-foreground"><time>{reply.timestamp ? new Date(typeof reply.timestamp === 'number' && reply.timestamp < 1e12 ? reply.timestamp * 1000 : reply.timestamp).toLocaleString() : '时间未报告'}</time><span className="break-all">返回模型：{reply.model || '未报告'}</span></div><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words font-sans text-sm">{reply.content || '此条仅含用量或模型字段'}</pre><details className="mt-2"><summary className="cursor-pointer text-muted-foreground">查看原始返回字段（文本、模型、usage）</summary><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(reply.raw, null, 2)}</pre></details>{reply.truncated && <p>此条回复超过展示上限，已截取前 100,000 字符。</p>}</article>)}
           {current?.status === 'ok' && !current.replies.length && <p className="text-sm text-muted-foreground">尚未记录到模型回复。</p>}
           {current && <p className="text-xs text-muted-foreground">更新于 {new Date(current.checkedAt).toLocaleTimeString()}</p>}
         </>}
-        <div className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground"><a href="https://github.com/Javis603/token-monitor" target="_blank" rel="noopener noreferrer" className="underline">Javis603/token-monitor</a> · <a href="https://github.com/junhoyeo/tokscale" target="_blank" rel="noopener noreferrer" className="underline">tokscale</a> · mintcli 适配版 v1.21.0{update && <> · 解析器 {update.installedVersion}<div className="mt-1 flex items-start gap-2"><p className="min-w-0 flex-1">{update.status !== 'ok' ? '上游版本检查暂不可用，稍后自动重试' : update.updateAvailable ? `发现上游新版本 ${update.latestVersion}，可更新适配器并检查接口兼容性` : `上游版本已检查：${update.latestVersion}`} · <a href={update.url} target="_blank" rel="noopener noreferrer" className="underline">查看更新</a></p><MonitorUpdater available={update.status === 'ok' && update.updateAvailable} /></div></>}</div>
+        <div className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground"><a href="https://github.com/Javis603/token-monitor" target="_blank" rel="noopener noreferrer" className="underline">Javis603/token-monitor</a> · <a href="https://github.com/junhoyeo/tokscale" target="_blank" rel="noopener noreferrer" className="underline">tokscale</a> · <a href="https://github.com/BerriAI/litellm" target="_blank" rel="noopener noreferrer" className="underline">LiteLLM 价格表</a> · mintcli 适配版 v1.26.0{update && <> · 解析器 {update.installedVersion}<div className="mt-1 flex items-start gap-2"><p className="min-w-0 flex-1">{releaseStatusText(update)} ·<a href={update.url} target="_blank" rel="noopener noreferrer" className="underline">查看更新</a></p><MonitorUpdater available={update.status === 'ok' && update.updateAvailable} /></div></>}</div>
       </DialogContent>
     </Dialog>
   </MonitorContext.Provider></ReplyModelProvider>;

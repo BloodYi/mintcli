@@ -18,6 +18,8 @@ import AboutTab from '@/modules/settings/tabs/AboutTab';
 import { useSettingsController } from '@/modules/settings/hooks/useSettingsController';
 import { useWebPush } from '@/modules/settings/hooks/useWebPush';
 import type { AgentSettingsProject } from '@/shared/types';
+import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
+import { getDesktopNotificationsBridge } from '@/shared/utils';
 
 type SettingsProps = {
   isOpen: boolean;
@@ -37,11 +39,7 @@ type DesktopNotificationsState = {
 /** Exported as the settings module's public entry point and rendered by the sidebar module as its settings dialog. */
 function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: SettingsProps) {
   const { t } = useTranslation('settings');
-  const desktopNotificationsBridge = useMemo(() => (
-    typeof window === 'undefined'
-      ? null
-      : ((window as any).cloudcliDesktopNotifications || null)
-  ), []);
+  const desktopNotificationsBridge = useMemo(() => getDesktopNotificationsBridge() as any, []);
   const [desktopNotificationsState, setDesktopNotificationsState] = useState<DesktopNotificationsState | null>(null);
   const {
     activeTab,
@@ -152,8 +150,11 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     };
 
     window.addEventListener('keydown', handleKeyDown);
+    // The account manager opens over the chat, so Settings gets out of its way.
+    window.addEventListener(OPEN_ACCOUNT_MANAGER_EVENT, onClose);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener(OPEN_ACCOUNT_MANAGER_EVENT, onClose);
     };
   }, [isOpen, onClose]);
 

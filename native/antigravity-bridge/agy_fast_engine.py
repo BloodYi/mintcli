@@ -29,7 +29,7 @@ logger = logging.getLogger("antigravity-chat.agy-fast")
 
 AGY_FAST_REPO_URL = os.getenv("MINTCLI_AGY_FAST_REPO", "https://github.com/INK-Q/agy-fast.git")
 AGY_FAST_GITHUB_SLUG = os.getenv("MINTCLI_AGY_FAST_GITHUB_SLUG", "INK-Q/agy-fast")
-AGY_FAST_DIR = Path(os.getenv("MINTCLI_AGY_FAST_DIR", "/var/lib/cloudcli/agy-fast"))
+AGY_FAST_DIR = Path(os.getenv("MINTCLI_AGY_FAST_DIR", "/var/lib/mintcli/agy-fast"))
 STATE_FILENAME = ".mintcli-update-state.json"
 
 DEFAULT_TOOLS = (
@@ -76,7 +76,7 @@ def resolve_node_bin() -> str:
 def resolve_agy_bin() -> str | None:
     for candidate in (
         os.getenv("AGY_BIN", "").strip(),
-        "/var/lib/cloudcli/cli/bin/agy",
+        "/var/lib/mintcli/cli/bin/agy",
         shutil.which("agy") or "",
     ):
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
@@ -400,7 +400,7 @@ def get_agy_fast_session_snapshot(
     node_bin = resolve_node_bin()
     env = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", "/var/lib/cloudcli"),
+        "HOME": os.environ.get("HOME", "/var/lib/mintcli"),
         "PLUGIN_ROOT": str(base),
         "AGY_PLUGIN_ROOT": str(base),
         "AGY_FAST_AUTO_UPDATE": "0",

@@ -65,7 +65,6 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
   const replyModels: ReplyModelEvidence[] = [];
   const timedTurns: MonitorTimedUsageEvent[] = [];
   const byItem = new Map(captures.flatMap(record => (record.itemIds || []).map(id => [id, record] as const)));
-  const newest = [...captures].reverse();
   let requestedModel: string | null = null;
   const contexts: { timestamp: number; model: string | null }[] = [];
   const name = (value: unknown): string | null =>
@@ -170,7 +169,7 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
           add(reported, message.model);
         }
         const observed =
-          byItem.get(message.id) || newest.find(record => Date.parse(record.timestamp) <= Date.parse(row.timestamp));
+          byItem.get(message.id);
         const aliases = [message.id, row.uuid].filter((id): id is string => typeof id === 'string' && !!id);
         if (observed?.kind === 'response') aliases.push(...(observed.itemIds || []));
         if (Array.isArray(message.content) && row.uuid) {
@@ -261,6 +260,8 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
             pendingClaudeStartMs = null;
           } else if (message.usage && typeof message.usage === 'object') {
             const u = message.usage as Row;
+            const rawReasoning = u.reasoning_output_tokens ?? u.output_tokens_details?.reasoning_tokens ?? u.reasoning_tokens;
+            const reasoning = typeof rawReasoning === 'number' && Number.isFinite(rawReasoning) && rawReasoning >= 0 ? rawReasoning : null;
             const at = parseMonitorTimestampMs(row.timestamp);
             const msgId = typeof message.id === 'string' && message.id ? message.id : null;
             const tools: string[] = Array.isArray(message.content)
@@ -270,6 +271,10 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
               : [];
             const existing = msgId ? claudeTurnsById.get(msgId) : undefined;
             if (existing) {
+              if (reasoning !== null) {
+                existing.event.reasoningTokens = reasoning;
+                existing.event.tokens.reasoning = reasoning;
+              }
               existing.event.tools = [...new Set([...(existing.event.tools || []), ...tools])];
               if (at !== null && existing.startMs !== null && at > existing.startMs) {
                 const span = at - existing.startMs;
@@ -299,13 +304,17 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
                 output: u.output_tokens,
                 cacheRead: u.cache_read_input_tokens,
                 cacheWrite: u.cache_creation_input_tokens,
-                reasoning: 0,
+                reasoning,
               });
+              // Claude Code writes 1-hour prompt cache entries, billed above the 5-minute rate.
+              const cacheWrite1h = Math.min(tokens.cacheWrite, safeCount(u.cache_creation?.ephemeral_1h_input_tokens));
+              if (cacheWrite1h > 0) tokens.cacheWrite1h = cacheWrite1h;
               const tokensPerSec = computeTokensPerSec(tokens.output, durationMs);
               const turnEvent: MonitorTimedUsageEvent = {
                 kind: 'turn',
                 timestamp: row.timestamp || '',
                 tokens,
+                reasoningTokens: reasoning,
                 model: name(message.model),
                 requestedModel: name(row.requestedModel) || requestedModel,
                 durationMs,

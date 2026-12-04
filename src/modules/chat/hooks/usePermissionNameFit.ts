@@ -1,6 +1,8 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 
+import { hiddenLabelWidth, observeShrinkLabels } from '@/modules/chat/hooks/useComposerRowFit';
+
 /**
  * Sub-pixel slack. Widths come from getBoundingClientRect, so a toolbar that
  * fits exactly can still measure a fraction of a pixel wider than its footer.
@@ -115,8 +117,11 @@ export function usePermissionNameFit(
 
     const next = fitsPermissionName({
       room,
-      toolsWidth: tools.getBoundingClientRect().width,
-      controlsWidth: controls.getBoundingClientRect().width - triggerWidth + ICON_ONLY_WIDTH,
+      // Plus the gap a shared row keeps between tools and controls (none when wrapping).
+      toolsWidth: tools.getBoundingClientRect().width + (parseFloat(footerStyle.columnGap) || 0),
+      // A row squeezed by useComposerRowFit shortens the model labels; count
+      // what they hide, so the name is still only shown where it truly fits.
+      controlsWidth: controls.getBoundingClientRect().width + hiddenLabelWidth(controls) - triggerWidth + ICON_ONLY_WIDTH,
       nameWidth: namedWidth - ICON_ONLY_WIDTH,
       mayWrap,
       margin: isDecided && isShown ? 0 : SHOW_MARGIN,
@@ -134,11 +139,17 @@ export function usePermissionNameFit(
 
     // The footer changes width with the window, the sidebar and a docked
     // editor; the tools when the clear button appears; the controls when the
-    // model or the name changes.
-    const observer = new ResizeObserver(() => measure());
+    // model or the name changes. On a row squeezed by useComposerRowFit the
+    // controls keep their width and only the shortened labels change.
+    const { controls } = parts;
+    const observer = new ResizeObserver(() => {
+      observeShrinkLabels(observer, controls);
+      measure();
+    });
     observer.observe(parts.footer);
     observer.observe(parts.tools);
-    observer.observe(parts.controls);
+    observer.observe(controls);
+    observeShrinkLabels(observer, controls);
     return () => observer.disconnect();
   }, [measure, name, triggerRef]);
 

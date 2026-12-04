@@ -75,7 +75,7 @@ test('relay forwards Codex image POSTs with their credentials and bytes without 
     assert.deepEqual((await readResponseCapture(sessionId)).map(record => record.kind), ['turn']);
   } finally {
     await capture.close(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
-    await rm(path.join(os.homedir(), '.claude-code-ui/token-monitor', sessionId + '.jsonl'), { force: true });
+    await rm(path.join(os.homedir(), '.mintcli/token-monitor', sessionId + '.jsonl'), { force: true });
   }
 });
 
@@ -115,7 +115,7 @@ test('Responses relay preserves split SSE bytes and auth while recording only re
     assert.equal((await fetch(capture.baseUrl.replace(/\/[^/]+$/, '/wrong') + '/responses')).status, 404);
   } finally {
     await capture.close(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
-    await rm(path.join(os.homedir(), '.claude-code-ui/token-monitor', sessionId + '.jsonl'), { force: true });
+    await rm(path.join(os.homedir(), '.mintcli/token-monitor', sessionId + '.jsonl'), { force: true });
   }
 });
 
@@ -143,7 +143,7 @@ test('capture joins actual HTTP model to native reply and clears older model on 
   } finally {
     await capture.close(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
-    await rm(path.join(os.homedir(), '.claude-code-ui/token-monitor', sessionId + '.jsonl'), { force: true });
+    await rm(path.join(os.homedir(), '.mintcli/token-monitor', sessionId + '.jsonl'), { force: true });
   }
 });
 
@@ -153,7 +153,7 @@ test('a later compatible reply without model never inherits a completed native t
   const { mkdtemp, writeFile, mkdir } = await import('node:fs/promises');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'monitor-switch-'));
   const sessionId = randomUUID();
-  const metadata = path.join(os.homedir(), '.claude-code-ui/token-monitor', sessionId + '.jsonl');
+  const metadata = path.join(os.homedir(), '.mintcli/token-monitor', sessionId + '.jsonl');
   const file = path.join(directory, 'session.jsonl');
   try {
     await mkdir(path.dirname(metadata), { recursive: true });
@@ -188,7 +188,7 @@ for (const format of ['sse', 'json'] as const) {
       assert.equal((await readResponseCapture(sessionId)).at(-1)?.model, 'actual-headerless-model');
     } finally {
       await capture.close(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
-      await rm(path.join(os.homedir(), '.claude-code-ui/token-monitor', sessionId + '.jsonl'), { force: true });
+      await rm(path.join(os.homedir(), '.mintcli/token-monitor', sessionId + '.jsonl'), { force: true });
     }
   });
 }
@@ -210,6 +210,6 @@ test('output item events retain exact model association when completed payload i
     assert.ok(!JSON.stringify(records).includes('private'));
   } finally {
     await capture.close(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
-    await rm(path.join(os.homedir(), '.claude-code-ui/token-monitor', sessionId + '.jsonl'), { force: true });
+    await rm(path.join(os.homedir(), '.mintcli/token-monitor', sessionId + '.jsonl'), { force: true });
   }
 });

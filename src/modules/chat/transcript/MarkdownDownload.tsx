@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { useMarkdownWorkspaceProjectId } from '@/modules/chat/context/MarkdownWorkspaceContext';
 import { api } from '@/shared/api';
+import { isAppAssetPath } from '@/shared/utils';
 
 /** Used by chat markdown to save a generated file through the reader's browser. */
 export function MarkdownDownload({ path, children }: { path: string; children: ReactNode }) {
@@ -12,7 +13,7 @@ export function MarkdownDownload({ path, children }: { path: string; children: R
     setStatus('pending');
     try {
       const filename = path.split('/').pop() || 'download';
-      let response = path.includes('/.cloudcli/assets/')
+      let response = isAppAssetPath(path)
         ? await api.assets.file(filename)
         : projectId ? await api.readFileBlob(projectId, path) : null;
       if ((!response || !response.ok) && api.antigravity?.download) {

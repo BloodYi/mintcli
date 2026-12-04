@@ -43,7 +43,7 @@ export const THEME_SKINS = [
  * Font stack used to render the mintcli wordmark consistently wherever the brand name
  * appears as text. Apply it inline so the wordmark does not inherit a themed font.
  */
-export const CLOUDCLI_WORDMARK_FONT_FAMILY =
+export const MINTCLI_WORDMARK_FONT_FAMILY =
   'ui-sans-serif, system-ui, sans-serif, Apple Color Emoji, Segoe UI Emoji, Segoe UI Symbol, Noto Color Emoji';
 
 // ---------------------------
@@ -239,3 +239,13 @@ export const PROVIDER_PERMISSION_PREFERENCE_KEYS: Record<LLMProvider, UserPrefer
   codex: 'codexPermissions',
   opencode: 'opencodePermissions',
 };
+
+// ---------------------------
+
+//----------------- CROSS-MODULE WINDOW EVENTS ------------
+
+/**
+ * Window event that asks the chat's account switcher to open the account manager.
+ * Dispatched by settings (which also closes itself on it) so account actions live in one place.
+ */
+export const OPEN_ACCOUNT_MANAGER_EVENT = 'mintcli:open-account-manager';

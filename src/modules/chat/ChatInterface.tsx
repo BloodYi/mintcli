@@ -44,6 +44,8 @@ type ChatInterfaceProps = {
   isActive: boolean;
   isMobile?: boolean;
   mobileAccountSlot?: HTMLElement | null;
+  /** Desktop header element that receives the account switcher. */
+  desktopAccountSlot?: HTMLElement | null;
   mobileToolsSlot?: HTMLElement | null;
   mobileExportSlot?: HTMLElement | null;
   onCloseMobileAccount?: () => void;
@@ -81,6 +83,7 @@ function ChatInterface({
   isActive,
   isMobile = false,
   mobileAccountSlot = null,
+  desktopAccountSlot = null,
   mobileToolsSlot = null,
   mobileExportSlot = null,
   onCloseMobileAccount,
@@ -656,6 +659,8 @@ function ChatInterface({
           onChoice={setActiveConnection}
           onProviderChange={handleAccountProviderChange}
           mobileFolded={isMobile}
+          desktopHeader={!isMobile}
+          desktopSlot={desktopAccountSlot}
           mobileSlot={mobileAccountSlot}
           onOpenManager={onCloseMobileAccount}
         />

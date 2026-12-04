@@ -1,7 +1,18 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
-import type { Project, ProjectSession, QuickSettingsTab, SlashCommand } from '@/shared/types';
+import type {
+  MonitorCostBreakdown,
+  MonitorCostSummary,
+  MonitorModelPrice,
+  MonitorPricing,
+  MonitorSessionModelUsage,
+  MonitorTokens,
+  Project,
+  ProjectSession,
+  QuickSettingsTab,
+  SlashCommand,
+} from '@/shared/types';
 
 //----------------- DEPLOYMENT MODE ------------
 
@@ -287,6 +298,109 @@ export const formatMonitorDuration = (durationMs: number | null | undefined): st
   return remainSeconds > 0 ? `${minutes}m ${remainSeconds}s` : `${minutes}m`;
 };
 
+const monitorCount = (value: unknown): number => {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+};
+
+/** Returns an all-zero cost breakdown for Token Monitor cost accumulators. */
+export const emptyMonitorCost = (): MonitorCostBreakdown => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 });
+
+/**
+ * Prices one disjoint token bucket at API list prices (USD per token). Reasoning is part of output and
+ * is not billed twice; `cacheWrite1h` is the subset of cache writes billed at the 1-hour rate.
+ * Returns null without a price so callers can show "未计价" instead of a misleading $0.
+ */
+export const computeMonitorTokenCost = (
+  tokens: Partial<MonitorTokens> | null | undefined,
+  price: MonitorModelPrice | null | undefined,
+): MonitorCostBreakdown | null => {
+  if (!tokens || !price) return null;
+  const writes = monitorCount(tokens.cacheWrite);
+  const writes1h = Math.min(writes, monitorCount(tokens.cacheWrite1h));
+  const input = monitorCount(tokens.input) * price.input;
+  const output = monitorCount(tokens.output) * price.output;
+  const cacheRead = monitorCount(tokens.cacheRead) * price.cacheRead;
+  const cacheWrite = (writes - writes1h) * price.cacheWrite + writes1h * price.cacheWrite1h;
+  return { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite };
+};
+
+/**
+ * Sums API-equivalent cost across per-model token rows (session breakdowns or global model rows).
+ * Rows without a known price contribute to `unpricedTokens` instead of the total.
+ */
+export const summarizeMonitorCost = (
+  rows: { model: string; tokens: Partial<MonitorTokens> | null | undefined }[],
+  pricing: MonitorPricing | null | undefined,
+): MonitorCostSummary => {
+  const summary: MonitorCostSummary = { cost: emptyMonitorCost(), pricedTokens: 0, unpricedTokens: 0, unpricedModels: [], normalized: false };
+  for (const row of rows) {
+    const total = monitorCount(row.tokens?.total);
+    const price = pricing?.models[row.model] ?? null;
+    const cost = computeMonitorTokenCost(row.tokens, price);
+    if (!cost) {
+      if (total > 0) {
+        summary.unpricedTokens += total;
+        if (!summary.unpricedModels.includes(row.model)) summary.unpricedModels.push(row.model);
+      }
+      continue;
+    }
+    summary.pricedTokens += total;
+    if (price?.match === 'normalized') summary.normalized = true;
+    for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const) summary.cost[key] += cost[key];
+  }
+  return summary;
+};
+
+/**
+ * Prices one indexed conversation: per-model rows when available, otherwise its totals under the
+ * response-reported model, then the configured model. Used by the history list, inspector and composer.
+ */
+export const summarizeMonitorSessionCost = (
+  session: {
+    modelUsage?: MonitorSessionModelUsage[];
+    totals?: Partial<MonitorTokens> | null;
+    returnedModel?: string | null;
+    reportedModels?: string[];
+    configuredModel?: string | null;
+  },
+  pricing: MonitorPricing | null | undefined,
+): MonitorCostSummary | null => {
+  if (!pricing) return null;
+  if (session.modelUsage?.length) return summarizeMonitorCost(session.modelUsage, pricing);
+  if (!session.totals) return null;
+  const model = session.returnedModel || session.reportedModels?.[0] || session.configuredModel || '__unattributed';
+  return summarizeMonitorCost([{ model, tokens: session.totals }], pricing);
+};
+
+/** Formats a USD amount for monitor displays: sub-cent amounts stay visible, large ones drop decimals. */
+export const formatMonitorUsd = (value: number | null | undefined): string => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '$0.00';
+  if (value < 0.01) return '<$0.01';
+  if (value < 10) return `$${value.toFixed(value < 1 ? 3 : 2)}`;
+  if (value < 1000) return `$${value.toFixed(2)}`;
+  return `$${Math.round(value).toLocaleString('en-US')}`;
+};
+
+/**
+ * Builds the hover text for a monitor cost: the per-category split and, when given, the list price
+ * per million tokens and the catalog key it came from. Used by the monitor dialog and the composer card.
+ */
+export const describeMonitorCost = (cost: MonitorCostBreakdown, price?: MonitorModelPrice | null): string => {
+  const lines = [
+    `输入 ${formatMonitorUsd(cost.input)} · 输出 ${formatMonitorUsd(cost.output)} · 缓存读 ${formatMonitorUsd(cost.cacheRead)} · 缓存写 ${formatMonitorUsd(cost.cacheWrite)}`,
+  ];
+  if (price) {
+    const perMillion = (value: number) => `$${Number((value * 1e6).toPrecision(4))}`;
+    const write = price.cacheWrite1h !== price.cacheWrite
+      ? `${perMillion(price.cacheWrite)}（1 小时 ${perMillion(price.cacheWrite1h)}）`
+      : perMillion(price.cacheWrite);
+    lines.push(`每百万 Token：输入 ${perMillion(price.input)} · 输出 ${perMillion(price.output)} · 缓存读 ${perMillion(price.cacheRead)} · 缓存写 ${write}`);
+    lines.push(`价格来源：${price.matchedKey}${price.match === 'normalized' ? '（去除强度/渠道后缀匹配）' : ''}`);
+  }
+  return lines.join('\n');
+};
+
 /** Formats a `[0, 1]` token share ratio as a percentage, preserving `<1%` for non-zero slivers. */
 export const formatMonitorSharePercent = (share: number): string => {
   if (!Number.isFinite(share) || share <= 0) return '0%';
@@ -294,3 +408,57 @@ export const formatMonitorSharePercent = (share: number): string => {
   if (percent > 0 && percent < 1) return '<1%';
   return `${Math.round(Math.min(100, percent))}%`;
 };
+
+// ---------------------------
+
+//----------------- QUOTA DISPLAY ------------
+
+/**
+ * Text and fill classes for a remaining-quota percentage (null = not returned by the provider).
+ * Shared by QuotaWindow and the collapsed quota pill so both use the same 40% / 20% warning thresholds.
+ */
+export const quotaTone = (percent: number | null): { text: string; fill: string } => ({
+  text: percent === null ? 'text-muted-foreground' : percent < 20 ? 'text-red-600 dark:text-red-400' : percent < 40 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400',
+  fill: percent === null ? 'bg-muted-foreground/20' : percent < 20 ? 'bg-red-500' : percent < 40 ? 'bg-amber-500' : 'bg-emerald-500',
+});
+
+// ---------------------------
+
+//----------------- ACCOUNT LABELS ------------
+
+/**
+ * Short label for an account chip: the name, or an email's local part, falling back to 账号管理.
+ * Shared by the mobile header pill and the desktop account switcher so both show the same name.
+ */
+export function formatCompactAccountLabel(account: { name?: string; email?: string } | null | undefined): string {
+  const raw = (account?.name || account?.email || '').trim();
+  if (!raw) return '账号管理';
+  if (raw.includes('@')) {
+    const localPart = raw.split('@')[0]?.trim();
+    if (localPart) return localPart;
+  }
+  return raw;
+}
+
+// ---------------------------
+
+//----------------- APP DATA PATHS ------------
+
+/**
+ * True when a path points into the server's global chat-attachment store. New uploads live under
+ * `/.mintcli/assets/`; transcripts written before the rename still say `/.cloudcli/assets/`, which the
+ * server keeps resolving through a symlink. Used by the markdown image, video and download renderers.
+ */
+export function isAppAssetPath(path: string): boolean {
+  return path.includes('/.mintcli/assets/') || path.includes('/.cloudcli/assets/');
+}
+
+/**
+ * The desktop app's notification bridge. Desktop builds made before the rename expose it as
+ * `cloudcliDesktopNotifications`, newer ones as `mintcliDesktopNotifications`; either is accepted.
+ */
+export function getDesktopNotificationsBridge(): unknown {
+  if (typeof window === 'undefined') return null;
+  const host = window as unknown as { mintcliDesktopNotifications?: unknown; cloudcliDesktopNotifications?: unknown };
+  return host.mintcliDesktopNotifications || host.cloudcliDesktopNotifications || null;
+}

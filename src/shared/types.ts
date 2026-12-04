@@ -1995,6 +1995,58 @@ export type MonitorTokens = {
   cacheWrite: number;
   reasoning: number;
   total: number;
+  /** Subset of cacheWrite billed at the 1-hour prompt-cache rate (Claude); absent elsewhere. */
+  cacheWrite1h?: number;
+};
+
+/** First-party API list prices (USD per token) resolved for one model label. */
+export type MonitorModelPrice = {
+  model: string;
+  /** LiteLLM catalog key that supplied the price. */
+  matchedKey: string;
+  /** `normalized` when effort/channel suffixes were removed to find the price. */
+  match: 'exact' | 'normalized';
+  provider: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  /** 5-minute prompt-cache write. */
+  cacheWrite: number;
+  /** 1-hour prompt-cache write (Anthropic); equals cacheWrite elsewhere. */
+  cacheWrite1h: number;
+};
+
+/** USD cost of one token bucket at API list prices, split by billing category (cacheWrite includes 1-hour writes). */
+export type MonitorCostBreakdown = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+};
+
+/** Session or scope cost summed over per-model rows; unpriced models are reported, never guessed. */
+export type MonitorCostSummary = {
+  cost: MonitorCostBreakdown;
+  /** Tokens whose model had a list price. */
+  pricedTokens: number;
+  /** Tokens of unattributed or unknown models, excluded from the cost. */
+  unpricedTokens: number;
+  unpricedModels: string[];
+  /** True when at least one model price came from suffix normalization (e.g. `-high` effort tags). */
+  normalized: boolean;
+};
+
+/** Price table attached to Token Monitor payloads; costs are API-equivalent estimates, not invoices. */
+export type MonitorPricing = {
+  currency: 'USD';
+  basis: 'api-list-price';
+  source: string;
+  sourceUrl: string;
+  origin: 'live' | 'cache' | 'bundled' | 'none';
+  updatedAt: number | null;
+  error: string | null;
+  models: Record<string, MonitorModelPrice | null>;
 };
 
 /** Numeric/model-only monitor record for one reply; aliases cover native text blocks.
@@ -2137,6 +2189,8 @@ export type MonitorSessionsPayload = {
   summary?: MonitorGlobalSummary;
   thinkTranslate?: MonitorThinkTranslateSummary;
   checkedAt?: number;
+  /** API list prices for every model label in the payload; absent when pricing is unavailable. */
+  pricing?: MonitorPricing;
 };
 // ---------------------------
 

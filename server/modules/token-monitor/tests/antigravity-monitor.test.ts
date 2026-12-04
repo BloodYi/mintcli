@@ -11,6 +11,11 @@ test('AGY history reads returned evidence and latest cumulative metrics without 
   const session = { session_id: 'agy', provider: 'antigravity', model: 'selected', provider_session_id: 'native' };
   const service = createTokenMonitorService({ getSession: () => session, listSessions: () => [session] });
   const result = await service.snapshot('agy');
+  assert.ok('cacheReadShare' in result);
+  assert.equal(result.cacheReadShare, null);
+  assert.equal(result.usage[0].tokens.cacheRead, 10);
+  assert.equal(result.usage[0].tokens.output, 10);
+  assert.equal(result.usage[0].newInputTokens, null);
   assert.equal(result.returnedModel, 'gemini-real-v2');
   assert.equal(result.totals?.total, 120);
   assert.equal(result.replies.length, 2);

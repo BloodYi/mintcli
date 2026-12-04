@@ -85,7 +85,7 @@ export type ProviderModelOption = {
   description?: string;
   /** Stable SQLite row id used only by model-management actions. */
   recordId?: number;
-  /** True for user-created rows; false for immutable CloudCLI defaults. */
+  /** True for user-created rows; false for immutable mintcli defaults. */
   isCustom?: boolean;
   effort?: {
     default?: string;
@@ -1114,7 +1114,7 @@ export type WorktreePorcelainEntry = {
  *
  * Extends the porcelain entry with everything the Worktrees panel renders:
  * dirty-file count, ahead/behind relative to the base branch (the branch
- * checked out in the main worktree), last-commit metadata, and the CloudCLI
+ * checked out in the main worktree), last-commit metadata, and the mintcli
  * project row linked to the worktree directory (if one was registered).
  */
 export type WorktreeDescriptor = {
@@ -1193,7 +1193,7 @@ export type CreateAndOpenWorktreeResult = CreateWorktreeResult & {
 };
 
 /**
- * Input accepted when registering an existing worktree as a CloudCLI project.
+ * Input accepted when registering an existing worktree as a mintcli project.
  *
  * The service verifies that `worktreePath` belongs to the repository containing
  * `projectPath` before it creates or restores any project record.
@@ -1204,7 +1204,7 @@ export type OpenWorktreeInput = {
 };
 
 /**
- * Project view returned after a worktree is opened in CloudCLI.
+ * Project view returned after a worktree is opened in mintcli.
  *
  * This deliberately mirrors the project-selection payload used by the Projects
  * module so the frontend can switch to the worktree without another lookup.
@@ -1654,16 +1654,6 @@ export type CliApplication = {
   run(argumentsList: string[]): Promise<number>;
 };
 
-/**
- * Sandbox command service consumed by the top-level CLI command dispatcher.
- *
- * Keeping this behind one required dependency lets CLI tests use a tiny fake,
- * while focused Sandbox tests exercise subprocess and filesystem behavior with
- * their own handwritten adapters.
- */
-export type SandboxCommandService = {
-  execute(argumentsList: string[]): Promise<number>;
-};
 
 //----------------- PER-REPLY MODEL EVIDENCE & THROUGHPUT ------------
 /** Disjoint token buckets used across Token Monitor; reasoning is already included in output. */
@@ -1674,6 +1664,37 @@ export type MonitorTokens = {
   cacheWrite: number;
   reasoning: number;
   total: number;
+  /** Subset of cacheWrite billed at the 1-hour prompt-cache rate (Claude); absent elsewhere. */
+  cacheWrite1h?: number;
+};
+
+/** First-party API list prices (USD per token) resolved for one model label. */
+export type MonitorModelPrice = {
+  model: string;
+  /** LiteLLM catalog key that supplied the price. */
+  matchedKey: string;
+  /** `normalized` when effort/channel suffixes were removed to find the price. */
+  match: 'exact' | 'normalized';
+  provider: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  /** 5-minute prompt-cache write. */
+  cacheWrite: number;
+  /** 1-hour prompt-cache write (Anthropic); equals cacheWrite elsewhere. */
+  cacheWrite1h: number;
+};
+
+/** Price table attached to Token Monitor payloads; costs are API-equivalent estimates, not invoices. */
+export type MonitorPricing = {
+  currency: 'USD';
+  basis: 'api-list-price';
+  source: string;
+  sourceUrl: string;
+  origin: 'live' | 'cache' | 'bundled' | 'none';
+  updatedAt: number | null;
+  error: string | null;
+  models: Record<string, MonitorModelPrice | null>;
 };
 
 /** Used by Token Monitor's full-file projection and native AGY adapter. IDs identify
@@ -1692,6 +1713,9 @@ export type ReplyModelEvidence = {
 
 /** One timed/attributed usage entry from a session transcript or native AGY snapshot. */
 export type MonitorTimedUsageEvent = {
+  /** Null when upstream omitted the breakdown or the snapshot reset. */
+  newInputTokens?: number | null;
+  reasoningTokens?: number | null;
   kind: string;
   timestamp: string | number;
   tokens: MonitorTokens;

@@ -16,7 +16,7 @@ type BootstrapResult = {
   runtime: string;
 };
 
-const RESULT_PREFIX = '__CLOUDCLI_BOOTSTRAP_RESULT__';
+const RESULT_PREFIX = '__MINTCLI_BOOTSTRAP_RESULT__';
 const testDirectory = path.dirname(fileURLToPath(import.meta.url));
 const applicationRoot = path.resolve(testDirectory, '..', '..', '..', '..');
 
@@ -25,7 +25,7 @@ function sourceModuleUrl(...segments: string[]): string {
 }
 
 async function runCliBootstrapFixture(isPlatform: boolean): Promise<BootstrapResult> {
-  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), 'cloudcli-cli-bootstrap-'));
+  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), 'mintcli-cli-bootstrap-'));
   const fixtureServerDirectory = path.join(fixtureRoot, 'server');
   const fixtureCliDirectory = path.join(fixtureServerDirectory, 'modules', 'cli');
   const fixtureDatabasePath = path.join(fixtureRoot, 'auth.db');
@@ -36,6 +36,10 @@ async function runCliBootstrapFixture(isPlatform: boolean): Promise<BootstrapRes
       copyFile(
         path.join(applicationRoot, 'server', 'load-env.ts'),
         path.join(fixtureServerDirectory, 'load-env.ts'),
+      ),
+      copyFile(
+        path.join(applicationRoot, 'server', 'legacy-app-data.ts'),
+        path.join(fixtureServerDirectory, 'legacy-app-data.ts'),
       ),
       copyFile(
         path.join(applicationRoot, 'server', 'modules', 'cli', 'cli.ts'),
@@ -75,7 +79,6 @@ export function createCliApplication() {
       getFileStats: () => ({ size: 0, modifiedAt: new Date(0) }),
     },
     output: { log: () => undefined, error: () => undefined },
-    sandboxService: { execute: async () => 0 },
     startServer: async () => undefined,
     startBrowserUseMcp: async () => undefined,
   });
@@ -129,6 +132,9 @@ export function createCliApplication() {
     const childEnvironment = { ...process.env };
     delete childEnvironment.VITE_IS_PLATFORM;
     delete childEnvironment.DATABASE_PATH;
+    // load-env migrates legacy data directories under HOME; keep that inside the fixture.
+    childEnvironment.HOME = fixtureRoot;
+    childEnvironment.USERPROFILE = fixtureRoot;
     const stdout = execFileSync(
       process.execPath,
       [

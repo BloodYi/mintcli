@@ -110,7 +110,7 @@ export function ThinkTranslateOverview({
                   className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 bg-background px-2.5 py-1.5"
                 >
                   <span className="min-w-0 break-all font-mono font-medium">
-                    {row.model}
+                    {row.model === 'default' ? '默认模型' : row.model}
                     <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 font-sans text-[10px] text-muted-foreground">
                       {row.platform === 'agy' ? 'AGY' : row.platform === 'codex' ? 'Codex' : 'AGY + Codex'} · {count(row.callCount)} 次
                     </span>
@@ -148,7 +148,7 @@ export function ThinkTranslateOverview({
                       <td className="max-w-36 truncate p-1.5 font-mono" title={item.accountLabel}>
                         {item.accountLabel}
                       </td>
-                      <td className="max-w-44 truncate p-1.5 font-mono" title={item.reportedModel || item.requestedModel || '默认'}>
+                      <td className="max-w-44 truncate p-1.5 font-mono" title={(item.reportedModel || item.requestedModel) === 'default' ? '默认模型' : (item.reportedModel || item.requestedModel || '默认')}>
                         {item.reportedModel || item.requestedModel || '默认'}
                       </td>
                       <td className="p-1.5">

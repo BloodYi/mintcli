@@ -57,7 +57,7 @@ export default function AppearanceSettingsTab({
       <SettingsSection title={t('appearanceSettings.companion.title', { defaultValue: '桌边搭子（微进度陪伴）' })}>
         <SettingsCard>
           <SettingsRow
-            label={t('appearanceSettings.companion.title', { defaultValue: '桌边搭子（微进度陪伴）' })}
+            label={t('appearanceSettings.companion.modeLabel', { defaultValue: '显示方式' })}
             description={t('appearanceSettings.companion.description', { defaultValue: '在输入框桌边显示工作状态小搭子，统一适配 Antigravity、Codex 与 Claude Code' })}
           >
             <div className="inline-flex rounded-lg border border-border bg-card p-0.5" role="group" aria-label={t('appearanceSettings.companion.title', { defaultValue: '桌边搭子' })}>
@@ -79,14 +79,14 @@ export default function AppearanceSettingsTab({
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title={t('mainTabs.appearance')}>
+      <SettingsSection title={t('account.language')}>
         <SettingsCard>
           <LanguageSelector />
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title={t('appearanceSettings.projectSorting.label')}>
-        <SettingsCard>
+      <SettingsSection title={t('appearanceSettings.keepProjectsExpanded.section', { defaultValue: 'Sidebar' })}>
+        <SettingsCard divided>
           <SettingsRow
             label={t('appearanceSettings.projectSorting.label')}
             description={t('appearanceSettings.projectSorting.description')}
@@ -100,11 +100,6 @@ export default function AppearanceSettingsTab({
               <option value="date">{t('appearanceSettings.projectSorting.recentActivity')}</option>
             </select>
           </SettingsRow>
-        </SettingsCard>
-      </SettingsSection>
-
-      <SettingsSection title={t('appearanceSettings.keepProjectsExpanded.section', { defaultValue: 'Sidebar' })}>
-        <SettingsCard>
           <SettingsRow
             label={t('appearanceSettings.keepProjectsExpanded.label', { defaultValue: 'Keep projects expanded' })}
             description={t('appearanceSettings.keepProjectsExpanded.description', { defaultValue: 'Open several projects together and remember them after reloading.' })}
