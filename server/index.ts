@@ -338,6 +338,16 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     });
   }
 
+  if (err instanceof URIError) {
+    return res.status(400).json({
+      success: false,
+      error: {
+        code: 'INVALID_URI',
+        message: 'Malformed request URI',
+      },
+    });
+  }
+
   console.error(err);
 
   return res.status(500).json({

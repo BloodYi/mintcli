@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import uuid
 from typing import Any
 
 from armor_engine import (
@@ -381,7 +382,8 @@ async def stream_claude_agy(
             ]
             scope = None
             if os.getenv("MINTCLI_CLAUDE_WORKER_SCOPE") == "1":
-                scope = "mintcli-claude-agy-" + turn_id + ".scope"
+                safe_turn = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(turn_id or "turn")).strip("-")[:48] or "turn"
+                scope = f"mintcli-claude-agy-{safe_turn}-{uuid.uuid4().hex[:8]}.scope"
                 argv = [
                     "/usr/bin/systemd-run", "--quiet", "--scope", "--unit=" + scope,
                     "--slice=mintcli.slice", "--property=MemoryMax=7G",
@@ -585,6 +587,7 @@ async def stream_claude_agy(
                 await reap_cli_process(proc)
                 if scope:
                     # Also terminate descendants that started a separate process group.
+                    stop: asyncio.subprocess.Process | None = None
                     try:
                         stop = await asyncio.create_subprocess_exec(
                             "/usr/bin/systemctl", "--no-block", "stop", scope,
@@ -592,6 +595,12 @@ async def stream_claude_agy(
                         )
                         await asyncio.wait_for(stop.wait(), timeout=3)
                     except (OSError, asyncio.TimeoutError):
+                        if stop is not None and stop.returncode is None:
+                            try:
+                                stop.kill()
+                                await stop.wait()
+                            except OSError:
+                                pass
                         logger.warning("Could not stop worker scope %s", scope)
                 if stderr_task is not None:
                     if not stderr_task.done():

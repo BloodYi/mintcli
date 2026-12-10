@@ -280,6 +280,11 @@ function ChatInterface({
     selectFile,
     attachedFiles,
     setAttachedFiles,
+    attachmentUploads,
+    isSubmittingUpload,
+    removeAttachment,
+    retryAttachmentUpload,
+    retryFailedAttachments,
     fileErrors,
     getRootProps,
     getInputProps,
@@ -806,11 +811,15 @@ function ChatInterface({
           onEditQueuedDraft={editQueuedDraft}
           onDeleteQueuedDraft={deleteQueuedDraft}
           attachedFiles={attachedFiles}
-          onRemoveAttachment={(index) =>
+          attachmentUploads={attachmentUploads}
+          isSubmittingUpload={isSubmittingUpload}
+          onRemoveAttachment={removeAttachment ?? ((index) =>
             setAttachedFiles((previous) =>
               previous.filter((_, currentIndex) => currentIndex !== index),
             )
-          }
+          )}
+          onRetryAttachmentUpload={retryAttachmentUpload}
+          onRetryFailedAttachments={retryFailedAttachments}
           fileErrors={fileErrors}
           showFileDropdown={showFileDropdown}
           filteredFiles={filteredFiles}

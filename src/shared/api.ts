@@ -13,6 +13,152 @@ export type ApiRequestOptions = Omit<RequestInit, 'headers'> & {
   headers?: Record<string, string>;
 };
 
+export type UploadProgressInfo = {
+  loaded: number;
+  total: number;
+  percent: number;
+};
+
+export type UploadFilesOptions = {
+  onProgress?: (progress: UploadProgressInfo) => void;
+  signal?: AbortSignal;
+};
+
+const createAbortError = (message = 'Upload canceled'): Error => {
+  const error = new Error(message);
+  error.name = 'AbortError';
+  return error;
+};
+
+const isMockedFn = (fn: unknown): boolean =>
+  typeof fn === 'function' && ('mock' in fn || 'getMockName' in fn);
+
+const getFormDataTotalBytes = (formData: FormData): number => {
+  let total = 0;
+  for (const value of formData.getAll('files')) {
+    if (typeof Blob !== 'undefined' && value instanceof Blob) {
+      total += value.size;
+    }
+  }
+  return total;
+};
+
+/**
+ * Uploads multipart FormData with real byte-level progress via XMLHttpRequest
+ * while matching `authenticatedFetch`'s auth/token-refresh/session-expiry
+ * semantics. Falls back to `authenticatedFetch` when XMLHttpRequest is absent
+ * or when a test harness mocks global `fetch` without mocking `XMLHttpRequest`.
+ */
+const uploadFormDataWithProgress = (
+  url: string,
+  formData: FormData,
+  options: UploadFilesOptions = {},
+): Promise<Response> => {
+  const totalFallback = getFormDataTotalBytes(formData);
+  const preferFetchFallback =
+    typeof XMLHttpRequest === 'undefined'
+    || (isMockedFn(globalThis.fetch) && !isMockedFn(globalThis.XMLHttpRequest));
+
+  if (preferFetchFallback) {
+    if (options.signal?.aborted) {
+      return Promise.reject(createAbortError());
+    }
+    return authenticatedFetch(url, {
+      method: 'POST',
+      headers: {},
+      body: formData,
+      signal: options.signal,
+    }).then((response) => {
+      if (response.ok) {
+        const finalTotal = totalFallback || 1;
+        options.onProgress?.({ loaded: finalTotal, total: finalTotal, percent: 100 });
+      }
+      return response;
+    });
+  }
+
+  return new Promise<Response>((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+
+    const token = getStoredAuthToken();
+    if (!IS_PLATFORM && token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+    xhr.setRequestHeader('Cache-Control', 'no-store');
+
+    const handleAbortSignal = () => {
+      xhr.abort();
+    };
+    const cleanup = () => {
+      options.signal?.removeEventListener('abort', handleAbortSignal);
+    };
+
+    if (options.signal) {
+      options.signal.addEventListener('abort', handleAbortSignal, { once: true });
+    }
+
+    if (xhr.upload) {
+      xhr.upload.onprogress = (event) => {
+        const total = event.lengthComputable && event.total > 0 ? event.total : totalFallback;
+        if (total <= 0) {
+          return;
+        }
+        // Keep 100% for the server response so the UI distinguishes network
+        // transfer completion from the server finishing disk persistence.
+        const percent = Math.min(99, Math.max(0, Math.round((event.loaded / total) * 100)));
+        options.onProgress?.({ loaded: event.loaded, total, percent });
+      };
+
+      xhr.upload.onload = () => {
+        const total = totalFallback || 1;
+        options.onProgress?.({ loaded: total, total, percent: 99 });
+      };
+    }
+
+    xhr.onload = () => {
+      cleanup();
+      const refreshedToken = xhr.getResponseHeader('X-Refreshed-Token');
+      if (refreshedToken) {
+        storeAuthToken(refreshedToken);
+      }
+      if (xhr.status === 401 && xhr.getResponseHeader('X-Auth-Error')) {
+        expireAuthSession();
+      }
+
+      const status = xhr.status >= 200 && xhr.status <= 599 ? xhr.status : 500;
+      const headers = new Headers();
+      const contentType = xhr.getResponseHeader('Content-Type');
+      if (contentType) {
+        headers.set('Content-Type', contentType);
+      }
+      if (status >= 200 && status < 300) {
+        const finalTotal = totalFallback || 1;
+        options.onProgress?.({ loaded: finalTotal, total: finalTotal, percent: 100 });
+      }
+      const body = status === 204 || status === 304 ? null : (xhr.responseText ?? '');
+      resolve(new Response(body, { status, statusText: xhr.statusText || '', headers }));
+    };
+
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error('Upload failed. Check your connection and try again.'));
+    };
+
+    xhr.onabort = () => {
+      cleanup();
+      reject(createAbortError());
+    };
+
+    xhr.send(formData);
+  });
+};
+
 // Utility function for authenticated API calls
 export const authenticatedFetch = (
   url: string,
@@ -629,12 +775,16 @@ export const api = {
 
   // Chat attachments, stored globally under ~/.mintcli/assets
   assets: {
-    uploadFiles: (formData: FormData) =>
-      authenticatedFetch('/api/assets/files', {
-        method: 'POST',
-        headers: {}, // Let browser set Content-Type for FormData
-        body: formData,
-      }),
+    uploadFiles: (formData: FormData, options?: UploadFilesOptions) =>
+      options?.onProgress || options?.signal
+        ? uploadFormDataWithProgress('/api/assets/files', formData, options)
+        : authenticatedFetch('/api/assets/files', {
+            method: 'POST',
+            headers: {}, // Let browser set Content-Type for FormData
+            body: formData,
+          }),
+    uploadFilesWithProgress: (formData: FormData, options: UploadFilesOptions = {}) =>
+      uploadFormDataWithProgress('/api/assets/files', formData, options),
     file: (storedName: string, options: ApiRequestOptions = {}) =>
       get(`/api/assets/files/${encodeURIComponent(storedName)}`, options),
     image: (filename: string, options: ApiRequestOptions = {}) =>

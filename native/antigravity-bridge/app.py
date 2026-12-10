@@ -1406,7 +1406,14 @@ def _pick_cached_fast_translate_model(account_id: str) -> str:
         return ""
     ids = [str(item.get("id") or "").strip() for item in candidates if isinstance(item, dict) and item.get("id")]
     non_orch = [mid for mid in ids if mid and not _is_orchestrator_model(mid, None)]
-    for pattern in (r"^gemini-[a-z0-9.]*-flash-low$", r"^gemini-[a-z0-9.]*-flash-medium$", r"^gemini-[a-z0-9.]*-flash"):
+    for pattern in (
+        r"^gemini-[a-z0-9.]*-hydrogen-low$",
+        r"^gemini-[a-z0-9.]*-hydrogen-medium$",
+        r"^gemini-[a-z0-9.]*-hydrogen$",
+        r"^gemini-[a-z0-9.]*-flash-low$",
+        r"^gemini-[a-z0-9.]*-flash-medium$",
+        r"^gemini-[a-z0-9.]*-flash",
+    ):
         rx = re.compile(pattern, re.IGNORECASE)
         for mid in non_orch:
             if rx.search(mid):
@@ -1447,9 +1454,11 @@ def _build_agy_translate_candidates(
     if primary_exists:
         primary_effective = clean_model or _pick_cached_fast_translate_model(primary_acc)
         raw_candidates.append((primary_acc, primary_effective, False))
-        primary_fast = _pick_cached_fast_translate_model(primary_acc) or "gemini-3.8-flash-low"
+        primary_fast = _pick_cached_fast_translate_model(primary_acc) or "gemini-4-hydrogen-low"
         if primary_effective != primary_fast:
             raw_candidates.append((primary_acc, primary_fast, True))
+        if primary_effective != "" and primary_fast != "":
+            raw_candidates.append((primary_acc, "", True))
 
     backups = [
         acc
@@ -1463,11 +1472,11 @@ def _build_agy_translate_candidates(
         )
     )
 
-    for acc in backups[:4]:
+    for acc in backups:
         b_id = str(acc.get("id") or "").strip()
         if not b_id or _resolve_account_file(b_id) is None:
             continue
-        b_fast = _pick_cached_fast_translate_model(b_id) or "gemini-3.8-flash-low"
+        b_fast = _pick_cached_fast_translate_model(b_id) or "gemini-4-hydrogen-low"
         if clean_model and clean_model != b_fast:
             cached_entry = _account_models_cache.get(b_id)
             cached_ids = {
@@ -1479,6 +1488,8 @@ def _build_agy_translate_candidates(
             if (cached_ids and clean_model in cached_ids) or (not cached_ids and tier_rank <= 1):
                 raw_candidates.append((b_id, clean_model, True))
         raw_candidates.append((b_id, b_fast, True))
+        if b_fast != "":
+            raw_candidates.append((b_id, "", True))
 
     deduped: list[tuple[str, str, bool]] = []
     seen: set[tuple[str, str]] = set()
@@ -4474,7 +4485,7 @@ async def _default_claude_agy_model() -> str:
                 return picked
     except Exception:
         logger.debug("Falling back to static model map for Claude → agy default model", exc_info=True)
-    return next(iter(_models_label_map), "gemini-3.8-flash-low")
+    return "gemini-4-hydrogen-medium"
 
 
 @app.post("/api/chat")

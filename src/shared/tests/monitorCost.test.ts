@@ -16,7 +16,11 @@ const opus: MonitorModelPrice = {
 const pricing: MonitorPricing = {
   currency: 'USD', basis: 'api-list-price', source: 'test', sourceUrl: 'https://example.invalid',
   origin: 'bundled', updatedAt: 1, error: null,
-  models: { 'claude-opus-5-5': opus, 'gemini-pro-orchestrator': null },
+  models: { 'claude-opus-5-5': opus, 'gpt-oss-120b-medium': null },
+};
+const carbonAlias: MonitorModelPrice = {
+  model: 'gemini-pro-orchestrator', matchedKey: 'gemini/gemini-4-carbon', match: 'alias', provider: 'gemini',
+  input: 2e-6, output: 1.2e-5, cacheRead: 2e-7, cacheWrite: 2e-6, cacheWrite1h: 2e-6,
 };
 
 describe('monitor cost helpers', () => {
@@ -36,13 +40,26 @@ describe('monitor cost helpers', () => {
   it('keeps unpriced models out of the total and lists them', () => {
     const summary = summarizeMonitorCost([
       { model: 'claude-opus-5-5', tokens: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 1_000_000 } },
-      { model: 'gemini-pro-orchestrator', tokens: { input: 500, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 500 } },
+      { model: 'gpt-oss-120b-medium', tokens: { input: 500, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 500 } },
       { model: '__unattributed', tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 0 } },
     ], pricing);
     expect(summary.cost.total).toBeCloseTo(4);
     expect(summary.pricedTokens).toBe(1_000_000);
     expect(summary.unpricedTokens).toBe(500);
-    expect(summary.unpricedModels).toEqual(['gemini-pro-orchestrator']);
+    expect(summary.unpricedModels).toEqual(['gpt-oss-120b-medium']);
+    expect(summary.normalized).toBe(false);
+    expect(summary.aliased).toBe(false);
+  });
+
+  it('flags older AGY route IDs priced through their upstream Gemini 4 alias', () => {
+    const summary = summarizeMonitorCost([
+      { model: 'gemini-pro-orchestrator', tokens: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 1_000_000 } },
+    ], { ...pricing, models: { 'gemini-pro-orchestrator': carbonAlias } });
+    expect(summary.cost.total).toBeCloseTo(2);
+    expect(summary.unpricedModels).toEqual([]);
+    expect(summary.aliased).toBe(true);
+    const text = describeMonitorCost({ input: 2, output: 0, cacheRead: 0, cacheWrite: 0, total: 2 }, carbonAlias);
+    expect(text).toContain('价格来源：gemini/gemini-4-carbon（AGY 旧路由 ID');
   });
 
   it('falls back to the reported model when a session has no per-model rows', () => {

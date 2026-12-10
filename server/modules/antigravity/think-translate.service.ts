@@ -64,6 +64,7 @@ type PersistedTelemetryStore = {
 type CodexTranslateCacheEntry = {
   translated: string;
   reportedModel: string | null;
+  accountLabel: string;
 };
 
 const DEFAULT_TARGET_LANG = 'zh-CN';
@@ -527,7 +528,7 @@ async function translateWithCodex(params: {
       ok: true,
       translated: cached.translated,
       account_id: params.accountId,
-      account_label: params.accountId,
+      account_label: cached.accountLabel,
       model: params.model,
       reported_model: cached.reportedModel,
       target_lang: params.targetLang,
@@ -626,7 +627,7 @@ async function translateWithCodex(params: {
       }
 
       const { usage, reportedModel } = parseCodexJsonlTelemetry(stdout);
-      codexCache.set(cacheKey, { translated, reportedModel });
+      codexCache.set(cacheKey, { translated, reportedModel, accountLabel });
       while (codexCache.size > MAX_CACHE_ENTRIES) {
         const oldest = codexCache.keys().next().value;
         if (oldest === undefined) break;

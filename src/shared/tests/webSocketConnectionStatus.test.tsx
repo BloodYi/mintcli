@@ -9,8 +9,13 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
  * message typed during the outage was lost without the user noticing. The
  * provider now reports `connectionStatus`, which tells a lost connection
  * (`disconnected`) apart from the first handshake (`connecting`, which must not
- * flash a warning on every page load) and from the socket it swaps on purpose
- * when the auth token is refreshed (which must not read as lost either).
+ * flash a warning on every page load).
+ *
+ * The first message after opening the app could still be lost: once the stored
+ * token was past half its lifetime, every response in the first burst carried a
+ * refreshed token, the socket was rebuilt for each one, and a frame sent while
+ * the new socket handshook was dropped. A token rotation now keeps the open
+ * socket, and frames sent while no socket is open wait for the next one.
  */
 
 type FakeAuth = { user: { id: number } | null; token: string | null; isLoading: boolean };
@@ -44,7 +49,11 @@ class FakeWebSocket {
     FakeWebSocket.instances.push(this);
   }
 
-  send() {}
+  sent: string[] = [];
+
+  send(data: string) {
+    this.sent.push(data);
+  }
 
   // A real socket closed by the page still fires `close`; firing it here means
   // a swap that forgot to detach its handler would be caught.
@@ -71,11 +80,15 @@ const { WebSocketProvider, useWebSocket } = await import('@/shared/context/WebSo
 let seen: string[] = [];
 let isConnected: boolean | null = null;
 
+/** The provider's latest value, so a test can send and subscribe. */
+let provided: ReturnType<typeof useWebSocket> | null = null;
+
 function RecordStatus() {
   const value = useWebSocket();
   seen.push(String(value.connectionStatus));
   useEffect(() => {
     isConnected = value.isConnected;
+    provided = value;
   });
   return null;
 }
@@ -83,15 +96,22 @@ function RecordStatus() {
 const renderProvider = () => render(<WebSocketProvider><RecordStatus /></WebSocketProvider>);
 const socket = (index: number) => FakeWebSocket.instances[index] as FakeWebSocket;
 const lastStatus = () => seen[seen.length - 1];
+const send = (message: unknown) => (provided as NonNullable<typeof provided>).sendMessage(message);
+const sentTypes = (index: number) => socket(index).sent.map((frame) => (JSON.parse(frame) as { type: string }).type);
+const signIn = (token: string) => { AUTH.current = { user: AUTH.user, token, isLoading: false }; };
+const signOut = () => { AUTH.current = { user: null, token: null, isLoading: false }; };
+const rerender = (view: ReturnType<typeof renderProvider>) => view.rerender(<WebSocketProvider><RecordStatus /></WebSocketProvider>);
 
 beforeEach(() => {
   vi.useFakeTimers();
   FakeWebSocket.instances = [];
   seen = [];
   isConnected = null;
+  provided = null;
   AUTH.current = { user: AUTH.user, token: 'token-1', isLoading: false };
   vi.stubGlobal('WebSocket', FakeWebSocket);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
 afterEach(() => {
@@ -145,27 +165,97 @@ test('a first attempt that fails reads as disconnected', () => {
   assert.equal(lastStatus(), 'connected');
 });
 
-test('a token refresh swaps the socket without ever reading as a lost connection', () => {
+test('a token refresh keeps the open socket; the next reconnect uses the refreshed token', () => {
   const view = renderProvider();
   act(() => socket(0).serverOpens());
 
   AUTH.current = { ...AUTH.current, token: 'token-2' };
-  view.rerender(<WebSocketProvider><RecordStatus /></WebSocketProvider>);
+  rerender(view);
 
-  assert.equal(FakeWebSocket.instances.length, 2, 'the refreshed token opened a new socket');
-  assert.equal(socket(0).readyState, FakeWebSocket.CLOSED, 'the old-token socket was closed');
-  assert.match(socket(1).url, /token=token-2/);
-  // The new socket is still handshaking: not live yet, but not lost either.
-  assert.equal(lastStatus(), 'connecting');
-  assert.equal(isConnected, false);
-
-  // No reconnect was scheduled for the socket closed on purpose.
-  act(() => { vi.advanceTimersByTime(3000); });
-  assert.equal(FakeWebSocket.instances.length, 2);
-
-  act(() => socket(1).serverOpens());
+  assert.equal(FakeWebSocket.instances.length, 1, 'no new socket for a refreshed token');
+  assert.equal(socket(0).readyState, FakeWebSocket.OPEN, 'the open socket stays open');
   assert.equal(lastStatus(), 'connected');
   assert.ok(!seen.includes('disconnected'), `statuses seen: ${seen.join(', ')}`);
+
+  act(() => send({ type: 'chat.send', content: 'hi' }));
+  assert.deepEqual(sentTypes(0), ['chat.send'], 'a send right after the refresh goes out at once');
+
+  act(() => socket(0).serverDrops());
+  act(() => { vi.advanceTimersByTime(3000); });
+  assert.equal(FakeWebSocket.instances.length, 2);
+  assert.match(socket(1).url, /token=token-2/, 'the reconnect authenticates with the refreshed token');
+});
+
+test('token refreshes during the first handshake do not restart it', () => {
+  const view = renderProvider();
+  // The first burst of requests after opening the app, each answered with its
+  // own refreshed token while the socket is still handshaking.
+  for (const token of ['token-2', 'token-3', 'token-4']) {
+    AUTH.current = { ...AUTH.current, token };
+    rerender(view);
+  }
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.equal(socket(0).readyState, FakeWebSocket.CONNECTING);
+
+  act(() => socket(0).serverOpens());
+  assert.equal(lastStatus(), 'connected');
+});
+
+test('a message sent during the first handshake goes out once the socket opens', () => {
+  renderProvider();
+  act(() => send({ type: 'chat.send', content: 'first' }));
+  assert.deepEqual(socket(0).sent, [], 'nothing reaches a socket that is not open');
+
+  act(() => socket(0).serverOpens());
+  assert.deepEqual(socket(0).sent.map((frame) => JSON.parse(frame)), [{ type: 'chat.send', content: 'first' }]);
+
+  act(() => send({ type: 'chat.abort' }));
+  assert.deepEqual(sentTypes(0), ['chat.send', 'chat.abort'], 'later sends follow in order, once each');
+});
+
+test('messages sent during an outage go out in order before the reconnect signal', () => {
+  renderProvider();
+  act(() => socket(0).serverOpens());
+  act(() => socket(0).serverDrops());
+
+  act(() => send({ type: 'chat.send', content: 'one' }));
+  act(() => send({ type: 'chat.permission-response', allow: true }));
+
+  // The reconnect listeners re-subscribe; by then the queued frames are out.
+  const sentAtSignal: string[][] = [];
+  const unsubscribe = (provided as NonNullable<typeof provided>).subscribe((event) => {
+    if (event.kind === 'websocket_reconnected') {
+      sentAtSignal.push(sentTypes(FakeWebSocket.instances.length - 1));
+    }
+  });
+
+  // A failed retry keeps them queued for the next one.
+  act(() => { vi.advanceTimersByTime(3000); });
+  act(() => socket(1).serverDrops());
+  act(() => { vi.advanceTimersByTime(3000); });
+  assert.equal(FakeWebSocket.instances.length, 3);
+  act(() => socket(2).serverOpens());
+  unsubscribe();
+
+  assert.deepEqual(sentTypes(2), ['chat.send', 'chat.permission-response']);
+  assert.deepEqual(sentAtSignal, [['chat.send', 'chat.permission-response']]);
+  assert.deepEqual(socket(1).sent, [], 'the failed retry never sent anything');
+});
+
+test('signing out discards queued messages, and nothing queues while signed out', () => {
+  const view = renderProvider();
+  act(() => send({ type: 'chat.send', content: 'from the first sign-in' }));
+
+  signOut();
+  rerender(view);
+  act(() => send({ type: 'chat.send', content: 'while signed out' }));
+
+  signIn('token-2');
+  rerender(view);
+  assert.equal(FakeWebSocket.instances.length, 2);
+  act(() => socket(1).serverOpens());
+  assert.deepEqual(socket(1).sent, [], 'no frame from an earlier sign-in or from signed-out time');
+  assert.deepEqual(socket(0).sent, []);
 });
 
 test('signing out while the socket is down does not carry the drop into the next sign-in', () => {

@@ -6,13 +6,14 @@ import type { AntigravityMessage } from '@/shared/types';
 import { useAntigravity } from '@/modules/antigravity/hooks/useAntigravity';
 import { useAgyFastStatus } from '@/modules/antigravity/hooks/useAgyFastStatus';
 import { formatThinkTranslateAccountLabel, useThinkTranslateConfig } from '@/modules/antigravity/hooks/useThinkTranslate';
-import { MarkdownImage, MarkdownVideo, ThinkingTranslateBlock, formatTransAmMarkdown, isImagePath, isVideoPath } from '@/modules/chat';
+import { MarkdownImage, MarkdownVideo, ThinkingTranslateBlock, createRehypeDeduplicateMediaPreviews, formatTransAmMarkdown, isImagePath, isVideoPath } from '@/modules/chat';
 import { MonitorButton, TokenMonitorProvider } from '@/modules/token-monitor';
 import { QuotaWindow } from '@/shared/ui/QuotaWindow';
 import { readStoredUiPreferences } from '@/shared/uiPreferences';
 import { subscribeToUserPreferences, writeUserPreference } from '@/shared/userSettings';
 
 const CONTROL = 'min-h-10 rounded-md border border-border bg-background px-3 py-2 text-sm disabled:opacity-50';
+const AGY_REHYPE_PLUGINS = [createRehypeDeduplicateMediaPreviews()] as any;
 
 /** Rendered by App as the native agy workspace, alongside the existing Codex/Claude/API workspace. */
 export function AntigravityWorkspace() {
@@ -287,10 +288,15 @@ export function AntigravityWorkspace() {
               <ReactMarkdown
                 urlTransform={url => (url.startsWith('file://') ? url.replace(/^file:\/\/+/, '/') : defaultUrlTransform(url))}
                 remarkPlugins={[remarkGfm]}
+                rehypePlugins={AGY_REHYPE_PLUGINS}
                 components={{
                   img: MarkdownImage,
                   p: ({ children }) => <div className="mb-2 last:mb-0">{children}</div>,
-                  a: ({ href, children }) => {
+                  a: ({ node, href, children, ...rest }) => {
+                    const skipMediaPreview = Boolean(
+                      (rest as Record<string, unknown>)['data-skip-media-preview']
+                      || (node?.properties as Record<string, unknown> | undefined)?.['data-skip-media-preview'],
+                    );
                     if (href?.startsWith('/api/download?')) {
                       const targetPath = new URL(href, window.location.origin).searchParams.get('path') || '';
                       const btn = (
@@ -298,10 +304,10 @@ export function AntigravityWorkspace() {
                           {children}
                         </button>
                       );
-                      if (isImagePath(targetPath)) {
+                      if (!skipMediaPreview && isImagePath(targetPath)) {
                         return <span className="my-1 block"><MarkdownImage src={targetPath} /><span className="inline-block text-xs">{btn}</span></span>;
                       }
-                      if (isVideoPath(targetPath)) {
+                      if (!skipMediaPreview && isVideoPath(targetPath)) {
                         return <span className="my-1 block"><MarkdownVideo src={targetPath} /><span className="inline-block text-xs">{btn}</span></span>;
                       }
                       return btn;

@@ -261,3 +261,70 @@ class ThinkTranslateEngineTests(TestCase):
             details["usage"],
             {"input": 9200, "output": 24, "cacheRead": 4000, "cacheWrite": 0, "reasoning": 0, "total": 9224},
         )
+
+    def test_parses_eligibility_check_failure_as_account_wide_auth_error_without_leaking_url(self) -> None:
+        raw_stderr = (
+            "error: Eligibility check failed: Your current account is not eligible for Antigravity. "
+            "Verify your account to continue.\n\n"
+            "Alternatively, try signing in with another personal Google account.\n\n"
+            "Please verify your account in your browser to continue:\n"
+            "https://accounts.google.com/v3/signin/continue?plt=SECRET_PLT_TOKEN&continue=https://developers.google.com"
+        )
+        raw_stdout = json.dumps({
+            "event": "result",
+            "result": {
+                "conversation_id": "",
+                "status": "ERROR",
+                "response": "",
+                "error": raw_stderr.removeprefix("error: "),
+            },
+        })
+        parsed = parse_agy_error_detail(raw_stderr, raw_stdout, 1)
+        self.assertEqual(parsed["category"], "auth_error")
+        self.assertTrue(parsed["account_wide"])
+        self.assertNotIn("SECRET_PLT_TOKEN", parsed["message"])
+        self.assertNotIn("accounts.google.com", parsed["message"])
+        self.assertIn("Eligibility check failed", parsed["message"])
+
+    def test_parses_invalid_model_selection_ignoring_available_models_tail(self) -> None:
+        raw_stderr = (
+            'error: invalid model selection (--model "gemini-3.8-flash-low" --effort ""): '
+            "model gemini-3.8-flash-low is not recognized as a known model or custom model in settings\n"
+            "Available models:\n"
+            "  Gemini 4 Hydrogen (Low)\n"
+            "  Claude Sonnet 5.5 (High)\n"
+        )
+        parsed = parse_agy_error_detail(raw_stderr, "", 1)
+        self.assertEqual(parsed["category"], "model_unavailable")
+        self.assertFalse(parsed["account_wide"])
+        self.assertIn("gemini-3.8-flash-low", parsed["short_error"])
+        self.assertNotEqual(parsed["short_error"], "Claude Sonnet 5.5 (High)")
+
+    def test_nonzero_exit_with_unstructured_stdout_raises_instead_of_returning_error_as_translation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_cli = tmp_path / "fake_agy_err.py"
+            fake_cli.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "print('error: Eligibility check failed: Verify your account to continue.')\n"
+                "print('https://accounts.google.com/v3/signin/continue?plt=LEAK')\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            fake_cli.chmod(0o755)
+            with self.assertRaises(TranslateCallError) as ctx:
+                asyncio.run(
+                    translate_thinking_text(
+                        text="Translate error test.",
+                        target_lang="zh-CN",
+                        account_id="ineligible@example.com",
+                        model="gemini-4-hydrogen-medium",
+                        agy_bin=str(fake_cli),
+                        run_env={"PATH": "/usr/bin:/bin"},
+                        scratch_dir=tmp_path,
+                    )
+                )
+            self.assertEqual(ctx.exception.category, "auth_error")
+            self.assertTrue(ctx.exception.account_wide)
+            self.assertIsNotNone(get_translate_cooldown_reason("ineligible@example.com", "gemini-4-hydrogen-low"))

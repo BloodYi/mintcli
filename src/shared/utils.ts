@@ -333,7 +333,7 @@ export const summarizeMonitorCost = (
   rows: { model: string; tokens: Partial<MonitorTokens> | null | undefined }[],
   pricing: MonitorPricing | null | undefined,
 ): MonitorCostSummary => {
-  const summary: MonitorCostSummary = { cost: emptyMonitorCost(), pricedTokens: 0, unpricedTokens: 0, unpricedModels: [], normalized: false };
+  const summary: MonitorCostSummary = { cost: emptyMonitorCost(), pricedTokens: 0, unpricedTokens: 0, unpricedModels: [], normalized: false, aliased: false };
   for (const row of rows) {
     const total = monitorCount(row.tokens?.total);
     const price = pricing?.models[row.model] ?? null;
@@ -347,6 +347,7 @@ export const summarizeMonitorCost = (
     }
     summary.pricedTokens += total;
     if (price?.match === 'normalized') summary.normalized = true;
+    if (price?.match === 'alias') summary.aliased = true;
     for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const) summary.cost[key] += cost[key];
   }
   return summary;
@@ -396,7 +397,8 @@ export const describeMonitorCost = (cost: MonitorCostBreakdown, price?: MonitorM
       ? `${perMillion(price.cacheWrite)}（1 小时 ${perMillion(price.cacheWrite1h)}）`
       : perMillion(price.cacheWrite);
     lines.push(`每百万 Token：输入 ${perMillion(price.input)} · 输出 ${perMillion(price.output)} · 缓存读 ${perMillion(price.cacheRead)} · 缓存写 ${write}`);
-    lines.push(`价格来源：${price.matchedKey}${price.match === 'normalized' ? '（去除强度/渠道后缀匹配）' : ''}`);
+    const how = price.match === 'normalized' ? '（去除强度/渠道后缀匹配）' : price.match === 'alias' ? '（AGY 旧路由 ID，按上游别名对应的 Gemini 4 型号计价）' : '';
+    lines.push(`价格来源：${price.matchedKey}${how}`);
   }
   return lines.join('\n');
 };

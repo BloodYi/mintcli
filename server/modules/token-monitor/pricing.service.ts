@@ -26,6 +26,36 @@ const EFFORT_SUFFIX = /-(?:minimal|low|medium|high|xhigh|max|thinking|latest|\d{
 // Short release-channel tags such as `-trial`, `-n` or `-s`. Numeric tails (a different version)
 // and long tails (e.g. `-orchestrator`) stay unmatched.
 const SHORT_TAG_SUFFIX = /-[a-z][a-z0-9]{0,4}$/;
+// Antigravity route and placeholder IDs that older AGY builds reported instead of the public
+// Gemini 4 model names. Copied verbatim from upstream token-monitor v0.106.0
+// `src/shared/history.js` (ANTIGRAVITY_MODEL_ALIASES, MIT, aligned with tokscale 4.24). Used only
+// to look up a price; the reported label stays as evidence. Unlisted route IDs stay unpriced.
+const ANTIGRAVITY_MODEL_ALIASES = new Map([
+  ['gemini-flash-worker-agy', 'gemini-4-hydrogen'],
+  ['gemini-pro-orchestrator-neon', 'gemini-4-neon'],
+  ['gemini-pro-orchestrator-g1-pro', 'gemini-4-argon'],
+  ['gemini-pro-orchestrator-argon', 'gemini-4-argon'],
+  ['gemini-pro-orchestrator', 'gemini-4-carbon'],
+  ['model_placeholder_m669', 'gemini-4-hydrogen'],
+  ['model_placeholder_m537', 'gemini-4-neon'],
+  ['model_placeholder_m668', 'gemini-4-argon'],
+  ['model_placeholder_m681', 'gemini-4-argon'],
+  ['model_placeholder_m667', 'gemini-4-carbon'],
+  ['model_placeholder_m532', 'gemini-4-neon'],
+  ['model_placeholder_m533', 'gemini-4-neon'],
+  ['model_placeholder_m534', 'gemini-4-neon'],
+  ['model_placeholder_m535', 'gemini-4-neon'],
+  ['model_placeholder_m525', 'gemini-4-hydrogen'],
+  ['model_placeholder_m526', 'gemini-4-hydrogen'],
+  ['model_placeholder_m527', 'gemini-4-hydrogen'],
+  ['model_placeholder_m528', 'gemini-4-hydrogen'],
+  ['model_placeholder_m427', 'gemini-4-carbon'],
+  ['model_placeholder_m437', 'gemini-4-carbon'],
+  ['model_placeholder_m438', 'gemini-4-carbon'],
+  ['model_placeholder_m417', 'gemini-4-argon'],
+  ['model_placeholder_m418', 'gemini-4-argon'],
+  ['model_placeholder_m419', 'gemini-4-argon'],
+]);
 
 /** Compact catalog entry: USD per token. */
 type PricingCatalogEntry = { p: string; i: number; o: number; cr?: number; cw?: number; cw1h?: number };
@@ -68,10 +98,28 @@ export function filterLiteLlmCatalog(raw: Row): Record<string, PricingCatalogEnt
   return entries;
 }
 
+/** Lower-cased label without a context tag (`[1m]`) or provider prefix. */
+function cleanModelName(model: string): string {
+  return model.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').replace(/^(?:anthropic|openai|google|models|gemini)\//, '');
+}
+
+/**
+ * Public Gemini 4 name for a listed AGY route ID, also after removing effort suffixes
+ * (`gemini-pro-orchestrator-high`). Short channel tags are not removed here, so an unlisted
+ * `gemini-pro-orchestrator-<tag>` is never folded into the bare `gemini-pro-orchestrator` alias.
+ */
+function antigravityAlias(model: string): string | undefined {
+  let name = cleanModelName(model);
+  for (;;) {
+    const target = ANTIGRAVITY_MODEL_ALIASES.get(name);
+    if (target || !EFFORT_SUFFIX.test(name)) return target;
+    name = name.replace(EFFORT_SUFFIX, '');
+  }
+}
+
 /** Model-name candidates from most to least specific; the first is the cleaned name itself. */
 function pricingCandidates(model: string): string[] {
-  let name = model.trim().toLowerCase().replace(/\[[^\]]*\]$/, '');
-  name = name.replace(/^(?:anthropic|openai|google|models|gemini)\//, '');
+  const name = cleanModelName(model);
   const out: string[] = [];
   const push = (value: string) => { if (value && !out.includes(value)) out.push(value); };
   push(name);
@@ -90,30 +138,37 @@ function pricingCandidates(model: string): string[] {
 
 /**
  * Resolves a reported/requested model label to first-party list prices, or null when unknown.
- * Used by the pricing service and its tests; never maps to a different numeric version.
+ * Used by the pricing service and its tests; never maps to a different numeric version. Listed
+ * Antigravity route IDs are priced as their upstream Gemini 4 alias only when the label itself
+ * has no catalog entry.
  */
 export function resolveModelPrice(catalog: PricingCatalog, model: string): MonitorModelPrice | null {
   if (!model || model === '__unattributed') return null;
-  const candidates = pricingCandidates(model);
-  for (const [index, candidate] of candidates.entries()) {
-    for (const key of [candidate, `gemini/${candidate}`]) {
-      const entry = catalog.entries[key];
-      if (!entry) continue;
-      const cacheWrite = entry.cw ?? entry.i;
-      return {
-        model,
-        matchedKey: key,
-        match: index === 0 ? 'exact' : 'normalized',
-        provider: entry.p,
-        input: entry.i,
-        output: entry.o,
-        cacheRead: entry.cr ?? entry.i,
-        cacheWrite,
-        cacheWrite1h: entry.cw1h ?? cacheWrite,
-      };
+  const lookup = (name: string, match: (index: number) => MonitorModelPrice['match']): MonitorModelPrice | null => {
+    for (const [index, candidate] of pricingCandidates(name).entries()) {
+      for (const key of [candidate, `gemini/${candidate}`]) {
+        const entry = catalog.entries[key];
+        if (!entry) continue;
+        const cacheWrite = entry.cw ?? entry.i;
+        return {
+          model,
+          matchedKey: key,
+          match: match(index),
+          provider: entry.p,
+          input: entry.i,
+          output: entry.o,
+          cacheRead: entry.cr ?? entry.i,
+          cacheWrite,
+          cacheWrite1h: entry.cw1h ?? cacheWrite,
+        };
+      }
     }
-  }
-  return null;
+    return null;
+  };
+  const direct = lookup(model, index => (index === 0 ? 'exact' : 'normalized'));
+  if (direct) return direct;
+  const alias = antigravityAlias(model);
+  return alias ? lookup(alias, () => 'alias') : null;
 }
 
 function validCatalog(value: unknown): PricingCatalog | null {

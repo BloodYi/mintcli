@@ -351,7 +351,7 @@ it('renders ThinkTranslateOverview failover diagnostics and AGY channel/plugin a
   await within(dialog).findByText(/思考翻译模型监控/);
   expect(within(dialog).getByText(/已自动旁路额度受限的翻译账号/)).toBeTruthy();
   expect(within(dialog).getByText(/容灾成功/)).toBeTruthy();
-  expect(within(dialog).getByText(/mintcli 适配版 v1\.26\.0/)).toBeTruthy();
+  expect(within(dialog).getByText(/mintcli 适配版 v1\.27\.0/)).toBeTruthy();
 });
 
 it('shows API-equivalent cost per model and in total, leaving unknown models unpriced', () => {

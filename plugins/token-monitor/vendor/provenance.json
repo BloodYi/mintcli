@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/Javis603/token-monitor",
-  "version": "0.103.0",
-  "commit": "08dfa1b3a219c7f84ce087f9f25e1d78f2117c02",
+  "version": "0.106.0",
+  "commit": "21ef1f474176f690d6178853687f6a6dc0cadc0f",
   "entry": "src/shared/sessionDetail.js",
   "license": "MIT",
   "build": "esbuild --bundle --platform=node --format=cjs --packages=external --minify",
@@ -30,6 +30,7 @@
     "src/shared/providers/senpi/paths.js",
     "src/shared/sessionDetail.js",
     "src/shared/sessionFiles.js",
+    "src/shared/sqliteReadOnly.js",
     "src/shared/tokscaleClientMapping.js",
     "src/shared/tokscaleConfig.js",
     "src/shared/windowsKnownFolders.js"

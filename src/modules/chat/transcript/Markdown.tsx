@@ -11,7 +11,11 @@ import { MermaidDiagram } from '@/modules/code-editor';
 import { MarkdownDownload } from '@/modules/chat/transcript/MarkdownDownload';
 import { MarkdownImage } from '@/modules/chat/transcript/MarkdownImage';
 import { MarkdownVideo } from '@/modules/chat/transcript/MarkdownVideo';
-import { isImagePath, isVideoPath } from '@/modules/chat/transcript/markdownMedia';
+import {
+  createRehypeDeduplicateMediaPreviews,
+  isImagePath,
+  isVideoPath,
+} from '@/modules/chat/transcript/markdownMedia';
 import { normalizeInlineCodeFences } from '@/modules/chat/utils/chatFormatting';
 import { normalizeLatexDelimiters } from '@/modules/chat/utils/latexDelimiters';
 import { copyTextToClipboard, isAppAssetPath } from '@/shared/utils';
@@ -75,7 +79,9 @@ const childrenToText = (children: React.ReactNode): string => {
 // so this one probe covers both notations.
 const MATH_DELIMITER = /\$\$/;
 
-const EMPTY_PLUGINS: never[] = [];
+const DEFAULT_DEDUPE_PLUGIN = createRehypeDeduplicateMediaPreviews();
+const DEFAULT_REHYPE_PLUGINS = [DEFAULT_DEDUPE_PLUGIN];
+const MATH_REHYPE_PLUGINS = [rehypeKatex, DEFAULT_DEDUPE_PLUGIN];
 
 type CodeBlockProps = {
   node?: any;
@@ -351,7 +357,12 @@ export function formatTransAmMarkdown(input: string): string {
  * render model-authored markdown with this module's shared prose styling,
  * code highlighting and table rules.
  */
-function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 'className'>) {
+type MarkdownBodyProps = Omit<MarkdownProps, 'className'> & {
+  /** Normalized media keys already previewed in an earlier streaming chunk. */
+  priorMediaKeys?: readonly string[];
+};
+
+function MarkdownBodyRenderer({ children, breaks = false, priorMediaKeys }: MarkdownBodyProps) {
   const content = useMemo(
     // The LaTeX pass runs second because it reads the code spans the fence pass
     // normalizes, and must leave the LaTeX inside them literal.
@@ -375,13 +386,32 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
     },
     [breaks, hasMath],
   );
-  const rehypePlugins = useMemo(() => (hasMath ? [rehypeKatex] : EMPTY_PLUGINS), [hasMath]);
+  const rehypePlugins = useMemo(() => {
+    if (!priorMediaKeys?.length) {
+      return (hasMath ? MATH_REHYPE_PLUGINS : DEFAULT_REHYPE_PLUGINS) as any;
+    }
+    const dedupe = createRehypeDeduplicateMediaPreviews(priorMediaKeys);
+    return (hasMath ? [rehypeKatex, dedupe] : [dedupe]) as any;
+  }, [hasMath, priorMediaKeys]);
   const { openFileInEditor, openDirectory } = usePaletteOps();
 
   const components = useMemo(
     () => ({
       ...markdownComponents,
-      a: ({ href, children: linkChildren }: { href?: string; children?: React.ReactNode }) => {
+      a: ({
+        node,
+        href,
+        children: linkChildren,
+        ...rest
+      }: {
+        node?: { properties?: Record<string, unknown> };
+        href?: string;
+        children?: React.ReactNode;
+        [key: string]: unknown;
+      }) => {
+        const skipMediaPreview = Boolean(
+          rest['data-skip-media-preview'] || node?.properties?.['data-skip-media-preview'],
+        );
         // Prefer the href when it is a real path; otherwise fall back to the
         // link text, since models often emit `[src/foo.ts]()` with an empty href.
         const linkText = childrenToText(linkChildren);
@@ -393,7 +423,7 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
               {linkChildren}
             </a>
           );
-          if (isImagePath(href)) {
+          if (!skipMediaPreview && isImagePath(href)) {
             return (
               <span className="my-1 block">
                 <MarkdownImage src={href} alt={linkText} />
@@ -401,7 +431,7 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
               </span>
             );
           }
-          if (isVideoPath(href)) {
+          if (!skipMediaPreview && isVideoPath(href)) {
             return (
               <span className="my-1 block">
                 <MarkdownVideo src={href} alt={linkText} />
@@ -415,7 +445,7 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
           const rawPath = new URL(href, 'http://localhost').searchParams.get('path')?.trim();
           if (rawPath) {
             const targetPath = rawPath.startsWith('file://') ? rawPath.replace(/^file:\/\/+/, '/') : rawPath;
-            if (isImagePath(targetPath)) {
+            if (!skipMediaPreview && isImagePath(targetPath)) {
               return (
                 <span className="my-1 block">
                   <MarkdownImage src={targetPath} alt={linkText} />
@@ -423,7 +453,7 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
                 </span>
               );
             }
-            if (isVideoPath(targetPath)) {
+            if (!skipMediaPreview && isVideoPath(targetPath)) {
               return (
                 <span className="my-1 block">
                   <MarkdownVideo src={targetPath} alt={linkText} />
@@ -438,7 +468,7 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
           /\.(?:zip|gz|7z|pdf|docx?|xlsx?|pptx?|csv|png|jpe?g|gif|webp|svg|avif|bmp|mp[34]|wav|webm|mov|m4v|ogv)$/i.test(href))) {
           let path = href;
           try { path = decodeURIComponent(href); } catch { /* Preserve a literal percent sign. */ }
-          if (isImagePath(path)) {
+          if (!skipMediaPreview && isImagePath(path)) {
             return (
               <span className="my-1 block">
                 <MarkdownImage src={path} alt={linkText} />
@@ -446,7 +476,7 @@ function MarkdownBodyRenderer({ children, breaks = false }: Omit<MarkdownProps, 
               </span>
             );
           }
-          if (isVideoPath(path)) {
+          if (!skipMediaPreview && isVideoPath(path)) {
             return (
               <span className="my-1 block">
                 <MarkdownVideo src={path} alt={linkText} />

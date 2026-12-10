@@ -153,6 +153,12 @@ Codex generation speed excludes post-response local tool waits via `token_usage_
 - Model labels resolve exactly first, then by removing effort/channel suffixes (`-low`, `-high`, `-trial`, `-n`...), e.g. `gemini-4-neon-high` → `gemini/gemini-4-neon`, `claude-opus-5-5-medium` → `claude-opus-5-5`. A different numeric version or an unknown tail is never guessed: such models and unattributed usage are shown as 未计价 and excluded from totals.
 - These are estimates, not bills. Subscription accounts (Claude, ChatGPT/Codex, Google/AGY) are not charged per token. The official cost endpoints (Anthropic Admin Cost Report, OpenAI Organization Costs) need an organization admin key and only report API-key billing, so they cannot cover subscription usage; they are not called. Long-context surcharges, batch/priority tiers and Claude fast mode multipliers are not applied because the transcripts only give per-model aggregates for them.
 
+### 0.106.0 `21ef1f47` / mintcli adapter 1.27.0
+
+- Rebuilt the MIT session-detail parser from the official tag (covers v0.104.0, v0.105.0 and v0.106.0). Only one bundle input changed: the OpenCode reader opens its database through the shared `sqliteReadOnly.openDb` (adds `query_only` and `temp_store = MEMORY`), so `src/shared/sqliteReadOnly.js` is now the 28th entry in `inputs`. mintcli calls only the Codex and Claude transcript parsers, whose inputs did not change; their output over 121 real Codex and 25 real Claude transcripts is identical to 0.103.0. The upstream license is byte-identical.
+- Adopted from upstream's Tokscale 4.24 update (#1794): older Antigravity route and placeholder IDs are priced as their upstream Gemini 4 names, e.g. `gemini-pro-orchestrator` → `gemini-4-carbon` and `gemini-flash-worker-agy` → `gemini-4-hydrogen`. This only affects price lookup; history, reply evidence and model rows keep the reported label. The alias applies only when the label has no catalog price of its own, also after removing effort suffixes. Unlisted route IDs stay 未计价. The cost hover and pricing note mark alias-priced rows.
+- Not applicable to the web adapter: Antigravity quota through `agy usage --json` (mintcli reads AGY quota through its own bridge), incremental Tokscale sync, quota history and proxy settings for quota probes, Devin/Volcengine/Alibaba/MiniMax/WorkBuddy provider changes, Edge Dock, Notch, widgets, desktop appearance, the website and CI.
+
 To regenerate the offline price snapshot, download the catalog and run from the mintcli root:
 
 ```sh

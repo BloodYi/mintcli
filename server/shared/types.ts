@@ -1673,8 +1673,11 @@ export type MonitorModelPrice = {
   model: string;
   /** LiteLLM catalog key that supplied the price. */
   matchedKey: string;
-  /** `normalized` when effort/channel suffixes were removed to find the price. */
-  match: 'exact' | 'normalized';
+  /**
+   * `normalized` when effort/channel suffixes were removed to find the price; `alias` when an older
+   * Antigravity route ID (e.g. `gemini-pro-orchestrator`) was priced as its upstream Gemini 4 name.
+   */
+  match: 'exact' | 'normalized' | 'alias';
   provider: string;
   input: number;
   output: number;

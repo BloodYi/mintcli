@@ -22,6 +22,7 @@ export function MonitorPricingNote({ pricing, summary }: { pricing: MonitorPrici
       （{ORIGIN_LABEL[pricing.origin]} · {updated}）
       {pricing.error ? ` · ${pricing.error}` : ''}
       {summary?.normalized ? ' · 带强度后缀的模型按基础型号计价' : ''}
+      {summary?.aliased ? ' · AGY 旧路由 ID 按上游别名对应的 Gemini 4 型号计价' : ''}
       {unpriced.length > 0 ? ` · 未计价：${unpriced.join('、')}` : ''}
     </p>
   );

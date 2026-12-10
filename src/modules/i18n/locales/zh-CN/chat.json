@@ -128,6 +128,22 @@
     "disabled": "输入已禁用",
     "attachFiles": "附加文件",
     "attachImages": "附加图片",
+    "attachments": {
+      "dropFilesHere": "松开以上传文件",
+      "uploadProgress": "文件上传进度",
+      "uploadingSingle": "正在上传文件 · {{percent}}%",
+      "uploadingMultiple": "正在上传文件 ({{done}}/{{total}}) · {{percent}}%",
+      "finalizing": "正在保存文件…",
+      "readySingle": "文件已上传完毕，可以直接发送",
+      "readyMultiple": "{{count}} 个文件已上传完毕，可以直接发送",
+      "failedCount": "{{count}} 个文件上传失败",
+      "uploadingShort": "上传中 {{percent}}%",
+      "uploadedShort": "已上传",
+      "failedShort": "上传失败",
+      "retry": "重试",
+      "retryAll": "重试失败项",
+      "sendAfterUpload": "附件上传中 ({{percent}}%)，点击将在上传完成后发送"
+    },
     "send": "发送",
     "stop": "停止",
     "hintText": {

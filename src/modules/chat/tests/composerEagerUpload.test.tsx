@@ -1,0 +1,418 @@
+import assert from 'node:assert/strict';
+
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+import { i18n } from '@/modules/i18n';
+import ComposerAttachment, { type AttachmentUploadState } from '@/modules/chat/composer/ComposerAttachment';
+import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
+import { getStoredAuthToken, storeAuthToken } from '@/shared/authToken';
+import type { PermissionMode, Project, ProjectSession } from '@/shared/types';
+
+const PROJECT: Project = { projectId: 'project-1', displayName: 'Project One', fullPath: '/tmp/project-one' };
+const SESSION: ProjectSession = { id: 'session-1' };
+
+const INITIAL_JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.c2lnMQ';
+const REFRESHED_JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.c2lnMg';
+
+type FakeXhrInstance = {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body: FormData | null;
+  status: number;
+  statusText: string;
+  responseText: string;
+  responseHeaders: Record<string, string>;
+  aborted: boolean;
+  upload: {
+    onprogress: ((event: { lengthComputable: boolean; loaded: number; total: number }) => void) | null;
+    onload: (() => void) | null;
+  };
+  onload: (() => void) | null;
+  onerror: (() => void) | null;
+  onabort: (() => void) | null;
+  open: (method: string, url: string) => void;
+  setRequestHeader: (name: string, value: string) => void;
+  getResponseHeader: (name: string) => string | null;
+  send: (body: FormData) => void;
+  abort: () => void;
+  emitProgress: (loaded: number, total: number) => void;
+  emitUploadComplete: () => void;
+  respond: (status: number, body: unknown, responseHeaders?: Record<string, string>) => void;
+  failNetwork: () => void;
+};
+
+let xhrInstances: FakeXhrInstance[] = [];
+
+const createFakeXhrInstance = (): FakeXhrInstance => {
+  const instance: FakeXhrInstance = {
+    method: '',
+    url: '',
+    headers: {},
+    body: null,
+    status: 0,
+    statusText: '',
+    responseText: '',
+    responseHeaders: {},
+    aborted: false,
+    upload: { onprogress: null, onload: null },
+    onload: null,
+    onerror: null,
+    onabort: null,
+    open(method: string, url: string) {
+      instance.method = method;
+      instance.url = url;
+    },
+    setRequestHeader(name: string, value: string) {
+      instance.headers[name.toLowerCase()] = value;
+    },
+    getResponseHeader(name: string) {
+      const lower = name.toLowerCase();
+      for (const [key, val] of Object.entries(instance.responseHeaders)) {
+        if (key.toLowerCase() === lower) {
+          return val;
+        }
+      }
+      return null;
+    },
+    send(body: FormData) {
+      instance.body = body;
+    },
+    abort() {
+      instance.aborted = true;
+      instance.onabort?.();
+    },
+    emitProgress(loaded: number, total: number) {
+      instance.upload.onprogress?.({ lengthComputable: true, loaded, total });
+    },
+    emitUploadComplete() {
+      instance.upload.onload?.();
+    },
+    respond(status: number, body: unknown, responseHeaders: Record<string, string> = {}) {
+      instance.status = status;
+      instance.statusText = status >= 200 && status < 300 ? 'OK' : 'Error';
+      instance.responseText = typeof body === 'string' ? body : JSON.stringify(body);
+      instance.responseHeaders = { 'Content-Type': 'application/json', ...responseHeaders };
+      instance.onload?.();
+    },
+    failNetwork() {
+      instance.onerror?.();
+    },
+  };
+  xhrInstances.push(instance);
+  return instance;
+};
+
+const installFakeXhr = () => {
+  xhrInstances = [];
+  const fakeXhrCtor = vi.fn(function createFakeXhr() {
+    return createFakeXhrInstance();
+  });
+  vi.stubGlobal('XMLHttpRequest', fakeXhrCtor);
+};
+
+const renderComposer = () => {
+  const sent: Array<{ type: string; sessionId?: string; content?: string; options?: Record<string, unknown> }> = [];
+  const errors: string[] = [];
+  const view = renderHook(() =>
+    useChatComposerState({
+      selectedProject: PROJECT,
+      selectedSession: SESSION,
+      currentSessionId: SESSION.id,
+      provider: 'antigravity',
+      permissionMode: 'default',
+      cyclePermissionMode: () => undefined,
+      resolvePermissionModeForProvider: () => 'default' as PermissionMode,
+      currentProviderModel: 'gemini-4-neon-high',
+      currentProviderEffort: 'high',
+      isLoading: false,
+      canAbortSession: false,
+      tokenBudget: null,
+      sendMessage: (message) => { sent.push(message as { type: string }); },
+      scrollToBottom: () => undefined,
+      addMessage: (message) => {
+        if (message.type === 'error') {
+          errors.push(message.content || '');
+        }
+      },
+      setIsUserScrolledUp: () => undefined,
+      setPendingPermissionRequests: () => undefined,
+    }),
+  );
+  return {
+    view,
+    errors,
+    chatSends: () => sent.filter((message) => message.type === 'chat.send'),
+  };
+};
+
+const pasteFiles = (view: ReturnType<typeof renderComposer>['view'], files: File[]) => {
+  view.result.current.handlePaste({
+    clipboardData: {
+      items: files.map((file) => ({ kind: 'file', type: file.type, getAsFile: () => file })),
+      files,
+    },
+  } as never);
+};
+
+beforeEach(() => {
+  installFakeXhr();
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })));
+  localStorage.clear();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+describe('eager attachment upload with progress tracking', () => {
+  test('starts uploading immediately when a file is attached, tracks XHR progress, and sends instantly without re-uploading', async () => {
+    storeAuthToken(INITIAL_JWT);
+    const { view, chatSends } = renderComposer();
+    const video = new File([new Uint8Array(1024)], 'demo.mp4', { type: 'video/mp4' });
+
+    await act(async () => {
+      pasteFiles(view, [video]);
+    });
+
+    // Upload begins immediately before clicking Send.
+    assert.equal(xhrInstances.length, 1);
+    assert.equal(xhrInstances[0]?.url, '/api/assets/files');
+    assert.equal(xhrInstances[0]?.headers.authorization, `Bearer ${INITIAL_JWT}`);
+    assert.equal(view.result.current.attachmentUploads.get(video)?.status, 'uploading');
+    assert.equal(view.result.current.attachmentUploads.get(video)?.progress, 0);
+
+    await act(async () => {
+      xhrInstances[0]?.emitProgress(420, 1000);
+    });
+    assert.equal(view.result.current.attachmentUploads.get(video)?.progress, 42);
+
+    await act(async () => {
+      xhrInstances[0]?.emitUploadComplete();
+    });
+    assert.equal(view.result.current.attachmentUploads.get(video)?.progress, 99);
+
+    const uploadedRecord = {
+      name: 'demo.mp4',
+      storedName: '123-demo.mp4',
+      path: '/var/lib/mintcli/.mintcli/assets/123-demo.mp4',
+      mimeType: 'video/mp4',
+      size: 1024,
+    };
+
+    await act(async () => {
+      xhrInstances[0]?.respond(200, { attachments: [uploadedRecord] }, { 'X-Refreshed-Token': REFRESHED_JWT });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    assert.equal(getStoredAuthToken(), REFRESHED_JWT);
+    assert.equal(view.result.current.attachmentUploads.get(video)?.status, 'uploaded');
+    assert.equal(view.result.current.attachmentUploads.get(video)?.progress, 100);
+
+    // Sending reuses the pre-uploaded attachment immediately without another upload request.
+    await act(async () => {
+      view.result.current.setInput('analyze this video');
+    });
+    await act(async () => {
+      await view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
+    });
+
+    assert.equal(xhrInstances.length, 1, 'must not upload the file a second time on send');
+    assert.equal(chatSends().length, 1);
+    assert.equal(chatSends()[0]?.content, 'analyze this video');
+    assert.deepEqual(chatSends()[0]?.options?.attachments, [uploadedRecord]);
+    assert.equal(view.result.current.attachedFiles.length, 0);
+    assert.equal(view.result.current.attachmentUploads.size, 0);
+  });
+
+  test('submitting while an eager upload is still in flight awaits that upload without duplicating it', async () => {
+    const { view, chatSends } = renderComposer();
+    const doc = new File(['hello world'], 'report.pdf', { type: 'application/pdf' });
+
+    await act(async () => {
+      pasteFiles(view, [doc]);
+      view.result.current.setInput('summarize');
+    });
+    assert.equal(xhrInstances.length, 1);
+
+    let pendingSubmit!: Promise<void>;
+    await act(async () => {
+      pendingSubmit = view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
+    });
+    assert.equal(xhrInstances.length, 1, 'submit reuses the in-flight upload');
+    assert.equal(view.result.current.isSubmittingUpload, true);
+    assert.equal(chatSends().length, 0);
+
+    const uploadedRecord = { name: 'report.pdf', path: '/uploads/report.pdf', mimeType: 'application/pdf', size: 11 };
+    await act(async () => {
+      xhrInstances[0]?.respond(200, { attachments: [uploadedRecord] });
+      await pendingSubmit;
+    });
+
+    assert.equal(xhrInstances.length, 1);
+    assert.equal(view.result.current.isSubmittingUpload, false);
+    assert.equal(chatSends().length, 1);
+    assert.deepEqual(chatSends()[0]?.options?.attachments, [uploadedRecord]);
+  });
+
+  test('removing an attachment while uploading aborts the in-flight XHR and clears upload state', async () => {
+    const { view } = renderComposer();
+    const archive = new File(['zip'], 'bundle.zip', { type: 'application/zip' });
+
+    await act(async () => {
+      pasteFiles(view, [archive]);
+    });
+    assert.equal(xhrInstances.length, 1);
+    assert.equal(xhrInstances[0]?.aborted, false);
+
+    await act(async () => {
+      view.result.current.removeAttachment(0);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    assert.equal(xhrInstances[0]?.aborted, true);
+    assert.equal(view.result.current.attachedFiles.length, 0);
+    assert.equal(view.result.current.attachmentUploads.size, 0);
+  });
+
+  test('records upload failure cleanly and allows retrying a failed file', async () => {
+    const { view } = renderComposer();
+    const log = new File(['trace'], 'crash.log', { type: 'text/plain' });
+
+    await act(async () => {
+      pasteFiles(view, [log]);
+    });
+    await act(async () => {
+      xhrInstances[0]?.respond(500, { error: 'Disk full' });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    assert.equal(view.result.current.attachmentUploads.get(log)?.status, 'error');
+    assert.equal(view.result.current.attachmentUploads.get(log)?.error, 'Disk full');
+
+    await act(async () => {
+      view.result.current.retryAttachmentUpload(0);
+    });
+    assert.equal(xhrInstances.length, 2);
+    assert.equal(view.result.current.attachmentUploads.get(log)?.status, 'uploading');
+
+    await act(async () => {
+      xhrInstances[1]?.respond(200, { attachments: [{ name: 'crash.log', path: '/uploads/crash.log' }] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    assert.equal(view.result.current.attachmentUploads.get(log)?.status, 'uploaded');
+    assert.equal(view.result.current.attachmentUploads.get(log)?.progress, 100);
+  });
+
+  test('uploads multiple attached files independently in parallel and tracks each file separately', async () => {
+    const { view, chatSends } = renderComposer();
+    const smallImg = new File([new Uint8Array(200)], 'shot.png', { type: 'image/png' });
+    const bigVid = new File([new Uint8Array(2000)], 'clip.mp4', { type: 'video/mp4' });
+
+    await act(async () => {
+      pasteFiles(view, [smallImg, bigVid]);
+    });
+    assert.equal(xhrInstances.length, 2);
+
+    const imgRecord = { name: 'shot.png', path: '/uploads/shot.png', mimeType: 'image/png', size: 200 };
+    const vidRecord = { name: 'clip.mp4', path: '/uploads/clip.mp4', mimeType: 'video/mp4', size: 2000 };
+
+    await act(async () => {
+      xhrInstances[0]?.respond(200, { attachments: [imgRecord] });
+      xhrInstances[1]?.emitProgress(500, 2000);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    assert.equal(view.result.current.attachmentUploads.get(smallImg)?.status, 'uploaded');
+    assert.equal(view.result.current.attachmentUploads.get(bigVid)?.status, 'uploading');
+    assert.equal(view.result.current.attachmentUploads.get(bigVid)?.progress, 25);
+
+    await act(async () => {
+      xhrInstances[1]?.respond(200, { attachments: [vidRecord] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    assert.equal(view.result.current.attachmentUploads.get(bigVid)?.status, 'uploaded');
+
+    await act(async () => {
+      await view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
+    });
+
+    assert.equal(xhrInstances.length, 2);
+    assert.equal(chatSends().length, 1);
+    assert.deepEqual(chatSends()[0]?.options?.attachments, [imgRecord, vidRecord]);
+  });
+});
+
+describe('ComposerAttachment progress bar UI', () => {
+  test('renders live progress bar while uploading, ready state when done, and retry button on failure', async () => {
+    const previousLanguage = i18n.language;
+    await i18n.changeLanguage('zh-CN');
+    try {
+      const file = new File([new Uint8Array(2048)], 'archive.tar.gz', { type: 'application/gzip' });
+      const onRetry = vi.fn();
+      const uploadingState: AttachmentUploadState = {
+        status: 'uploading',
+        progress: 64,
+        loaded: 1310,
+        total: 2048,
+      };
+
+      const { rerender } = render(
+        <ComposerAttachment
+          file={file}
+          onRemove={() => {}}
+          uploadState={uploadingState}
+          onRetry={onRetry}
+        />,
+      );
+
+      const bar = screen.getByRole('progressbar', { name: 'archive.tar.gz' });
+      expect(bar.getAttribute('aria-valuenow')).toBe('64');
+      expect(screen.getByText('上传中 64%')).toBeTruthy();
+
+      rerender(
+        <ComposerAttachment
+          file={file}
+          onRemove={() => {}}
+          uploadState={{
+            status: 'uploaded',
+            progress: 100,
+            loaded: 2048,
+            total: 2048,
+            attachment: { name: 'archive.tar.gz', path: '/uploads/archive.tar.gz' },
+          }}
+          onRetry={onRetry}
+        />,
+      );
+
+      expect(screen.queryByRole('progressbar')).toBeNull();
+      expect(screen.getByText('已上传')).toBeTruthy();
+
+      rerender(
+        <ComposerAttachment
+          file={file}
+          onRemove={() => {}}
+          uploadState={{
+            status: 'error',
+            progress: 64,
+            loaded: 1310,
+            total: 2048,
+            error: 'Network timeout',
+          }}
+          onRetry={onRetry}
+        />,
+      );
+
+      expect(screen.getByText('上传失败')).toBeTruthy();
+      expect(screen.getByText('Network timeout')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    } finally {
+      await i18n.changeLanguage(previousLanguage);
+    }
+  });
+});

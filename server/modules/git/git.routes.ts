@@ -945,7 +945,9 @@ router.get('/branches', async (req, res) => {
 
     res.json({ branches, localBranches, remoteBranches, remoteRefs });
   } catch (error) {
-    console.error('Git branches error:', error);
+    if (!(error instanceof AppError && error.code === 'NOT_A_GIT_REPOSITORY')) {
+      console.error('Git branches error:', error);
+    }
     res.json({ error: readErrorMessage(error) });
   }
 });
@@ -1482,7 +1484,9 @@ router.get('/remote-status', async (req, res) => {
       isUpToDate: ahead === 0 && behind === 0
     });
   } catch (error) {
-    console.error('Git remote status error:', error);
+    if (!(error instanceof AppError && error.code === 'NOT_A_GIT_REPOSITORY')) {
+      console.error('Git remote status error:', error);
+    }
     res.json({ error: readErrorMessage(error) });
   }
 });

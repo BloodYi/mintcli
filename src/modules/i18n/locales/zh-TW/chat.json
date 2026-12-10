@@ -119,6 +119,22 @@
     "disabled": "輸入已停用",
     "attachFiles": "附加檔案",
     "attachImages": "附加圖片",
+    "attachments": {
+      "dropFilesHere": "放開以上傳檔案",
+      "uploadProgress": "檔案上傳進度",
+      "uploadingSingle": "正在上傳檔案 · {{percent}}%",
+      "uploadingMultiple": "正在上傳檔案 ({{done}}/{{total}}) · {{percent}}%",
+      "finalizing": "正在儲存檔案…",
+      "readySingle": "檔案已上傳完畢，可以直接傳送",
+      "readyMultiple": "{{count}} 個檔案已上傳完畢，可以直接傳送",
+      "failedCount": "{{count}} 個檔案上傳失敗",
+      "uploadingShort": "上傳中 {{percent}}%",
+      "uploadedShort": "已上傳",
+      "failedShort": "上傳失敗",
+      "retry": "重試",
+      "retryAll": "重試失敗項",
+      "sendAfterUpload": "附件上傳中 ({{percent}}%)，點擊將在上傳完成後傳送"
+    },
     "send": "傳送",
     "stop": "停止",
     "hintText": {

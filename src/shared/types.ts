@@ -2004,8 +2004,11 @@ export type MonitorModelPrice = {
   model: string;
   /** LiteLLM catalog key that supplied the price. */
   matchedKey: string;
-  /** `normalized` when effort/channel suffixes were removed to find the price. */
-  match: 'exact' | 'normalized';
+  /**
+   * `normalized` when effort/channel suffixes were removed to find the price; `alias` when an older
+   * Antigravity route ID (e.g. `gemini-pro-orchestrator`) was priced as its upstream Gemini 4 name.
+   */
+  match: 'exact' | 'normalized' | 'alias';
   provider: string;
   input: number;
   output: number;
@@ -2035,6 +2038,8 @@ export type MonitorCostSummary = {
   unpricedModels: string[];
   /** True when at least one model price came from suffix normalization (e.g. `-high` effort tags). */
   normalized: boolean;
+  /** True when at least one older Antigravity route ID was priced as its upstream Gemini 4 alias. */
+  aliased: boolean;
 };
 
 /** Price table attached to Token Monitor payloads; costs are API-equivalent estimates, not invoices. */

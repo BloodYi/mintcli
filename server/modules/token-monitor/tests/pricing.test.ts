@@ -17,6 +17,8 @@ const RAW_CATALOG = {
   'us.anthropic.claude-opus-5-5': { litellm_provider: 'bedrock_converse', mode: 'chat', input_cost_per_token: 9, output_cost_per_token: 9 },
   'gpt-6.1-sol': { litellm_provider: 'openai', mode: 'chat', input_cost_per_token: 2e-6, output_cost_per_token: 1e-5, cache_read_input_token_cost: 1e-7 },
   'gemini/gemini-4-neon': { litellm_provider: 'gemini', mode: 'chat', input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, cache_read_input_token_cost: 1.5e-7 },
+  'gemini/gemini-4-carbon': { litellm_provider: 'gemini', mode: 'chat', input_cost_per_token: 2e-6, output_cost_per_token: 1.2e-5 },
+  'gemini/gemini-4-hydrogen': { litellm_provider: 'gemini', mode: 'chat', input_cost_per_token: 3e-7, output_cost_per_token: 2.5e-6 },
   'perplexity/google/gemini-4-neon': { litellm_provider: 'perplexity', mode: 'chat', input_cost_per_token: 1, output_cost_per_token: 1 },
   'gemini-pro': { litellm_provider: 'vertex_ai-language-models', mode: 'chat', input_cost_per_token: 5e-7, output_cost_per_token: 1.5e-6 },
   'text-embedding-9': { litellm_provider: 'openai', mode: 'embedding', input_cost_per_token: 1e-8, output_cost_per_token: 0 },
@@ -28,7 +30,7 @@ function catalog() {
 
 test('pricing keeps only first-party chat list prices', () => {
   const entries = filterLiteLlmCatalog(RAW_CATALOG);
-  assert.deepEqual(Object.keys(entries).sort(), ['claude-opus-5', 'claude-opus-5-5', 'gemini-pro', 'gemini/gemini-4-neon', 'gpt-6.1-sol']);
+  assert.deepEqual(Object.keys(entries).sort(), ['claude-opus-5', 'claude-opus-5-5', 'gemini-pro', 'gemini/gemini-4-carbon', 'gemini/gemini-4-hydrogen', 'gemini/gemini-4-neon', 'gpt-6.1-sol']);
   assert.deepEqual(entries['claude-opus-5-5'], { p: 'anthropic', i: 4e-6, o: 2e-5, cr: 2e-7, cw: 5e-6, cw1h: 8e-6 });
 });
 
@@ -47,7 +49,8 @@ test('pricing resolves effort and channel suffixes without guessing other versio
 
   // A newer numeric version, a long unknown tail and unattributed usage remain unpriced.
   assert.equal(resolveModelPrice(prices, 'claude-opus-5-6'), null);
-  assert.equal(resolveModelPrice(prices, 'gemini-pro-orchestrator'), null);
+  assert.equal(resolveModelPrice(prices, 'gemini-pro-orchestrator-xenon'), null);
+  assert.equal(resolveModelPrice(prices, 'gemini-pro-worker'), null);
   assert.equal(resolveModelPrice(prices, '__unattributed'), null);
 
   // Missing cache prices fall back to the input rate; missing 1-hour writes use the 5-minute rate.
@@ -55,6 +58,25 @@ test('pricing resolves effort and channel suffixes without guessing other versio
   assert.equal(codex?.cacheRead, 1e-7);
   assert.equal(codex?.cacheWrite, 2e-6);
   assert.equal(codex?.cacheWrite1h, 2e-6);
+});
+
+test('pricing maps listed older Antigravity route IDs to their upstream Gemini 4 names', () => {
+  const prices = catalog();
+  const carbon = resolveModelPrice(prices, 'gemini-pro-orchestrator');
+  assert.equal(carbon?.model, 'gemini-pro-orchestrator');
+  assert.equal(carbon?.matchedKey, 'gemini/gemini-4-carbon');
+  assert.equal(carbon?.match, 'alias');
+  assert.equal(carbon?.input, 2e-6);
+  assert.equal(resolveModelPrice(prices, 'gemini-flash-worker-agy')?.matchedKey, 'gemini/gemini-4-hydrogen');
+  assert.equal(resolveModelPrice(prices, 'MODEL_PLACEHOLDER_M537')?.matchedKey, 'gemini/gemini-4-neon');
+  // The specific route wins over the bare orchestrator alias; effort suffixes are removed first.
+  assert.equal(resolveModelPrice(prices, 'gemini-pro-orchestrator-neon')?.matchedKey, 'gemini/gemini-4-neon');
+  assert.equal(resolveModelPrice(prices, 'gemini-pro-orchestrator-high')?.matchedKey, 'gemini/gemini-4-carbon');
+  // Without a catalog price for the alias target the route ID stays unpriced.
+  assert.equal(resolveModelPrice(prices, 'gemini-pro-orchestrator-argon'), null);
+  // A catalog entry for the label itself takes precedence over the alias.
+  const own = { ...prices, entries: { ...prices.entries, 'gemini-pro-orchestrator': { p: 'vertex_ai-language-models', i: 1e-6, o: 1e-6 } } };
+  assert.equal(resolveModelPrice(own, 'gemini-pro-orchestrator')?.match, 'exact');
 });
 
 test('pricing service prefers a newer cache, refreshes in the background and survives download failures', async () => {

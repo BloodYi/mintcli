@@ -10,7 +10,7 @@ import type {
   RefObject,
   TouchEvent,
 } from 'react';
-import { PaperclipIcon, MessageSquareIcon, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
+import { AlertCircleIcon, CheckCircle2Icon, PaperclipIcon, MessageSquareIcon, RotateCwIcon, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
@@ -28,7 +28,7 @@ import {
 } from '@/modules/chat/composer/PromptInput';
 import CommandMenu from '@/modules/chat/composer/CommandMenu';
 import ActivityIndicator from '@/modules/chat/composer/ActivityIndicator';
-import ComposerAttachment from '@/modules/chat/composer/ComposerAttachment';
+import ComposerAttachment, { type AttachmentUploadState } from '@/modules/chat/composer/ComposerAttachment';
 import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
 import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
 import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
@@ -97,7 +97,11 @@ type ChatComposerProps = {
   onEditQueuedDraft: () => void;
   onDeleteQueuedDraft: () => void;
   attachedFiles: File[];
+  attachmentUploads?: Map<File, AttachmentUploadState>;
+  isSubmittingUpload?: boolean;
   onRemoveAttachment: (index: number) => void;
+  onRetryAttachmentUpload?: (index: number) => void;
+  onRetryFailedAttachments?: () => void;
   fileErrors: Map<string, string>;
   showFileDropdown: boolean;
   filteredFiles: MentionableFile[];
@@ -181,7 +185,11 @@ export default function ChatComposer({
   onEditQueuedDraft,
   onDeleteQueuedDraft,
   attachedFiles,
+  attachmentUploads,
+  isSubmittingUpload = false,
   onRemoveAttachment,
+  onRetryAttachmentUpload,
+  onRetryFailedAttachments,
   fileErrors,
   showFileDropdown,
   filteredFiles,
@@ -285,6 +293,58 @@ export default function ChatComposer({
   const hasActivityIndicator = Boolean(activity && !hasPendingPermissions);
 
   const canSendWhileLoading = isLoading && Boolean(input.trim() || attachedFiles.length > 0);
+  const attachmentUploadSummary = useMemo(() => {
+    if (!attachmentUploads || attachedFiles.length === 0) {
+      return null;
+    }
+    let uploadingCount = 0;
+    let uploadedCount = 0;
+    let errorCount = 0;
+    let totalBytes = 0;
+    let loadedBytes = 0;
+
+    for (const file of attachedFiles) {
+      const state = attachmentUploads.get(file);
+      if (!state) {
+        continue;
+      }
+      const fileTotal = Math.max(1, state.total || file.size);
+      totalBytes += fileTotal;
+      if (state.status === 'uploaded') {
+        uploadedCount += 1;
+        loadedBytes += fileTotal;
+      } else if (state.status === 'uploading') {
+        uploadingCount += 1;
+        const estimatedLoaded = state.loaded > 0
+          ? Math.min(fileTotal, state.loaded)
+          : Math.round((state.progress / 100) * fileTotal);
+        loadedBytes += estimatedLoaded;
+      } else if (state.status === 'error') {
+        errorCount += 1;
+      }
+    }
+
+    const trackedCount = uploadingCount + uploadedCount + errorCount;
+    if (trackedCount === 0) {
+      return null;
+    }
+
+    const allUploaded = uploadingCount === 0 && errorCount === 0 && uploadedCount === attachedFiles.length;
+    const percent = allUploaded
+      ? 100
+      : uploadingCount > 0
+        ? Math.min(99, Math.max(0, Math.round((loadedBytes / Math.max(1, totalBytes)) * 100)))
+        : Math.max(0, Math.round((loadedBytes / Math.max(1, totalBytes)) * 100));
+
+    return {
+      uploadingCount,
+      uploadedCount,
+      errorCount,
+      totalCount: attachedFiles.length,
+      allUploaded,
+      percent,
+    };
+  }, [attachedFiles, attachmentUploads]);
   const submitHint = sendByCtrlEnter
     ? t('input.hintText.ctrlEnter')
     : t('input.hintText.enter');
@@ -293,6 +353,12 @@ export default function ChatComposer({
     : isLoading
       ? t('input.stop')
       : t('input.send');
+  const submitTitle = !isLoading && attachmentUploadSummary && attachmentUploadSummary.uploadingCount > 0
+    ? t('input.attachments.sendAfterUpload', {
+        percent: attachmentUploadSummary.percent,
+        defaultValue: 'Uploading attachments ({{percent}}%) — click to send once finished',
+      })
+    : submitAriaLabel;
 
   return (
     <div className="chat-composer-shell relative flex-shrink-0 bg-gradient-to-t from-background via-background/95 to-transparent px-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-1 sm:bg-none sm:px-4 sm:pb-4 sm:pt-0 md:px-4 md:pb-6">
@@ -417,7 +483,7 @@ export default function ChatComposer({
                     d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
                   />
                 </svg>
-                <p className="text-sm font-medium">Drop files here</p>
+                <p className="text-sm font-medium">{t('input.attachments.dropFilesHere', { defaultValue: 'Drop files here' })}</p>
               </div>
             </div>
           )}
@@ -425,6 +491,103 @@ export default function ChatComposer({
           {attachedFiles.length > 0 && (
             <PromptInputHeader>
               <div className="rounded-xl bg-muted/40 p-2">
+                {attachmentUploadSummary && (
+                  <div className="mb-2 px-1" aria-live="polite">
+                    {attachmentUploadSummary.uploadingCount > 0 ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-primary">
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
+                            <span className="truncate">
+                              {attachmentUploadSummary.percent >= 99
+                                ? t('input.attachments.finalizing', { defaultValue: 'Saving file on server…' })
+                                : attachmentUploadSummary.totalCount > 1
+                                  ? t('input.attachments.uploadingMultiple', {
+                                      done: attachmentUploadSummary.uploadedCount,
+                                      total: attachmentUploadSummary.totalCount,
+                                      percent: attachmentUploadSummary.percent,
+                                      defaultValue: 'Uploading files ({{done}}/{{total}}) · {{percent}}%',
+                                    })
+                                  : t('input.attachments.uploadingSingle', {
+                                      percent: attachmentUploadSummary.percent,
+                                      defaultValue: 'Uploading file · {{percent}}%',
+                                    })}
+                            </span>
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] font-medium text-muted-foreground tabular-nums">
+                            {attachmentUploadSummary.percent}%
+                          </span>
+                        </div>
+                        <div
+                          role="progressbar"
+                          aria-label={t('input.attachments.uploadProgress', { defaultValue: 'File upload progress' })}
+                          aria-valuenow={attachmentUploadSummary.percent}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-border/60"
+                        >
+                          <div
+                            className="h-full rounded-full bg-primary transition-[width] duration-150 ease-out"
+                            style={{ width: `${Math.max(4, attachmentUploadSummary.percent)}%` }}
+                          />
+                        </div>
+                      </>
+                    ) : attachmentUploadSummary.allUploaded ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                            <span className="truncate">
+                              {attachmentUploadSummary.uploadedCount > 1
+                                ? t('input.attachments.readyMultiple', {
+                                    count: attachmentUploadSummary.uploadedCount,
+                                    defaultValue: '{{count}} files uploaded — ready to send',
+                                  })
+                                : t('input.attachments.readySingle', {
+                                    defaultValue: 'Uploaded — ready to send',
+                                  })}
+                            </span>
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] font-medium text-emerald-600 dark:text-emerald-400 tabular-nums">
+                            100%
+                          </span>
+                        </div>
+                        <div
+                          role="progressbar"
+                          aria-label={t('input.attachments.uploadProgress', { defaultValue: 'File upload progress' })}
+                          aria-valuenow={100}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-emerald-500/20"
+                        >
+                          <div className="h-full w-full rounded-full bg-emerald-500/80" />
+                        </div>
+                      </>
+                    ) : attachmentUploadSummary.errorCount > 0 ? (
+                      <div className="flex items-center justify-between gap-2 text-xs text-destructive">
+                        <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                          <AlertCircleIcon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                          <span className="truncate">
+                            {t('input.attachments.failedCount', {
+                              count: attachmentUploadSummary.errorCount,
+                              defaultValue: '{{count}} file upload failed',
+                            })}
+                          </span>
+                        </span>
+                        {onRetryFailedAttachments && (
+                          <button
+                            type="button"
+                            onClick={onRetryFailedAttachments}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 font-medium text-primary transition-colors hover:bg-primary/10"
+                          >
+                            <RotateCwIcon className="h-3 w-3" aria-hidden />
+                            <span>{t('input.attachments.retryAll', { defaultValue: 'Retry failed' })}</span>
+                          </button>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-2">
                   {attachedFiles.map((file, index) => (
                     <ComposerAttachment
@@ -432,6 +595,8 @@ export default function ChatComposer({
                       file={file}
                       onRemove={() => onRemoveAttachment(index)}
                       error={fileErrors.get(file.name)}
+                      uploadState={attachmentUploads?.get(file)}
+                      onRetry={onRetryAttachmentUpload ? () => onRetryAttachmentUpload(index) : undefined}
                     />
                   ))}
                 </div>
@@ -603,10 +768,10 @@ export default function ChatComposer({
                       : !input.trim() && attachedFiles.length === 0
               }
               aria-label={submitAriaLabel}
-              title={submitAriaLabel}
+              title={submitTitle}
               className="h-9 w-9 rounded-full sm:h-10 sm:w-10 sm:rounded-lg"
             >
-              {isTranscribing ? (
+              {isTranscribing || isSubmittingUpload ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : canSendWhileLoading ? (
                 <SendHorizonalIcon className="h-4 w-4" />

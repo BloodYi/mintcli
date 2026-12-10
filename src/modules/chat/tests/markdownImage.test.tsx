@@ -4,6 +4,7 @@ import { render, waitFor } from '@testing-library/react';
 import { beforeEach, test, vi } from 'vitest';
 
 import { Markdown } from '@/modules/chat/transcript/Markdown';
+import StreamingMarkdown from '@/modules/chat/transcript/StreamingMarkdown';
 import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
 
 const readFileBlob = vi.fn();
@@ -168,4 +169,77 @@ test('file:// image and video links are preserved and rendered inline', async ()
     readFileBlob.mock.calls.map(call => call[1]),
     ['/home/ubuntu/shot.png', '/home/ubuntu/photo.jpg'],
   );
+});
+
+test('embedded video paired with a download link for the same file renders only one video player plus the download button', async () => {
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['mp4'], { type: 'video/mp4' }) });
+
+  const view = renderInProject(
+    'v2 成片已完成。\n\n![v2 成片](/home/ubuntu/out/v2.mp4)\n\n[📥 点击下载 v2.mp4](/api/download?path=/home/ubuntu/out/v2.mp4)',
+  );
+
+  await waitFor(() => {
+    assert.equal(view.container.querySelectorAll('video').length, 1);
+  });
+  assert.ok(view.getByRole('button', { name: '📥 点击下载 v2.mp4' }));
+  assert.deepEqual(readFileBlob.mock.calls.map(call => call[1]), ['/home/ubuntu/out/v2.mp4']);
+});
+
+test('download link appearing before an embedded image or using relative vs absolute path still deduplicates previews', async () => {
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['png']) });
+
+  const view = renderInProject(
+    '[📥 点击下载 shot.png](/api/download?path=/home/ubuntu/out/shot.png)\n\n![预览](out/shot.png)',
+  );
+
+  await waitFor(() => {
+    assert.equal(view.container.querySelectorAll('img').length, 1);
+  });
+  assert.ok(view.getByRole('button', { name: '📥 点击下载 shot.png' }));
+  assert.equal(readFileBlob.mock.calls.length, 1);
+});
+
+test('multiple links to the same video without an embed render only one player while keeping each clickable link', async () => {
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['mp4'], { type: 'video/mp4' }) });
+
+  const view = renderInProject(
+    '成片：[v2.mp4](file:///home/ubuntu/v2.mp4)\n\n[📥 点击下载 v2.mp4](/api/download?path=/home/ubuntu/v2.mp4)',
+  );
+
+  await waitFor(() => {
+    assert.equal(view.container.querySelectorAll('video').length, 1);
+  });
+  assert.ok(view.getByRole('button', { name: 'v2.mp4' }));
+  assert.ok(view.getByRole('button', { name: '📥 点击下载 v2.mp4' }));
+  assert.equal(readFileBlob.mock.calls.length, 1);
+});
+
+test('two different absolute paths sharing the same filename keep both previews', async () => {
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['mp4'], { type: 'video/mp4' }) });
+
+  const view = renderInProject(
+    '![v1](/home/ubuntu/v1/demo.mp4)\n\n[下载 v2](/api/download?path=/home/ubuntu/v2/demo.mp4)',
+  );
+
+  await waitFor(() => {
+    assert.equal(view.container.querySelectorAll('video').length, 2);
+  });
+});
+
+test('StreamingMarkdown deduplicates a download link in the pending half when the settled half already embedded the same video', async () => {
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['mp4'], { type: 'video/mp4' }) });
+
+  const view = render(
+    <MarkdownWorkspaceContext.Provider value={{ projectId: 'project-1' }}>
+      <StreamingMarkdown
+        isStreaming
+        content={'![成片](/home/ubuntu/v2.mp4)\n\n[📥 点击下载 v2.mp4](/api/download?path=/home/ubuntu/v2.mp4)'}
+      />
+    </MarkdownWorkspaceContext.Provider>,
+  );
+
+  await waitFor(() => {
+    assert.equal(view.container.querySelectorAll('video').length, 1);
+  });
+  assert.ok(view.getByRole('button', { name: '📥 点击下载 v2.mp4' }));
 });

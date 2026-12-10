@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 
 import { MarkdownBody } from '@/modules/chat/transcript/Markdown';
+import { extractPreviewedMediaKeys } from '@/modules/chat/transcript/markdownMedia';
 import { splitStreamingMarkdown } from '@/modules/chat/utils/streamingMarkdown';
 
 type StreamingMarkdownProps = {
@@ -53,11 +54,19 @@ export default function StreamingMarkdown({
     () => (isStreaming ? splitStreamingMarkdown(content) : { settled: content, pending: '' }),
     [content, isStreaming],
   );
+  const settledMediaKeys = useMemo(
+    () => (settled ? extractPreviewedMediaKeys(settled) : []),
+    [settled],
+  );
 
   return (
     <div className={className}>
       {settled && <MarkdownBody>{settled}</MarkdownBody>}
-      {pending && <MarkdownBody>{pending}</MarkdownBody>}
+      {pending && (
+        <MarkdownBody priorMediaKeys={settledMediaKeys.length > 0 ? settledMediaKeys : undefined}>
+          {pending}
+        </MarkdownBody>
+      )}
     </div>
   );
 }

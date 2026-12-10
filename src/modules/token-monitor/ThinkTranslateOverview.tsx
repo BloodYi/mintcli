@@ -149,7 +149,7 @@ export function ThinkTranslateOverview({
                         {item.accountLabel}
                       </td>
                       <td className="max-w-44 truncate p-1.5 font-mono" title={(item.reportedModel || item.requestedModel) === 'default' ? '默认模型' : (item.reportedModel || item.requestedModel || '默认')}>
-                        {item.reportedModel || item.requestedModel || '默认'}
+                        {(item.reportedModel || item.requestedModel) === 'default' ? '默认模型' : (item.reportedModel || item.requestedModel || '默认')}
                       </td>
                       <td className="p-1.5">
                         {item.status === 'error' ? (

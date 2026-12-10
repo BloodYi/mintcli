@@ -44,6 +44,8 @@ _LANG_LABELS: dict[str, str] = {
 _AGY_ERROR_JSON_RE = re.compile(r"AGY_ERROR:\s*(\{.*\})", re.DOTALL)
 _RESET_HINT_RE = re.compile(r"Resets?\s+in\s+([0-9hms.\s]+)", re.IGNORECASE)
 _DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([hms])", re.IGNORECASE)
+_OAUTH_URL_RE = re.compile(r"https?://accounts\.google\.com/\S+", re.IGNORECASE)
+_LEADING_ERROR_PREFIX_RE = re.compile(r"^(?:error|fatal)\s*:\s*", re.IGNORECASE)
 
 _translation_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _cooldown_registry: dict[str, dict[str, Any]] = {}
@@ -170,9 +172,61 @@ def _parse_reset_duration_seconds(hint: str | None) -> int | None:
     return max(1, int(round(total)))
 
 
+def _extract_stream_json_error(stdout_text: str) -> str:
+    """Extract structured error string from `agy --output-format stream-json` ERROR result events."""
+    for raw_line in reversed(stdout_text.splitlines()):
+        line = raw_line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        res = obj.get("result")
+        if isinstance(res, dict):
+            err_val = res.get("error") or res.get("message")
+            if isinstance(err_val, str) and err_val.strip():
+                return err_val.strip()
+        top_err = obj.get("error")
+        if isinstance(top_err, str) and top_err.strip():
+            return top_err.strip()
+        if isinstance(top_err, dict):
+            nested = top_err.get("message") or top_err.get("short_error")
+            if isinstance(nested, str) and nested.strip():
+                return nested.strip()
+    return ""
+
+
+def _pick_meaningful_error_summary(raw_text: str) -> str:
+    """Extract the headline error line, skipping trailing OAuth URLs and `Available models:` lists."""
+    if not raw_text.strip():
+        return ""
+    before_models = re.split(r"(?im)^\s*Available models\s*:\s*$", raw_text, maxsplit=1)[0]
+    lines = [ln.strip() for ln in before_models.splitlines() if ln.strip()]
+    if not lines:
+        lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    for line in lines:
+        if _LEADING_ERROR_PREFIX_RE.match(line):
+            cleaned = _LEADING_ERROR_PREFIX_RE.sub("", line).strip()
+            cleaned = _OAUTH_URL_RE.sub("[Google OAuth URL]", cleaned).strip()
+            if cleaned:
+                return cleaned
+    for line in lines:
+        if line.startswith(("http://", "https://")):
+            continue
+        cleaned = _OAUTH_URL_RE.sub("[Google OAuth URL]", line).strip()
+        if cleaned:
+            return cleaned
+    first = _OAUTH_URL_RE.sub("[Google OAuth URL]", lines[0]).strip()
+    return first
+
+
 def parse_agy_error_detail(stderr_text: str, stdout_text: str = "", returncode: int | None = None) -> dict[str, Any]:
-    """Parse structured AGY_ERROR JSON or CLI stderr into clean diagnostics and failover classification."""
-    combined = "\n".join(part for part in (stderr_text.strip(), stdout_text.strip()) if part)
+    """Parse structured AGY_ERROR JSON, stream-json ERROR results, or CLI stderr into clean diagnostics."""
+    stream_err = _extract_stream_json_error(stdout_text)
+    combined = "\n".join(part for part in (stream_err, stderr_text.strip(), stdout_text.strip()) if part)
     parsed_json: dict[str, Any] | None = None
 
     for line in reversed(combined.splitlines()):
@@ -210,25 +264,37 @@ def parse_agy_error_detail(stderr_text: str, stdout_text: str = "", returncode: 
             error_code = int(raw_code)
 
     if not short_error:
-        last_line = stderr_text.strip().splitlines()[-1].strip() if stderr_text.strip() else ""
-        if last_line.startswith("AGY_ERROR:"):
-            m_short = re.search(r'"short_error"\s*:\s*"([^"]+)"', last_line)
-            if m_short:
-                short_error = m_short.group(1).strip()
-            m_code = re.search(r'"error_code"\s*:\s*(\d+)', last_line)
-            if m_code and error_code is None:
-                error_code = int(m_code.group(1))
-            m_status = re.search(r'"status"\s*:\s*"([^"]+)"', last_line)
-            if m_status and not status:
-                status = m_status.group(1).strip()
-        if not short_error:
-            short_error = last_line or (f"exit code {returncode}" if returncode is not None else "未知错误")
+        for candidate_line in reversed(stderr_text.strip().splitlines()):
+            stripped = candidate_line.strip()
+            if stripped.startswith("AGY_ERROR:"):
+                m_short = re.search(r'"short_error"\s*:\s*"([^"]+)"', stripped)
+                if m_short:
+                    short_error = m_short.group(1).strip()
+                m_code = re.search(r'"error_code"\s*:\s*(\d+)', stripped)
+                if m_code and error_code is None:
+                    error_code = int(m_code.group(1))
+                m_status = re.search(r'"status"\s*:\s*"([^"]+)"', stripped)
+                if m_status and not status:
+                    status = m_status.group(1).strip()
+                break
+    if not short_error and stream_err:
+        short_error = _pick_meaningful_error_summary(stream_err)
+    if not short_error and stderr_text.strip():
+        short_error = _pick_meaningful_error_summary(stderr_text)
+    if not short_error and stdout_text.strip():
+        short_error = _pick_meaningful_error_summary(stdout_text)
+    if not short_error:
+        short_error = f"exit code {returncode}" if returncode is not None else "未知错误"
+
+    short_error = _OAUTH_URL_RE.sub("[Google OAuth URL]", short_error).strip()
 
     reset_match = _RESET_HINT_RE.search(short_error) or _RESET_HINT_RE.search(combined)
     reset_hint = reset_match.group(1).strip().rstrip(".") if reset_match else None
     reset_seconds = _parse_reset_duration_seconds(reset_hint)
 
-    haystack = f"{status} {short_error}".lower()
+    diagnostic_source = stream_err or stderr_text or stdout_text
+    diagnostic_head = re.split(r"(?im)^\s*Available models\s*:\s*$", diagnostic_source, maxsplit=1)[0][:600]
+    haystack = f"{status} {short_error} {diagnostic_head}".lower()
     category = "other"
     account_wide = False
 
@@ -243,14 +309,34 @@ def parse_agy_error_detail(stderr_text: str, stdout_text: str = "", returncode: 
     elif (
         error_code in (401, 403)
         or status.upper() in ("UNAUTHENTICATED", "PERMISSION_DENIED")
-        or any(tok in haystack for tok in ("unauthenticated", "invalid_grant", "unauthorized", "token expired", "permission_denied", "revoked"))
+        or any(
+            tok in haystack
+            for tok in (
+                "unauthenticated",
+                "invalid_grant",
+                "unauthorized",
+                "token expired",
+                "permission_denied",
+                "revoked",
+                "eligibility check failed",
+                "not eligible for antigravity",
+                "verify your account",
+                "accounts.google.com/v3/signin",
+                "accounts.google.com/o/oauth2",
+                "login required",
+                "re-authenticate",
+            )
+        )
     ):
         category = "auth_error"
         account_wide = True
     elif (
         error_code == 404
         or status.upper() == "NOT_FOUND"
-        or ("model" in haystack and any(tok in haystack for tok in ("not found", "unsupported", "not available", "invalid", "access")))
+        or "invalid model selection" in haystack
+        or "is not recognized as a known model" in haystack
+        or "unknown model" in haystack
+        or ("model" in haystack and any(tok in haystack for tok in ("not found", "unsupported", "not available", "invalid", "access", "not recognized")))
     ):
         category = "model_unavailable"
 
@@ -260,7 +346,10 @@ def parse_agy_error_detail(stderr_text: str, stdout_text: str = "", returncode: 
         else:
             message = f"翻译模型额度或并发受限（HTTP {error_code or 429}）"
     elif category == "auth_error":
-        message = f"翻译账号登录凭证失效或无权限（HTTP {error_code or 401}），请检查账号状态"
+        if any(tok in haystack for tok in ("eligibility check failed", "not eligible", "verify your account")):
+            message = "翻译账号需重新验证或暂不具备访问资格（Eligibility check failed），请检查账号状态"
+        else:
+            message = f"翻译账号登录凭证失效或无权限（HTTP {error_code or 401}），请检查账号状态"
     elif category == "model_unavailable":
         message = f"当前翻译账号不支持所选模型：{short_error[:160]}"
     else:
@@ -446,13 +535,17 @@ def extract_translate_stream_details(stdout_text: str) -> dict[str, Any]:
 
     if deltas:
         final_text = "".join(deltas).strip()
+        structured = True
     elif result_text:
         final_text = result_text.strip()
+        structured = True
     else:
         final_text = "\n".join(fallback_lines).strip()
+        structured = False
 
     return {
         "text": final_text,
+        "structured": structured,
         "reported_model": reported_model,
         "duration_ms": duration_ms,
         "usage": usage,
@@ -740,6 +833,9 @@ async def translate_thinking_text(
             stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
             details = extract_translate_stream_details(stdout_text)
             translated = str(details["text"] or "").strip()
+            # Never treat unstructured stdout error text from a non-zero exit as a valid translation.
+            if proc.returncode != 0 and not details.get("structured"):
+                translated = ""
 
             if not translated:
                 if proc.returncode != 0 or stderr_text:

@@ -141,6 +141,22 @@
     "disabled": "Input disabled",
     "attachFiles": "Attach files",
     "attachImages": "Attach images",
+    "attachments": {
+      "dropFilesHere": "Drop files here",
+      "uploadProgress": "File upload progress",
+      "uploadingSingle": "Uploading file · {{percent}}%",
+      "uploadingMultiple": "Uploading files ({{done}}/{{total}}) · {{percent}}%",
+      "finalizing": "Saving file on server…",
+      "readySingle": "Uploaded — ready to send",
+      "readyMultiple": "{{count}} files uploaded — ready to send",
+      "failedCount": "{{count}} file upload failed",
+      "uploadingShort": "Uploading {{percent}}%",
+      "uploadedShort": "Uploaded",
+      "failedShort": "Upload failed",
+      "retry": "Retry",
+      "retryAll": "Retry failed",
+      "sendAfterUpload": "Uploading attachments ({{percent}}%) — click to send once finished"
+    },
     "send": "Send",
     "stop": "Stop",
     "hintText": {

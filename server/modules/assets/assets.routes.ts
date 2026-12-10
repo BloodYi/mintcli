@@ -93,6 +93,13 @@ router.post('/files', (req, res) => {
   });
 });
 
+function isClientAbortError(error: unknown, req: express.Request, res: express.Response): boolean {
+  if (req.aborted || res.destroyed || res.writableEnded) return true;
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String((error as { code?: unknown }).code || '') : '';
+  return code === 'ECONNABORTED' || code === 'ECANCELED' || code === 'EPIPE' || code === 'ERR_STREAM_PREMATURE_CLOSE';
+}
+
 /**
  * Serves one stored image asset by filename. Only files directly inside the
  * global assets folder are reachable; traversal attempts resolve to null.
@@ -118,7 +125,7 @@ router.get('/images/:filename', async (req, res) => {
     res.setHeader('Content-Disposition', 'attachment');
   }
   res.sendFile(asset.filePath, { dotfiles: 'allow' }, (error) => {
-    if (error && !res.headersSent) {
+    if (error && !res.headersSent && !isClientAbortError(error, req, res)) {
       console.error('Error sending image asset:', error);
       res.status(500).json({ error: 'Error reading asset' });
     }
@@ -145,7 +152,7 @@ router.get('/files/:filename', async (req, res) => {
   res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
   res.setHeader('Content-Disposition', `attachment; filename="${req.params.filename.replace(/["\r\n]/g, '_')}"`);
   res.sendFile(asset.filePath, { dotfiles: 'allow' }, (error) => {
-    if (error && !res.headersSent) {
+    if (error && !res.headersSent && !isClientAbortError(error, req, res)) {
       console.error('Error sending attachment asset:', error);
       res.status(500).json({ error: 'Error reading asset' });
     }

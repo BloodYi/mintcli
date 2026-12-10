@@ -31,6 +31,7 @@ import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils
 import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
 import { useInputHistory } from '@/modules/chat/hooks/useInputHistory';
 import { useSlashCommands } from '@/modules/chat/hooks/useSlashCommands';
+import type { AttachmentUploadState } from '@/modules/chat/composer/ComposerAttachment';
 
 type UseChatComposerStateArgs = {
   selectedProject: Project | null;
@@ -111,34 +112,19 @@ const createFakeSubmitEvent = () => {
 const MAX_ATTACHMENT_COUNT = 10;
 const MAX_ATTACHMENT_SIZE = MAX_FILE_UPLOAD_SIZE_BYTES;
 
+type AttachmentUploadRecord = {
+  state: AttachmentUploadState;
+  promise: Promise<ChatAttachment> | null;
+  abortController: AbortController | null;
+};
+
 const isImageAttachment = (attachment: ChatAttachment) => {
   if (attachment.mimeType?.startsWith('image/')) return true;
   return /\.(gif|jpe?g|png|svg|webp)$/i.test(attachment.path || attachment.name || '');
 };
 
-const uploadAttachmentFiles = async (files: File[]): Promise<unknown[]> => {
-  if (files.length === 0) {
-    return [];
-  }
-
-  const formData = new FormData();
-  files.forEach((file) => {
-    formData.append('files', file);
-  });
-
-  const response = await api.assets.uploadFiles(formData);
-
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(body?.error || 'Failed to upload files');
-  }
-
-  const result = await response.json();
-  if (!Array.isArray(result.attachments) || result.attachments.length !== files.length) {
-    throw new Error('File upload returned an incomplete result');
-  }
-  return result.attachments;
-};
+const isAbortError = (error: unknown): boolean =>
+  error instanceof Error && error.name === 'AbortError';
 
 
 const restoreQueuedDraft = (sessionKey: string): QueuedDraft | null => {
@@ -265,9 +251,32 @@ export function useChatComposerState({
   });
   const input = inputState.value;
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  const [attachmentUploads, setAttachmentUploads] = useState<Map<File, AttachmentUploadState>>(() => new Map());
+  const [isSubmittingUpload, setIsSubmittingUpload] = useState(false);
   const [fileErrors, setFileErrors] = useState<Map<string, string>>(new Map());
   const [isTextareaExpanded, setIsTextareaExpanded] = useState(false);
   const [commandModalPayload, setCommandModalPayload] = useState<CommandModalPayload | null>(null);
+
+  const attachedFilesRef = useRef<File[]>(attachedFiles);
+  attachedFilesRef.current = attachedFiles;
+  const selectedProjectRef = useRef(selectedProject);
+  selectedProjectRef.current = selectedProject;
+  const uploadRecordsRef = useRef<Map<File, AttachmentUploadRecord>>(new Map());
+  // Retains already-uploaded descriptors by File object reference so editing a
+  // queued draft or recovering from a refused send does not re-upload them.
+  const uploadedCacheRef = useRef<WeakMap<File, ChatAttachment>>(new WeakMap());
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      for (const record of uploadRecordsRef.current.values()) {
+        record.abortController?.abort();
+      }
+      uploadRecordsRef.current.clear();
+    };
+  }, []);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inputHighlightRef = useRef<HTMLDivElement>(null);
@@ -610,6 +619,280 @@ export function useChatComposerState({
     lastAutosizedInputRef.current = target.value;
   }, []);
 
+  const setUploadStateForFile = useCallback((file: File, nextState: AttachmentUploadState | null) => {
+    if (!isMountedRef.current) {
+      return;
+    }
+    setAttachmentUploads((previous) => {
+      if (nextState === null) {
+        if (!previous.has(file)) {
+          return previous;
+        }
+        const next = new Map(previous);
+        next.delete(file);
+        return next;
+      }
+      const current = previous.get(file);
+      if (
+        current
+        && current.status === nextState.status
+        && current.progress === nextState.progress
+        && current.error === nextState.error
+        && current.attachment === nextState.attachment
+      ) {
+        return previous;
+      }
+      const next = new Map(previous);
+      next.set(file, nextState);
+      return next;
+    });
+  }, []);
+
+  const seedUploadedAttachmentStates = useCallback((files: File[], descriptors?: unknown[]) => {
+    files.forEach((file, index) => {
+      const cached = uploadedCacheRef.current.get(file);
+      const matchedDescriptor = cached ?? (
+        descriptors && descriptors.length === files.length
+          ? (descriptors[index] as ChatAttachment | undefined)
+          : undefined
+      );
+      if (!matchedDescriptor) {
+        return;
+      }
+      uploadedCacheRef.current.set(file, matchedDescriptor);
+      const readyState: AttachmentUploadState = {
+        status: 'uploaded',
+        progress: 100,
+        loaded: file.size,
+        total: file.size,
+        attachment: matchedDescriptor,
+      };
+      uploadRecordsRef.current.set(file, {
+        state: readyState,
+        promise: Promise.resolve(matchedDescriptor),
+        abortController: null,
+      });
+      setUploadStateForFile(file, readyState);
+    });
+  }, [setUploadStateForFile]);
+
+  const clearAttachedFiles = useCallback((options?: { abortInFlight?: boolean }) => {
+    if (options?.abortInFlight) {
+      for (const record of uploadRecordsRef.current.values()) {
+        record.abortController?.abort();
+      }
+    }
+    uploadRecordsRef.current.clear();
+    attachedFilesRef.current = [];
+    setAttachedFiles([]);
+    setAttachmentUploads(new Map());
+    setFileErrors(new Map());
+  }, []);
+
+  const startFileUpload = useCallback((file: File): Promise<ChatAttachment> => {
+    const existing = uploadRecordsRef.current.get(file);
+    if (existing?.state.status === 'uploaded' && existing.state.attachment) {
+      return Promise.resolve(existing.state.attachment);
+    }
+    if (existing?.state.status === 'uploading' && existing.promise) {
+      return existing.promise;
+    }
+
+    const cached = uploadedCacheRef.current.get(file);
+    if (cached) {
+      const readyState: AttachmentUploadState = {
+        status: 'uploaded',
+        progress: 100,
+        loaded: file.size,
+        total: file.size,
+        attachment: cached,
+      };
+      uploadRecordsRef.current.set(file, {
+        state: readyState,
+        promise: Promise.resolve(cached),
+        abortController: null,
+      });
+      setUploadStateForFile(file, readyState);
+      return Promise.resolve(cached);
+    }
+
+    const abortController = new AbortController();
+    const initialState: AttachmentUploadState = {
+      status: 'uploading',
+      progress: 0,
+      loaded: 0,
+      total: file.size,
+    };
+    const record: AttachmentUploadRecord = {
+      state: initialState,
+      promise: null,
+      abortController,
+    };
+    uploadRecordsRef.current.set(file, record);
+    setUploadStateForFile(file, initialState);
+
+    const promise = (async () => {
+      const formData = new FormData();
+      formData.append('files', file);
+
+      const response = await api.assets.uploadFilesWithProgress(formData, {
+        signal: abortController.signal,
+        onProgress: ({ loaded, total, percent }) => {
+          if (uploadRecordsRef.current.get(file) !== record) {
+            return;
+          }
+          const nextProgress = Math.min(99, Math.max(0, percent));
+          const nextTotal = total || file.size;
+          if (nextProgress === record.state.progress && loaded === record.state.loaded) {
+            return;
+          }
+          const nextState: AttachmentUploadState = {
+            status: 'uploading',
+            progress: nextProgress,
+            loaded,
+            total: nextTotal,
+          };
+          record.state = nextState;
+          setUploadStateForFile(file, nextState);
+        },
+      });
+
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.error || body?.message || 'Failed to upload files');
+      }
+
+      const result = await response.json();
+      if (!Array.isArray(result.attachments) || result.attachments.length !== 1) {
+        throw new Error('File upload returned an incomplete result');
+      }
+
+      const uploaded = result.attachments[0] as ChatAttachment;
+      uploadedCacheRef.current.set(file, uploaded);
+
+      if (uploadRecordsRef.current.get(file) === record) {
+        const doneState: AttachmentUploadState = {
+          status: 'uploaded',
+          progress: 100,
+          loaded: file.size,
+          total: file.size,
+          attachment: uploaded,
+        };
+        record.state = doneState;
+        record.abortController = null;
+        setUploadStateForFile(file, doneState);
+      }
+
+      return uploaded;
+    })().catch((error: unknown) => {
+      if (uploadRecordsRef.current.get(file) === record) {
+        record.abortController = null;
+        record.promise = null;
+        if (isAbortError(error)) {
+          uploadRecordsRef.current.delete(file);
+          setUploadStateForFile(file, null);
+        } else {
+          const message = error instanceof Error ? error.message : 'Failed to upload files';
+          const failedState: AttachmentUploadState = {
+            status: 'error',
+            progress: record.state.progress,
+            loaded: record.state.loaded,
+            total: record.state.total,
+            error: message,
+          };
+          record.state = failedState;
+          setUploadStateForFile(file, failedState);
+        }
+      }
+      throw error;
+    });
+
+    record.promise = promise;
+    return promise;
+  }, [setUploadStateForFile]);
+
+  const ensureAttachmentsUploaded = useCallback(async (files: File[]): Promise<ChatAttachment[]> => {
+    if (files.length === 0) {
+      return [];
+    }
+
+    const readyDescriptors: ChatAttachment[] = [];
+    let allReady = true;
+    for (const file of files) {
+      const record = uploadRecordsRef.current.get(file);
+      const readyAttachment = record?.state.status === 'uploaded'
+        ? record.state.attachment
+        : uploadedCacheRef.current.get(file);
+      if (readyAttachment) {
+        readyDescriptors.push(readyAttachment);
+      } else {
+        allReady = false;
+        break;
+      }
+    }
+    if (allReady) {
+      return readyDescriptors;
+    }
+
+    if (isMountedRef.current) {
+      setIsSubmittingUpload(true);
+    }
+    try {
+      return await Promise.all(files.map((file) => startFileUpload(file)));
+    } finally {
+      if (isMountedRef.current) {
+        setIsSubmittingUpload(false);
+      }
+    }
+  }, [startFileUpload]);
+
+  const removeAttachment = useCallback((index: number) => {
+    const targetFile = attachedFilesRef.current[index];
+    const nextFiles = attachedFilesRef.current.filter((_, currentIndex) => currentIndex !== index);
+    attachedFilesRef.current = nextFiles;
+    setAttachedFiles(nextFiles);
+
+    if (!targetFile) {
+      return;
+    }
+
+    if (!nextFiles.includes(targetFile)) {
+      const record = uploadRecordsRef.current.get(targetFile);
+      record?.abortController?.abort();
+      uploadRecordsRef.current.delete(targetFile);
+      setUploadStateForFile(targetFile, null);
+      setFileErrors((previous) => {
+        if (!previous.has(targetFile.name)) {
+          return previous;
+        }
+        const next = new Map(previous);
+        next.delete(targetFile.name);
+        return next;
+      });
+    }
+  }, [setUploadStateForFile]);
+
+  const retryAttachmentUpload = useCallback((index: number) => {
+    const file = attachedFilesRef.current[index];
+    if (!file) {
+      return;
+    }
+    const existing = uploadRecordsRef.current.get(file);
+    if (existing?.state.status === 'uploading' || existing?.state.status === 'uploaded') {
+      return;
+    }
+    void startFileUpload(file).catch(() => {});
+  }, [startFileUpload]);
+
+  const retryFailedAttachments = useCallback(() => {
+    attachedFilesRef.current.forEach((file) => {
+      const existing = uploadRecordsRef.current.get(file);
+      if (!existing || existing.state.status === 'error') {
+        void startFileUpload(file).catch(() => {});
+      }
+    });
+  }, [startFileUpload]);
+
   const handleAttachmentFiles = useCallback((files: File[]) => {
     const validFiles = files.filter((file) => {
       try {
@@ -641,13 +924,28 @@ export function useChatComposerState({
         validFiles.forEach((file) => next.delete(file.name));
         return next;
       });
-      setAttachedFiles((previous) => [...previous, ...validFiles].slice(0, MAX_ATTACHMENT_COUNT));
+
+      const currentFiles = attachedFilesRef.current;
+      const remainingSlots = Math.max(0, MAX_ATTACHMENT_COUNT - currentFiles.length);
+      const acceptedFiles = validFiles.slice(0, remainingSlots);
+
+      if (acceptedFiles.length > 0) {
+        attachedFilesRef.current = [...currentFiles, ...acceptedFiles];
+        setAttachedFiles((previous) => [...previous, ...acceptedFiles].slice(0, MAX_ATTACHMENT_COUNT));
+
+        if (selectedProjectRef.current) {
+          acceptedFiles.forEach((file) => {
+            void startFileUpload(file).catch(() => {});
+          });
+        }
+      }
     }
-  }, []);
+  }, [startFileUpload]);
 
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       const items = Array.from(event.clipboardData.items);
+      const pastedFiles: File[] = [];
 
       items.forEach((item) => {
         if (item.kind !== 'file') {
@@ -655,9 +953,14 @@ export function useChatComposerState({
         }
         const file = item.getAsFile();
         if (file) {
-          handleAttachmentFiles([file]);
+          pastedFiles.push(file);
         }
       });
+
+      if (pastedFiles.length > 0) {
+        handleAttachmentFiles(pastedFiles);
+        return;
+      }
 
       if (items.length === 0 && event.clipboardData.files.length > 0) {
         const files = Array.from(event.clipboardData.files);
@@ -787,8 +1090,7 @@ export function useChatComposerState({
       if (queuedFromOpenComposer) {
         setInput('');
         inputValueRef.current = '';
-        setAttachedFiles([]);
-        setFileErrors(new Map());
+        clearAttachedFiles();
         resetCommandMenuState();
         setIsTextareaExpanded(false);
         if (textareaRef.current) {
@@ -841,6 +1143,7 @@ export function useChatComposerState({
             inputValueRef.current = restored;
             if (queuedFromOpenComposer) {
               setAttachedFiles((current) => [...durableDraft.attachments, ...current]);
+              seedUploadedAttachmentStates(durableDraft.attachments, durableDraft.uploadedAttachments);
             }
             if (draftScopeRef.current) {
               writeDraftText(draftScopeRef.current, restored);
@@ -876,7 +1179,7 @@ export function useChatComposerState({
           : queuedCard.attachments,
       }));
     },
-    [addMessage, recordSentMessage, resetCommandMenuState, setInput, t],
+    [addMessage, clearAttachedFiles, recordSentMessage, resetCommandMenuState, seedUploadedAttachmentStates, setInput, t],
   );
 
   const submitMessage = useCallback(
@@ -926,8 +1229,7 @@ export function useChatComposerState({
           recordSentMessage(currentInput);
           setInput('');
           inputValueRef.current = '';
-          setAttachedFiles([]);
-          setFileErrors(new Map());
+          clearAttachedFiles({ abortInFlight: true });
           resetCommandMenuState();
           setIsTextareaExpanded(false);
           if (textareaRef.current) {
@@ -942,7 +1244,7 @@ export function useChatComposerState({
       let uploadedAttachments = previouslyUploadedAttachments;
       if (uploadedAttachments.length === 0 && currentAttachments.length > 0) {
         try {
-          uploadedAttachments = await uploadAttachmentFiles(currentAttachments);
+          uploadedAttachments = await ensureAttachmentsUploaded(currentAttachments);
         } catch (error) {
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('File upload failed:', error);
@@ -1093,8 +1395,7 @@ export function useChatComposerState({
       setInput('');
       inputValueRef.current = '';
       resetCommandMenuState();
-      setAttachedFiles([]);
-      setFileErrors(new Map());
+      clearAttachedFiles();
       setIsTextareaExpanded(false);
 
       if (textareaRef.current) {
@@ -1110,8 +1411,10 @@ export function useChatComposerState({
       askBeforeSendingOverBackgroundWork,
       attachedFiles,
       buildSendOptions,
+      clearAttachedFiles,
       currentSessionId,
       editingAnchorId,
+      ensureAttachmentsUploaded,
       executeCommand,
       isLoading,
       onSessionProcessing,
@@ -1220,9 +1523,11 @@ export function useChatComposerState({
     setQueuedDraft(null);
     setInput(queuedDraft.content);
     inputValueRef.current = queuedDraft.content;
+    attachedFilesRef.current = queuedDraft.attachments;
     setAttachedFiles(queuedDraft.attachments);
+    seedUploadedAttachmentStates(queuedDraft.attachments, queuedDraft.uploadedAttachments);
     textareaRef.current?.focus();
-  }, [queuedDraft]);
+  }, [queuedDraft, seedUploadedAttachmentStates]);
 
   const deleteQueuedDraft = useCallback(() => {
     if (queuedDraftSessionRef.current) {
@@ -1536,6 +1841,11 @@ export function useChatComposerState({
     selectFile,
     attachedFiles,
     setAttachedFiles,
+    attachmentUploads,
+    isSubmittingUpload,
+    removeAttachment,
+    retryAttachmentUpload,
+    retryFailedAttachments,
     fileErrors,
     getRootProps,
     getInputProps,
