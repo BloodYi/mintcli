@@ -192,7 +192,7 @@ it('displays official subscription tiers after account labels across Codex, Clau
   expect(screen.getByRole('option', { name: 'agy · PaidProAcc · pp@example.com · PaidPro' })).toBeTruthy();
 });
 
-it('desktop chat puts a compact account switcher in the header slot and opens the manager on request', async () => {
+it('desktop chat puts a compact multi-page account switcher in the header slot and opens provider pages on click', async () => {
   let activeId = 'codex:c';
   vi.mocked(api.agentConnections.list).mockImplementation(async () => Response.json({ activeId, connections: fixtures }));
   vi.mocked(api.agentConnections.select).mockImplementation(async id => { activeId = id; return Response.json({ activeId, connections: fixtures }); });
@@ -212,20 +212,105 @@ it('desktop chat puts a compact account switcher in the header slot and opens th
     expect(screen.queryByRole('combobox', { name: '切换账号' })).toBeNull();
     fireEvent.click(chip);
     const menu = await screen.findByRole('menu');
-    const activeItem = within(menu).getByRole('menuitem', { name: /Codex A/ });
-    expect(activeItem.getAttribute('aria-current')).toBe('true');
-    fireEvent.click(activeItem);
-    expect(api.agentConnections.select).not.toHaveBeenCalled();
     // Accounts that still need sign-in live in the manager only; the switcher counts them on the manage item.
-    expect(within(menu).queryByRole('menuitem', { name: /Cursor|OpenCode|Claude A/ })).toBeNull();
+    expect(within(menu).queryByRole('menuitem', { name: /Cursor|OpenCode|Claude/ })).toBeNull();
     expect(within(menu).getByRole('menuitem', { name: /3 个待登录/ })).toBeTruthy();
     expect(within(menu).getByRole('menuitem', { name: /重新检查账号权益/ })).toBeTruthy();
+
+    // Open Codex dedicated page and check the active account item.
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^Codex/ }));
+    const activeItem = within(menu).getByRole('menuitem', { name: /Codex A/ });
+    expect(activeItem.getAttribute('aria-current')).toBe('true');
+    expect(within(menu).queryByRole('menuitem', { name: /agy A/ })).toBeNull();
+    fireEvent.click(activeItem);
+    expect(api.agentConnections.select).not.toHaveBeenCalled();
+
+    // Return to overview, then open the agy page and switch accounts.
+    fireEvent.click(within(menu).getByRole('button', { name: '返回账号分类' }));
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^agy/ }));
     fireEvent.click(within(menu).getByRole('menuitem', { name: /agy A/ }));
     await waitFor(() => expect(onChoice).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'antigravity', accountId: 'a' })));
     expect(api.agentConnections.select).toHaveBeenCalledWith('antigravity:a', 'existing');
     await waitFor(() => expect(within(slot).getByRole('button', { name: '切换账号' }).textContent).toContain('agy A'));
     window.dispatchEvent(new Event(OPEN_ACCOUNT_MANAGER_EVENT));
     expect(await screen.findByRole('dialog', { name: '账号管理' })).toBeTruthy();
+  } finally {
+    slot.remove();
+  }
+});
+
+it('the desktop account switcher isolates agy, Codex, and Claude into separate openable pages with lateral switching', async () => {
+  const multiProvider: AgentConnectionChoice[] = [
+    { id: 'codex:biz', accountId: 'biz', provider: 'codex', kind: 'chatgpt', name: 'Business', email: 'biz@example.com', subscriptionTier: 'Team Standard', current: true, authorized: true },
+    { id: 'claude:pro', accountId: 'pro', provider: 'claude', kind: 'claude', name: 'blood1999', email: 'claude@example.com', subscriptionTier: 'Pro', current: true, authorized: true },
+    { id: 'antigravity:1', accountId: '1', provider: 'antigravity', kind: 'antigravity', name: 'agy-one@example.com', email: 'agy-one@example.com', subscriptionTier: 'PaidPro', current: true, authorized: true },
+    { id: 'antigravity:2', accountId: '2', provider: 'antigravity', kind: 'antigravity', name: 'agy-two@example.com', email: 'agy-two@example.com', subscriptionTier: 'Antigravity Starter Quota', current: false, authorized: true },
+  ];
+  vi.mocked(api.agentConnections.list).mockResolvedValue(Response.json({ activeId: 'antigravity:1', connections: multiProvider }));
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  const slot = document.createElement('div');
+  document.body.appendChild(slot);
+  try {
+    render(<AgentConnections provider="antigravity" sessionId="existing" disabled={false} onChoice={vi.fn()} onProviderChange={vi.fn()} desktopHeader desktopSlot={slot} />);
+    const chip = await within(slot).findByRole('button', { name: '切换账号' });
+    await waitFor(() => expect(chip.textContent).toContain('agy-one'));
+    fireEvent.click(chip);
+    const menu = await screen.findByRole('menu');
+    // Overview lists agy, Codex, Claude as separate openable entries.
+    expect(within(menu).getByRole('menuitem', { name: /^agy/ })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: /^Codex/ })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: /^Claude/ })).toBeTruthy();
+
+    // Open agy page -> only agy accounts visible.
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^agy/ }));
+    expect(within(menu).getByRole('menuitem', { name: /agy-one@example\.com/ })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: /agy-two@example\.com/ })).toBeTruthy();
+    expect(within(menu).queryByRole('menuitem', { name: /Business/ })).toBeNull();
+    expect(within(menu).queryByRole('menuitem', { name: /blood1999/ })).toBeNull();
+
+    // Switch laterally to Codex page via tab -> only Codex visible.
+    fireEvent.click(within(menu).getByRole('tab', { name: /Codex/ }));
+    expect(within(menu).getByRole('menuitem', { name: /Business/ })).toBeTruthy();
+    expect(within(menu).queryByRole('menuitem', { name: /agy-one/ })).toBeNull();
+
+    // Switch laterally to Claude page via tab -> only Claude visible.
+    fireEvent.click(within(menu).getByRole('tab', { name: /Claude/ }));
+    expect(within(menu).getByRole('menuitem', { name: /blood1999/ })).toBeTruthy();
+    expect(within(menu).queryByRole('menuitem', { name: /Business/ })).toBeNull();
+
+    // Clicking "添加 Claude 账号" opens the account manager pre-selected to Claude.
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '添加 Claude 账号' }));
+    const dialog = await screen.findByRole('dialog', { name: '账号管理' });
+    expect((within(dialog).getByLabelText('账号类型') as HTMLSelectElement).value).toBe('claude');
+  } finally {
+    slot.remove();
+  }
+});
+
+it('mobile account sheet also groups agy, Codex, and Claude into separate openable pages', async () => {
+  const multiProvider: AgentConnectionChoice[] = [
+    { id: 'codex:biz', accountId: 'biz', provider: 'codex', kind: 'chatgpt', name: 'Business', email: 'biz@example.com', subscriptionTier: 'Team Standard', current: true, authorized: true },
+    { id: 'claude:pro', accountId: 'pro', provider: 'claude', kind: 'claude', name: 'blood1999', email: 'claude@example.com', subscriptionTier: 'Pro', current: true, authorized: true },
+    { id: 'antigravity:1', accountId: '1', provider: 'antigravity', kind: 'antigravity', name: 'agy-one@example.com', email: 'agy-one@example.com', subscriptionTier: 'PaidPro', current: true, authorized: true },
+  ];
+  vi.mocked(api.agentConnections.list).mockResolvedValue(Response.json({ activeId: 'antigravity:1', connections: multiProvider }));
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  const slot = document.createElement('div');
+  document.body.appendChild(slot);
+  try {
+    render(<AgentConnections provider="antigravity" sessionId="existing" disabled={false} onChoice={vi.fn()} onProviderChange={vi.fn()} mobileFolded mobileSlot={slot} />);
+    const agyBtn = await within(slot).findByRole('button', { name: /^agy/ });
+    expect(within(slot).getByRole('button', { name: /^Codex/ })).toBeTruthy();
+    expect(within(slot).getByRole('button', { name: /^Claude/ })).toBeTruthy();
+
+    fireEvent.click(agyBtn);
+    expect(within(slot).getByRole('radiogroup', { name: 'agy 账号列表' })).toBeTruthy();
+    expect(within(slot).getByRole('radio', { name: /agy-one@example\.com/ })).toBeTruthy();
+    expect(within(slot).queryByRole('radio', { name: /Business/ })).toBeNull();
+
+    fireEvent.click(within(slot).getByRole('tab', { name: /Claude/ }));
+    expect(within(slot).getByRole('radiogroup', { name: 'Claude 账号列表' })).toBeTruthy();
+    expect(within(slot).getByRole('radio', { name: /blood1999/ })).toBeTruthy();
   } finally {
     slot.remove();
   }
@@ -243,8 +328,9 @@ it('the desktop account switcher refuses to switch while a reply is running', as
     fireEvent.click(chip);
     const menu = await screen.findByRole('menu');
     expect(within(menu).getByText('回复生成中，结束后才能切换账号')).toBeTruthy();
-    expect((within(menu).getByRole('menuitem', { name: /agy A/ }) as HTMLButtonElement).disabled).toBe(true);
     expect((within(menu).getByRole('menuitem', { name: /^管理账号…/ }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^agy/ }));
+    expect((within(menu).getByRole('menuitem', { name: /agy A/ }) as HTMLButtonElement).disabled).toBe(true);
   } finally {
     slot.remove();
   }

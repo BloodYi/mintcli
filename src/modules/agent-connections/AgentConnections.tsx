@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Plus, Settings2 } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Plus, Settings2, ShieldAlert } from 'lucide-react';
+
 import { api, readApiJson } from '@/shared/api';
 import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
 import { Dialog, DialogContent, DialogTitle, LLMProviderLogo } from '@/shared/ui';
+import { cn } from '@/shared/utils';
 import type { AgentConnectionChoice, AgentConnectionsCatalog, ApiAgent, ApiProtocol, LLMProvider, OfficialAccountLogin } from '@/shared/types';
 import { CliAccountAccess } from '@/modules/agent-connections/CliAccountAccess';
 import { AccountAuthorization } from '@/modules/agent-connections/AccountAuthorization';
@@ -13,6 +15,7 @@ import { AccountQuota } from '@/modules/agent-connections/AccountQuota';
 import { ApiModelPicker } from '@/modules/agent-connections/ApiModelPicker';
 import { DesktopAccountSwitcher } from '@/modules/agent-connections/DesktopAccountSwitcher';
 import { AgyAccountPanel } from '@/modules/agent-connections/AgyAccountPanel';
+import { groupConnectionsByKind, providerIconBadgeClass, shouldInlineAccountBadge } from '@/modules/agent-connections/accountGroups';
 
 type Form = { id: string; kind: string; name: string; credentials: string; baseUrl: string; apiKey: string; agent: ApiAgent; protocol: ApiProtocol; model: string };
 type Login = OfficialAccountLogin;
@@ -60,6 +63,8 @@ export function AgentConnections({
   const [notice, setNotice] = useState('');
   const [login, setLogin] = useState<Login | null>(null);
   const [code, setCode] = useState('');
+  const [mobilePageKind, setMobilePageKind] = useState<string | null>(null);
+  const [managerFilterKind, setManagerFilterKind] = useState<string>('all');
   const { open: openAuthorization, navigate: showAuthorization, closePlaceholder } = useAuthorizationPopup();
   const initialized = useRef(false);
   const requestId = useRef(0);
@@ -96,7 +101,7 @@ export function AgentConnections({
     return () => { cancelled = true; clearInterval(timer); };
   }, [form.id, form.kind, login?.status, open, reload, closePlaceholder]);
   const run = async (action: () => Promise<void>) => { setPending(true); setNotice(''); try { await action(); } catch (error) { closePlaceholder(); setNotice(error instanceof Error ? error.message : '操作失败'); } finally { setPending(false); } };
-  const edit = (item?: AgentConnectionChoice) => { setForm(item ? { ...empty, id: rawAccountId(item), kind: item.kind, name: item.name, baseUrl: item.baseUrl || '', agent: item.agent || (item.protocol === 'chat_completions' ? 'chat' : 'codex'), protocol: (item.protocol || 'responses') as ApiProtocol, model: item.model || '' } : { ...empty }); setLogin(null); setCode(''); setNotice(''); setOpen(true); };
+  const edit = (item?: AgentConnectionChoice, initialKind?: string) => { setForm(item ? { ...empty, id: rawAccountId(item), kind: item.kind, name: item.name, baseUrl: item.baseUrl || '', agent: item.agent || (item.protocol === 'chat_completions' ? 'chat' : 'codex'), protocol: (item.protocol || 'responses') as ApiProtocol, model: item.model || '' } : { ...empty, kind: initialKind || empty.kind }); setLogin(null); setCode(''); setNotice(''); setManagerFilterKind('all'); setOpen(true); };
   const select = async (id: string) => { ++requestId.current; const result = await readApiJson<AgentConnectionsCatalog>(await api.agentConnections.select(id, sessionId)); ++requestId.current; setCatalog(result); const item = result.connections.find(value => value.id === id); if (item) onProviderChange(item.provider); window.dispatchEvent(new Event('codex-account-updated')); };
   // Settings' "打开账号管理" reaches the chat's own instance only (desktop header or mobile sheet), never onboarding's.
   const editRef = useRef(edit);
@@ -131,13 +136,41 @@ export function AgentConnections({
     }).catch(() => closePlaceholder());
   };
 
+  useEffect(() => {
+    if (!mobileSlot) setMobilePageKind(null);
+  }, [mobileSlot]);
+
+  const allGroups = useMemo(
+    () => groupConnectionsByKind(catalog.connections, active, labels),
+    [catalog.connections, active],
+  );
+  const mobileActiveGroup = useMemo(
+    () => (mobilePageKind ? allGroups.find(group => group.kind === mobilePageKind) ?? null : null),
+    [mobilePageKind, allGroups],
+  );
+  const managerVisibleConnections = useMemo(
+    () => (managerFilterKind === 'all' ? catalog.connections : catalog.connections.filter(item => item.kind === managerFilterKind)),
+    [catalog.connections, managerFilterKind],
+  );
+
   const mobileFoldedContent = (
     <div className="space-y-3.5" data-testid="agent-connections">
       <section className="space-y-2" aria-label="切换账号">
         <div className="flex items-center justify-between px-1">
-          <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-            切换账号
-          </h3>
+          {mobileActiveGroup ? (
+            <button
+              type="button"
+              onClick={() => setMobilePageKind(null)}
+              className="inline-flex h-7 items-center gap-1 rounded-full px-2 text-xs font-medium text-muted-foreground transition-colors active:scale-95 hover:bg-muted/70 hover:text-foreground"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>返回平台列表</span>
+            </button>
+          ) : (
+            <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              按平台切换
+            </h3>
+          )}
           <button
             type="button"
             className="inline-flex h-7 items-center gap-1 rounded-full border border-border/65 bg-background px-2.5 text-[11px] font-medium text-foreground/85 transition-colors active:scale-95 hover:bg-muted/60"
@@ -166,79 +199,183 @@ export function AgentConnections({
               <span>添加账号 / API</span>
             </button>
           </div>
-        ) : (
-          <div
-            role="radiogroup"
-            aria-label="切换账号"
-            className="max-h-[34dvh] divide-y divide-border/45 overflow-y-auto overscroll-contain rounded-2xl border border-border/55 bg-card/85 shadow-sm"
-          >
-            {catalog.connections.map((item) => {
-              const isSelected = active?.id === item.id;
-              const subtitleParts: string[] = [];
-              if (item.kind === 'api' && item.agent) {
-                subtitleParts.push(AGENT_LABELS[item.agent]);
-              }
-              if (item.email && item.email.trim().toLowerCase() !== item.name.trim().toLowerCase()) {
-                subtitleParts.push(item.email);
-              }
-              if (!item.authorized) {
-                subtitleParts.push('待登录');
-              }
-              const subtitle = subtitleParts.join(' · ');
-
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={isSelected}
-                  disabled={disabled || pending}
-                  onClick={() => {
-                    if (isSelected) return;
-                    // Google-blocked agy accounts cannot answer yet; open their verification panel instead.
-                    if (item.verification?.blocked) { onOpenManager?.(); edit(item); return; }
-                    void run(() => select(item.id));
-                  }}
-                  className={
-                    isSelected
-                      ? 'flex w-full items-center gap-3 bg-primary/[0.06] px-3.5 py-2.5 text-left transition-colors disabled:opacity-60'
-                      : 'flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors active:bg-muted/60 hover:bg-muted/40 disabled:opacity-60'
-                  }
-                >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-muted/65">
-                    <LLMProviderLogo provider={item.provider} className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-semibold leading-snug text-foreground">
-                        {item.name}
-                      </span>
-                      <span className="shrink-0 rounded-md bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
-                        {labels[item.kind] || item.kind}
-                      </span>
-                      {item.verification?.required && (
-                        <span className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-700 dark:text-amber-400">
-                          需验证
-                        </span>
+        ) : mobileActiveGroup ? (
+          <div className="account-page-forward space-y-2">
+            {allGroups.length > 1 && (
+              <div className="flex items-center gap-1 overflow-x-auto rounded-xl bg-muted/65 p-1" role="tablist" aria-label="切换账号平台页面">
+                {allGroups.map((group) => {
+                  const isCurrent = group.kind === mobileActiveGroup.kind;
+                  return (
+                    <button
+                      key={group.kind}
+                      type="button"
+                      role="tab"
+                      aria-selected={isCurrent}
+                      onClick={() => setMobilePageKind(group.kind)}
+                      className={cn(
+                        'flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all',
+                        isCurrent
+                          ? 'bg-background text-foreground shadow-sm ring-1 ring-border/60'
+                          : 'text-muted-foreground hover:bg-background/45 hover:text-foreground',
                       )}
-                      {item.subscriptionTier && !item.verification?.blocked && (
-                        <span className="shrink-0 rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary">
-                          {item.subscriptionTier}
+                    >
+                      <span aria-hidden="true" className="inline-flex shrink-0">
+                        <LLMProviderLogo provider={group.provider} className="h-3.5 w-3.5 shrink-0" />
+                      </span>
+                      <span className="truncate">{group.label}</span>
+                      <span className="text-[10px] tabular-nums opacity-70">{group.accounts.length}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div
+              role="radiogroup"
+              aria-label={`${mobileActiveGroup.label} 账号列表`}
+              className="account-scroll max-h-[34dvh] divide-y divide-border/45 overflow-y-auto overscroll-contain rounded-2xl border border-border/55 bg-card/85 shadow-sm"
+            >
+              {mobileActiveGroup.accounts.map((item) => {
+                const isSelected = active?.id === item.id;
+                const blocked = Boolean(item.verification?.blocked);
+                const badge = blocked ? '需验证' : item.subscriptionTier || undefined;
+                const inlineBadge = shouldInlineAccountBadge(item.name, badge);
+                const subtitleParts: string[] = [];
+                if (item.kind === 'api' && item.agent) {
+                  subtitleParts.push(AGENT_LABELS[item.agent]);
+                }
+                if (item.email && item.email.trim().toLowerCase() !== item.name.trim().toLowerCase()) {
+                  subtitleParts.push(item.email);
+                }
+                if (!item.authorized) {
+                  subtitleParts.push('待登录');
+                }
+                if (item.verification?.required) {
+                  subtitleParts.push(blocked ? 'Google 要求验证，点击去验证' : '需要 Google 验证');
+                }
+                const subtitle = subtitleParts.join(' · ');
+
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    disabled={disabled || pending}
+                    onClick={() => {
+                      if (isSelected) return;
+                      // Google-blocked agy accounts cannot answer yet; open their verification panel instead.
+                      if (item.verification?.blocked) { onOpenManager?.(); edit(item); return; }
+                      void run(() => select(item.id));
+                    }}
+                    className={
+                      isSelected
+                        ? 'flex w-full items-center gap-3 bg-primary/[0.06] px-3.5 py-2.5 text-left transition-colors disabled:opacity-60'
+                        : 'flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors active:bg-muted/60 hover:bg-muted/40 disabled:opacity-60'
+                    }
+                  >
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                      {isSelected ? (
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                          <Check className="h-3 w-3" strokeWidth={2.75} aria-hidden="true" />
+                        </span>
+                      ) : blocked ? (
+                        <ShieldAlert className="h-4 w-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                      ) : (
+                        <span className="h-[18px] w-[18px] rounded-full border-[1.5px] border-muted-foreground/35" />
+                      )}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-snug text-foreground">
+                          {item.name}
+                        </span>
+                        {inlineBadge && badge && (
+                          <span
+                            className={cn(
+                              'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none',
+                              blocked
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                : 'bg-primary/10 text-primary',
+                            )}
+                          >
+                            {badge}
+                          </span>
+                        )}
+                      </span>
+                      {((!inlineBadge && badge) || subtitle || isSelected) && (
+                        <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] leading-tight text-muted-foreground">
+                          {!inlineBadge && badge && (
+                            <span
+                              className={cn(
+                                'rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none',
+                                blocked
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                  : 'bg-primary/10 text-primary',
+                              )}
+                            >
+                              {badge}
+                            </span>
+                          )}
+                          {subtitle && <span className="min-w-0 truncate">{subtitle}</span>}
+                          {isSelected && <span className="font-medium text-primary">当前使用</span>}
                         </span>
                       )}
                     </span>
-                    {subtitle && (
-                      <span className="mt-0.5 block truncate text-[11px] leading-tight text-muted-foreground">
-                        {subtitle}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="account-page-back space-y-1.5 rounded-2xl border border-border/55 bg-card/85 p-1.5 shadow-sm">
+            {allGroups.map((group) => (
+              <button
+                key={group.kind}
+                type="button"
+                onClick={() => setMobilePageKind(group.kind)}
+                className={cn(
+                  'flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors active:scale-[0.99]',
+                  group.hasActive
+                    ? 'bg-primary/[0.07] ring-1 ring-inset ring-primary/20'
+                    : 'hover:bg-muted/50',
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border',
+                    providerIconBadgeClass(group.kind, group.hasActive),
+                  )}
+                >
+                  <LLMProviderLogo provider={group.provider} className="h-[18px] w-[18px]" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate text-[13.5px] font-semibold text-foreground">{group.label}</span>
+                    {group.hasActive && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/12 px-1.5 py-px text-[10px] font-semibold text-primary">
+                        当前
+                      </span>
+                    )}
+                    {group.verifyCount > 0 && (
+                      <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                        {group.verifyCount} 需验证
                       </span>
                     )}
                   </span>
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center">
-                    {isSelected && <Check className="h-4 w-4 text-primary" aria-hidden="true" />}
+                  <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                    {group.preview}
                   </span>
-                </button>
-              );
-            })}
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <span className="rounded-full bg-muted/90 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                    {group.accounts.length}
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-muted-foreground/70" aria-hidden="true" />
+                </span>
+              </button>
+            ))}
           </div>
         )}
 
@@ -270,6 +407,7 @@ export function AgentConnections({
           onRefreshEntitlements={refreshEntitlements}
           onSelect={id => void run(() => select(id))}
           onManage={item => edit(item)}
+          onAddForKind={kind => edit(undefined, kind)}
         />, desktopSlot)}
         {/* Zero-height anchor so the quota card floats over the transcript's top-right corner without taking a row. */}
         <div className="relative h-0" data-testid="agent-connections">
@@ -296,7 +434,45 @@ export function AgentConnections({
         <DialogTitle>账号管理</DialogTitle>
         <div className="flex items-center justify-between"><h2 id="accounts-title" className="font-semibold">账号管理</h2><button type="button" aria-label="关闭账号管理" disabled={pending} onClick={() => setOpen(false)}>✕</button></div>
         <p id="accounts-help" className="text-sm text-muted-foreground">Codex、Claude、Cursor、OpenCode、agy 和第三方 API 都在这里添加和切换。模型在聊天输入框旁选择。</p>
-        <div className="grid max-h-56 gap-2 overflow-y-auto sm:grid-cols-2" aria-label="所有账号">{catalog.connections.map(item => {
+        {allGroups.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5" aria-label="按平台筛选账号">
+            <button
+              type="button"
+              aria-pressed={managerFilterKind === 'all'}
+              onClick={() => setManagerFilterKind('all')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
+                managerFilterKind === 'all'
+                  ? 'border-primary/40 bg-primary/10 text-primary'
+                  : 'border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground',
+              )}
+            >
+              <span>全部</span>
+              <span className="text-[10px] tabular-nums opacity-75">{catalog.connections.length}</span>
+            </button>
+            {allGroups.map(group => (
+              <button
+                key={group.kind}
+                type="button"
+                aria-pressed={managerFilterKind === group.kind}
+                onClick={() => setManagerFilterKind(group.kind)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
+                  managerFilterKind === group.kind
+                    ? 'border-primary/40 bg-primary/10 text-primary'
+                    : 'border-border bg-background text-muted-foreground hover:bg-muted/60 hover:text-foreground',
+                )}
+              >
+                <span aria-hidden="true" className="inline-flex shrink-0">
+                  <LLMProviderLogo provider={group.provider} className="h-3.5 w-3.5 shrink-0" />
+                </span>
+                <span>{group.label}</span>
+                <span className="text-[10px] tabular-nums opacity-75">{group.accounts.length}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="account-scroll grid max-h-56 gap-2 overflow-y-auto sm:grid-cols-2" aria-label="所有账号">{managerVisibleConnections.map(item => {
           const editing = rawAccountId(item) === form.id && item.kind === form.kind;
           const blocked = Boolean(item.verification?.blocked);
           return <button type="button" key={item.id} aria-pressed={editing} className={'rounded-md border px-3 py-2 text-left text-sm transition-colors ' + (editing ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/40' : 'border-border hover:bg-muted/40')} onClick={() => edit(item)}>
