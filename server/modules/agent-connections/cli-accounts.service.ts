@@ -20,11 +20,13 @@ export function createCliAccountService(readStatus: (provider: CliProvider) => P
     return job;
   };
   return {
+    /** Only signed-in CLIs are listed; signing in happens from the manager's account type picker, not a placeholder row. */
     async list(force = false) {
-      return Promise.all((['cursor', 'opencode'] as const).map(async provider => {
+      const rows = await Promise.all((['cursor', 'opencode'] as const).map(async provider => {
         const auth = await status(provider, force).catch(() => ({ installed: false, authenticated: false, email: null }));
         return { id: `${provider}:default`, accountId: 'default', provider, kind: provider, name: labels[provider], authorized: auth.authenticated, installed: auth.installed, email: auth.email || undefined, current: true };
       }));
+      return rows.filter(row => row.authorized);
     },
     async quota(provider: CliProvider, force: boolean) {
       const auth = await status(provider, force);

@@ -10,6 +10,7 @@ import { sessionsService } from '@/modules/providers/index.js';
 import type { AnyRecord, LLMProvider } from '@/shared/types.js';
 
 import { cliAccounts } from './cli-accounts.service.js';
+import { entitlementCheck } from './entitlement-check.service.js';
 const selectionFile = () => path.join(process.env.AGENT_CONNECTIONS_ROOT || path.join(os.homedir(), 'unified'), 'selection.json');
 function savedSelection(): string { try { return JSON.parse(fs.readFileSync(selectionFile(), 'utf8')).activeId || ''; } catch { return ''; } }
 function remember(id: string) { fs.mkdirSync(path.dirname(selectionFile()), { recursive: true, mode: 0o700 }); const temp = selectionFile() + '.tmp'; fs.writeFileSync(temp, JSON.stringify({ activeId: id }), { mode: 0o600 }); fs.renameSync(temp, selectionFile()); }
@@ -26,7 +27,22 @@ function parse(id: string) {
   return { provider, account, api: Boolean(api) };
 }
 async function nativeJson(response: Response): Promise<AnyRecord> { const body = await response.json() as AnyRecord; if (!response.ok) throw new AppError(body.detail || 'agy 操作失败', { code: 'AGY_ACCOUNT_ERROR', statusCode: response.status }); return body; }
+/**
+ * Re-reads plan tiers that agy and the CLI status caches do not refresh on their own: Claude's official profile
+ * and the Codex plan type (observed from the usage endpoint). Runs in the background; the catalog poll shows results.
+ */
+function refreshEntitlementsInBackground() {
+  void claudeAccounts.refreshEntitlements().catch(() => undefined);
+  for (const item of connectionService.list().connections) {
+    if (item.kind === 'chatgpt' && item.authorized) void connectionService.quota(item.id).catch(() => undefined);
+  }
+}
 async function catalog(force = false) {
+  // The first catalog load of the day (first sign-in / app open) re-checks every account's entitlements once.
+  const daily = entitlementCheck.claimDaily();
+  if (force && !daily) entitlementCheck.recordManual();
+  if (force || daily) refreshEntitlementsInBackground();
+  force = force || daily;
   const codex = connectionService.list(); const claude = claudeAccounts.list();
   let agy: AnyRecord = { accounts: [] }, warning = '';
   try { agy = await nativeJson(await antigravityBridge.request('GET', force ? '/api/accounts?force=true' : '/api/accounts')); } catch { warning = 'agy 账号暂时无法读取，请稍后刷新'; }
@@ -47,6 +63,7 @@ async function catalog(force = false) {
       name: item.name || item.email || 'agy 账号',
       email: item.email,
       subscriptionTier: typeof item.subscription_tier === 'string' && item.subscription_tier ? item.subscription_tier : undefined,
+      ...(item.verification_required ? { verification: { required: true, blocked: Boolean(item.verification_blocked), message: typeof item.verification_message === 'string' ? item.verification_message : undefined } } : {}),
       authorized: true,
       current: !codex.apiSelections.antigravity && item.active,
     })),
@@ -55,7 +72,7 @@ async function catalog(force = false) {
   if (stored.startsWith('codex:') && codex.connections.some(item => item.kind === 'api' && item.id === stored.slice(6))) stored = 'api:' + stored.slice(6);
   const fallback = codex.connections.find(item => item.id === codex.activeId);
   const activeId = connections.some(item => item.id === stored) ? stored : (fallback?.kind === 'api' ? 'api:' : 'codex:') + codex.activeId;
-  return { connections, activeId, warning };
+  return { connections, activeId, warning, entitlementCheck: entitlementCheck.state() };
 }
 
 /** Used by authenticated routes to keep account selection and quotas outside transport handlers. */

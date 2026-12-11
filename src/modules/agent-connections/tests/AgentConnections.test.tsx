@@ -13,7 +13,7 @@ const fixtures = [
   { id: 'opencode:default', accountId: 'default', provider: 'opencode', kind: 'opencode', name: 'OpenCode', current: true, authorized: false },
   { id: 'codex:api', accountId: 'api', provider: 'codex', kind: 'api', name: 'API A', authorized: true },
 ];
-vi.mock('@/shared/api', () => ({ api: { providers: { authStatus: vi.fn(async () => Response.json({ data: { installed: true, authenticated: false, email: null } })) }, agentConnections: { list: vi.fn(), select: vi.fn(), quota: vi.fn(), saveClaude: vi.fn(), claudeLogin: vi.fn(), claudeLoginStatus: vi.fn(), claudeLoginCode: vi.fn(), cancelClaudeLogin: vi.fn(), claudeResetStatus: vi.fn(), useClaudeReset: vi.fn(), startOfficialLogin: vi.fn(), officialLoginStatus: vi.fn(), submitOfficialLogin: vi.fn(), cancelOfficialLogin: vi.fn() }, codexConnections: { save: vi.fn(), discoverModels: vi.fn(), login: vi.fn(), loginStatus: vi.fn(), loginCode: vi.fn(), cancelLogin: vi.fn() } }, readApiJson: async (response: Response) => response.json() }));
+vi.mock('@/shared/api', () => ({ api: { providers: { authStatus: vi.fn(async () => Response.json({ data: { installed: true, authenticated: false, email: null } })) }, agentConnections: { list: vi.fn(), select: vi.fn(), quota: vi.fn(), saveClaude: vi.fn(), claudeLogin: vi.fn(), claudeLoginStatus: vi.fn(), claudeLoginCode: vi.fn(), cancelClaudeLogin: vi.fn(), claudeResetStatus: vi.fn(), useClaudeReset: vi.fn(), startOfficialLogin: vi.fn(), officialLoginStatus: vi.fn(), submitOfficialLogin: vi.fn(), cancelOfficialLogin: vi.fn() }, codexConnections: { save: vi.fn(), discoverModels: vi.fn(), login: vi.fn(), loginStatus: vi.fn(), loginCode: vi.fn(), cancelLogin: vi.fn() }, antigravity: { removeAccount: vi.fn(), verification: vi.fn() } }, readApiJson: async (response: Response) => response.json() }));
 vi.mock('@/modules/standalone-shell', () => ({ StandaloneShell: () => <div>Official login terminal</div> }));
 beforeEach(() => { vi.clearAllMocks(); vi.spyOn(window, 'open').mockReturnValue(null); });
 afterEach(cleanup);
@@ -212,8 +212,15 @@ it('desktop chat puts a compact account switcher in the header slot and opens th
     expect(screen.queryByRole('combobox', { name: '切换账号' })).toBeNull();
     fireEvent.click(chip);
     const menu = await screen.findByRole('menu');
-    expect((within(menu).getByRole('menuitem', { name: /Codex · Codex A/ }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(within(menu).getByRole('menuitem', { name: /agy · agy A/ }));
+    const activeItem = within(menu).getByRole('menuitem', { name: /Codex A/ });
+    expect(activeItem.getAttribute('aria-current')).toBe('true');
+    fireEvent.click(activeItem);
+    expect(api.agentConnections.select).not.toHaveBeenCalled();
+    // Accounts that still need sign-in live in the manager only; the switcher counts them on the manage item.
+    expect(within(menu).queryByRole('menuitem', { name: /Cursor|OpenCode|Claude A/ })).toBeNull();
+    expect(within(menu).getByRole('menuitem', { name: /3 个待登录/ })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: /重新检查账号权益/ })).toBeTruthy();
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /agy A/ }));
     await waitFor(() => expect(onChoice).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'antigravity', accountId: 'a' })));
     expect(api.agentConnections.select).toHaveBeenCalledWith('antigravity:a', 'existing');
     await waitFor(() => expect(within(slot).getByRole('button', { name: '切换账号' }).textContent).toContain('agy A'));
@@ -236,9 +243,42 @@ it('the desktop account switcher refuses to switch while a reply is running', as
     fireEvent.click(chip);
     const menu = await screen.findByRole('menu');
     expect(within(menu).getByText('回复生成中，结束后才能切换账号')).toBeTruthy();
-    expect((within(menu).getByRole('menuitem', { name: /agy · agy A/ }) as HTMLButtonElement).disabled).toBe(true);
-    expect((within(menu).getByRole('menuitem', { name: '管理账号…' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((within(menu).getByRole('menuitem', { name: /agy A/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(menu).getByRole('menuitem', { name: /^管理账号…/ }) as HTMLButtonElement).disabled).toBe(false);
   } finally {
     slot.remove();
   }
+});
+
+it('agy accounts can be verified with a fresh Google link and deleted from the manager', async () => {
+  let connections: AgentConnectionChoice[] = [
+    { id: 'antigravity:cur', accountId: 'cur', provider: 'antigravity', kind: 'antigravity', name: 'Current', email: 'cur@example.com', subscriptionTier: 'PaidPro', current: true, authorized: true },
+    { id: 'antigravity:blk', accountId: 'blk', provider: 'antigravity', kind: 'antigravity', name: 'Blocked', email: 'blk@example.com', subscriptionTier: 'Ultra 20x', verification: { required: true, blocked: true }, current: false, authorized: true },
+  ];
+  vi.mocked(api.agentConnections.list).mockImplementation(async () => Response.json({ activeId: 'antigravity:cur', connections }));
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  const popup = { opener: {}, location: { href: '' }, close: vi.fn() };
+  vi.mocked(window.open).mockReturnValue(popup as unknown as Window);
+  vi.mocked(api.antigravity.verification).mockImplementation(async () => Response.json({ verification_required: true, verification_blocked: true, verification_url: 'https://accounts.google.com/v3/signin/continue?plt=fresh' }));
+  vi.mocked(api.antigravity.removeAccount).mockImplementation(async () => { connections = connections.filter(item => item.accountId !== 'blk'); return Response.json({ ok: true }); });
+  render(<AgentConnections provider="antigravity" disabled={false} onChoice={vi.fn()} onProviderChange={vi.fn()} />);
+  await screen.findByRole('option', { name: /Blocked/ });
+  fireEvent.click(screen.getByRole('button', { name: '管理账号' }));
+  const dialog = await screen.findByRole('dialog', { name: '账号管理' });
+  // The current account cannot be deleted; the old meaningless save form is gone.
+  expect((within(dialog).getByRole('button', { name: '删除账号' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(within(dialog).queryByRole('button', { name: '保存账号' })).toBeNull();
+  expect(within(dialog).queryByLabelText('账号类型')).toBeNull();
+  fireEvent.click(within(dialog).getByRole('button', { name: /Blocked/ }));
+  expect(within(dialog).getByRole('alert').textContent).toContain('Google 要求验证');
+  expect((within(dialog).getByRole('button', { name: '使用此账号' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(within(dialog).getByRole('button', { name: '打开 Google 验证' }));
+  await waitFor(() => expect(popup.location.href).toBe('https://accounts.google.com/v3/signin/continue?plt=fresh'));
+  expect(popup.opener).toBeNull();
+  expect(api.antigravity.verification).toHaveBeenCalledWith('blk');
+  fireEvent.click(within(dialog).getByRole('button', { name: '删除账号' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
+  await waitFor(() => expect(api.antigravity.removeAccount).toHaveBeenCalledWith('blk'));
+  await within(dialog).findByText('账号已删除，聊天记录保留');
+  await waitFor(() => expect(within(dialog).queryByRole('button', { name: /Blocked/ })).toBeNull());
 });

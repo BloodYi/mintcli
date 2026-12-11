@@ -34,7 +34,7 @@ const __dirname = path.dirname(__filename);
  *   2. Legacy path: server/database/auth.db
  */
 function resolveDatabasePath(): string {
-    // process.env.DATABASE_PATH is set by load-env-vars.js to either the .env value or a default(~/.cloudcli/auth.db) in the user's home directory. 
+    // process.env.DATABASE_PATH is set by load-env-vars.js to either the .env value or a default(~/.mintcli/auth.db) in the user's home directory. 
     return process.env.DATABASE_PATH || resolveLegacyDatabasePath();
 }
 
@@ -60,7 +60,7 @@ function ensureDatabaseDirectory(dbPath: string): void {
   }
   if (process.platform !== 'win32') {
     const base = path.basename(dir);
-    if (base === '.cloudcli' || base === 'database') {
+    if (base === '.mintcli' || base === 'database') {
       try {
         fs.chmodSync(dir, 0o700);
       } catch {
@@ -85,7 +85,7 @@ function tightenDatabaseFilePermissions(dbPath: string): void {
 }
 
 /**
- * If the database was moved to an external location (e.g. ~/.cloudcli/)
+ * If the database was moved to an external location (e.g. ~/.mintcli/)
  * but the user still has a legacy auth.db inside the install directory,
  * copy it to the new location as a one-time migration.
  */

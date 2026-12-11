@@ -19,6 +19,12 @@ export type ActionMenuItem = {
   isDanger?: boolean;
   showDividerBefore?: boolean;
   closeOnSelect?: boolean;
+  /** Group heading rendered above this item (after its divider), e.g. a provider name in the account switcher. */
+  section?: React.ReactNode;
+  /** Short pill shown after the label, e.g. a subscription tier. */
+  badge?: string;
+  /** Marks the current choice: highlighted and not actionable, but not faded like a disabled item. */
+  selected?: boolean;
 };
 
 type ActionMenuProps = {
@@ -156,7 +162,7 @@ export function ActionMenu({
   }, [isOpen]);
 
   const runItem = (item: ActionMenuItem) => {
-    if (item.disabled || item.loading) {
+    if (item.disabled || item.loading || item.selected) {
       return;
     }
 
@@ -177,7 +183,7 @@ export function ActionMenu({
       const rect = triggerRef.current.getBoundingClientRect();
       const menuWidth = 260;
       const estimatedHeight = (header ? 52 : 0)
-        + items.reduce((height, item) => height + (item.description ? 58 : 40) + (item.showDividerBefore ? 9 : 0), 12);
+        + items.reduce((height, item) => height + (item.description ? 58 : 40) + (item.showDividerBefore ? 9 : 0) + (item.section ? 26 : 0), 12);
       setPortalPosition({
         top: rect.bottom + 6 + estimatedHeight <= window.innerHeight - 8
           ? rect.bottom + 6
@@ -212,30 +218,45 @@ export function ActionMenu({
         return (
           <React.Fragment key={item.key}>
             {item.showDividerBefore && <div className="mx-2 my-1 h-px bg-border" />}
+            {item.section && (
+              <div role="presentation" className="flex items-center gap-1.5 px-3 pb-1 pt-1.5 text-[11px] font-semibold text-muted-foreground">
+                {item.section}
+              </div>
+            )}
             <button
               type="button"
               role="menuitem"
               disabled={item.disabled || item.loading}
+              aria-current={item.selected ? 'true' : undefined}
               onClick={() => runItem(item)}
               className={cn(
                 'flex w-full items-start gap-3 rounded-md px-3 py-2 text-left text-sm transition-colors',
                 'focus:outline-none focus-visible:bg-accent',
-                item.disabled || item.loading
-                  ? 'cursor-not-allowed opacity-50'
-                  : item.isDanger
-                    ? 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950'
-                    : 'hover:bg-accent',
+                item.selected
+                  ? 'cursor-default bg-primary/10'
+                  : item.disabled || item.loading
+                    ? 'cursor-not-allowed opacity-50'
+                    : item.isDanger
+                      ? 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950'
+                      : 'hover:bg-accent',
               )}
             >
               {item.loading ? (
                 <Loader2 className="mt-0.5 h-4 w-4 flex-shrink-0 animate-spin" />
               ) : (
-                Icon && <Icon className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                Icon && <Icon className={cn('mt-0.5 h-4 w-4 flex-shrink-0', item.selected && 'text-primary')} />
               )}
               <span className="min-w-0 flex-1">
-                <span className="block font-medium leading-5">{item.label}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="min-w-0 break-words font-medium leading-5">{item.label}</span>
+                  {item.badge && (
+                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-px text-[10px] font-semibold leading-4 text-muted-foreground">
+                      {item.badge}
+                    </span>
+                  )}
+                </span>
                 {item.description && (
-                  <span className="mt-0.5 block text-xs leading-4 text-muted-foreground">
+                  <span className="mt-0.5 block break-words text-xs leading-4 text-muted-foreground">
                     {item.description}
                   </span>
                 )}

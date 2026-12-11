@@ -14,9 +14,10 @@ export type ApiProtocol = 'responses' | 'anthropic' | 'gemini' | 'chat_completio
 /** Safe connection selection shared by the native chat composer and account manager. */
 export type CodexConnectionChoice = { id: string; kind: 'chatgpt' | 'api'; model: string };
 /** Safe native credential choice for a turn; no credential values reach this view. */
-export type AgentConnectionChoice = { id: string; accountId: string; provider: LLMProvider; kind: string; agent?: ApiAgent; model?: string; name: string; email?: string; subscriptionTier?: string; authorized: boolean; current?: boolean; baseUrl?: string; protocol?: string };
-/** One common catalog for the account selector and manager. */
-export type AgentConnectionsCatalog = { activeId: string; connections: AgentConnectionChoice[]; warning?: string };
+export type AccountVerification = { required: boolean; blocked: boolean; message?: string };
+export type AgentConnectionChoice = { id: string; accountId: string; provider: LLMProvider; kind: string; agent?: ApiAgent; model?: string; name: string; email?: string; subscriptionTier?: string; verification?: AccountVerification; authorized: boolean; current?: boolean; baseUrl?: string; protocol?: string };
+/** One common catalog for the account selector and manager; `entitlementCheck` is when plan tiers were last re-checked (daily on first open, or manually). */
+export type AgentConnectionsCatalog = { activeId: string; connections: AgentConnectionChoice[]; warning?: string; entitlementCheck?: { day: string; checkedAt: number; trigger: 'daily' | 'manual' } | null };
 
 /** One selectable model in a provider's model menu, including its optional reasoning-effort choices. */
 export type ProviderModelOption = {

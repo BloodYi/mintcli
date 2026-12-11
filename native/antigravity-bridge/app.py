@@ -3612,6 +3612,25 @@ def _resolve_cached_tier(cached_tier: Any) -> str | None:
     return tier
 
 
+def _extract_account_validation(load_code_assist: Any) -> dict | None:
+    """Google asks some accounts to verify themselves (VALIDATION_REQUIRED) before Antigravity serves them."""
+    if not isinstance(load_code_assist, dict):
+        return None
+    for item in load_code_assist.get("ineligibleTiers") or []:
+        if not isinstance(item, dict) or item.get("reasonCode") != "VALIDATION_REQUIRED":
+            continue
+        url = str(item.get("validationUrl") or "").strip()
+        if not url.startswith("https://"):
+            url = ""
+        learn_more = str(item.get("validationLearnMoreUrl") or "").strip()
+        return {
+            "url": url,
+            "message": str(item.get("validationErrorMessage") or item.get("reasonMessage") or "Verify your account to continue.").strip(),
+            "learn_more_url": learn_more if learn_more.startswith("https://") else "",
+        }
+    return None
+
+
 def _http_post_json(url: str, access_token: str, payload: dict, env: dict[str, str], timeout: float = 15.0) -> dict:
     proxies: dict[str, str] = {}
     https_proxy = env.get("HTTPS_PROXY") or env.get("https_proxy") or env.get("ALL_PROXY") or env.get("all_proxy")
@@ -3713,15 +3732,23 @@ async def _refresh_account_tier(account_id: str) -> str | None:
                     fam = {"models": {m["id"]: {} for m in cli_models}}
 
             tier = _classify_antigravity_tier(lca, fam)
-            if tier:
+            validation = _extract_account_validation(lca)
+            # No current/paid tier at all means Google serves nothing until the account is verified.
+            blocked = bool(validation) and not tier
+            if tier or validation:
                 _save_tier_cache_entry(account_id, {
                     "v": ACCOUNT_TIER_CACHE_VERSION,
                     "tier": tier,
                     "paid_tier_id": paid_id or None,
                     "current_tier_id": str((lca.get("currentTier") or {}).get("id") or "") or None,
+                    "validation": validation,
+                    "blocked": blocked,
                     "checked_at": time.time(),
                 })
+            if tier:
                 _tier_retry_at.pop(account_id, None)
+            elif blocked:
+                _tier_retry_at[account_id] = time.monotonic() + ACCOUNT_TIER_RETRY_SECONDS
             return tier
         except Exception as exc:
             logger.debug("Failed to refresh subscription tier for agy account %s: %s", account_id, exc)
@@ -3782,6 +3809,9 @@ def _list_stored_accounts() -> list[dict]:
                 is_active = _same_account(active_data, data)
                 cached_tier = tier_cache.get(f.stem)
                 subscription_tier = _resolve_cached_tier(cached_tier)
+                validation = cached_tier.get("validation") if isinstance(cached_tier, dict) else None
+                if not isinstance(validation, dict):
+                    validation = None
                 accounts.append({
                     "id": f.stem,
                     "filename": f.name,
@@ -3790,6 +3820,9 @@ def _list_stored_accounts() -> list[dict]:
                     "exp": info.get("exp"),
                     "active": is_active,
                     "subscription_tier": subscription_tier,
+                    "verification_required": bool(validation),
+                    "verification_blocked": bool(validation) and bool(cached_tier.get("blocked")),
+                    "verification_message": validation.get("message") if validation else None,
                     "updated_at": int(f.stat().st_mtime),
                 })
             except Exception as exc:
@@ -4113,6 +4146,39 @@ async def add_account_ep(req: AddAccountRequest) -> dict:
 @app.delete("/api/accounts/{account_id}")
 async def delete_account_ep(account_id: str) -> dict:
     return _delete_stored_account(account_id)
+
+
+@app.post("/api/accounts/{account_id}/verification")
+async def account_verification_ep(account_id: str) -> dict:
+    """Re-check one account now and return a fresh Google verification link (the links expire quickly)."""
+    target_file = _resolve_account_file(account_id)
+    if not target_file or not target_file.exists():
+        raise HTTPException(status_code=404, detail="账号不存在")
+    stem = target_file.stem
+    running = _tier_refresh_tasks.get(stem)
+    if running and not running.done():
+        try:
+            await running
+        except Exception:
+            pass
+    _tier_retry_at.pop(stem, None)
+    tier = await _refresh_account_tier(stem)
+    entry = _load_tier_cache().get(stem)
+    entry = entry if isinstance(entry, dict) else {}
+    validation = entry.get("validation") if isinstance(entry.get("validation"), dict) else None
+    checked = float(entry.get("checked_at") or 0.0)
+    if tier is None and not validation and time.time() - checked > 60:
+        raise HTTPException(status_code=502, detail="暂时无法连接 Google 检查账号状态，请稍后重试")
+    return {
+        "ok": True,
+        "id": stem,
+        "subscription_tier": _resolve_cached_tier(entry),
+        "verification_required": bool(validation),
+        "verification_blocked": bool(validation) and bool(entry.get("blocked")),
+        "verification_url": validation.get("url") if validation else None,
+        "verification_message": validation.get("message") if validation else None,
+        "learn_more_url": validation.get("learn_more_url") if validation else None,
+    }
 
 
 _SSE_HEARTBEAT_SECONDS = 15

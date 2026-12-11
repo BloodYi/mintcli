@@ -414,6 +414,8 @@ export const api = {
     accounts: () => get('/api/antigravity/accounts'),
     switchAccount: (id: string) => post('/api/antigravity/accounts/switch', { id }),
     addAccount: (body: { alias: string; token_json: string; switch_now: boolean }) => post('/api/antigravity/accounts/add', body),
+    removeAccount: (id: string) => del('/api/antigravity/accounts/' + encodeURIComponent(id)),
+    verification: (id: string) => post('/api/antigravity/accounts/' + encodeURIComponent(id) + '/verification', {}),
     quota: (force = false) => get('/api/antigravity/quota' + query({ force })),
     models: () => get('/api/antigravity/models'),
     agyFastStatus: () => get('/api/antigravity/agy-fast/status'),

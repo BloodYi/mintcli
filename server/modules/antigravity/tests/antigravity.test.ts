@@ -46,6 +46,20 @@ test('forwards message recall to the authenticated native conversation endpoint'
   assert.deepEqual(await (await bridge.request('POST', target, { message_id: 'latest' })).json(), { status: 'recalled' });
 });
 
+test('forwards Google account verification requests and still rejects deeper account paths', async () => {
+  const target = '/api/accounts/fixture-account/verification';
+  const bridge = createAntigravityBridge({ credentialsFile: '/not-present', fetch: async (url, init) => {
+    if (new URL(String(url)).pathname === '/api/login') {
+      return new Response('{}', { headers: { 'set-cookie': 'agy_session=fixture' } });
+    }
+    assert.equal(new URL(String(url)).pathname, target);
+    assert.equal(init?.method, 'POST');
+    return Response.json({ verification_required: true, verification_url: 'https://accounts.google.com/fixture' });
+  } });
+  assert.equal(((await (await bridge.request('POST', target)).json()) as { verification_required: boolean }).verification_required, true);
+  await assert.rejects(bridge.request('POST', '/api/accounts/fixture-account/other'), { code: 'INVALID_ANTIGRAVITY_PATH' });
+});
+
 test('allows authenticated ACP info probes with optional refresh query', async () => {
   const seen: string[] = [];
   const bridge = createAntigravityBridge({ credentialsFile: '/not-present', fetch: async (url) => {

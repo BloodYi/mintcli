@@ -39,3 +39,8 @@ test('native accounts accept only the CLI-owned default identity', () => {
   assert.throws(() => service.validate('cursor', 'another-account'));
   assert.throws(() => service.validate('opencode', '../secrets'));
 });
+
+test('signed-out CLIs are not listed as placeholder accounts', async () => {
+  const service = createCliAccountService(async provider => provider === 'cursor' ? authorized(provider) : { ...authorized(provider), authenticated: false, email: null });
+  assert.deepEqual((await service.list()).map(row => row.id), ['cursor:default']);
+});

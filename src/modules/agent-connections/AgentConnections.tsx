@@ -12,6 +12,7 @@ import { useAuthorizationPopup } from '@/modules/agent-connections/hooks/useAuth
 import { AccountQuota } from '@/modules/agent-connections/AccountQuota';
 import { ApiModelPicker } from '@/modules/agent-connections/ApiModelPicker';
 import { DesktopAccountSwitcher } from '@/modules/agent-connections/DesktopAccountSwitcher';
+import { AgyAccountPanel } from '@/modules/agent-connections/AgyAccountPanel';
 
 type Form = { id: string; kind: string; name: string; credentials: string; baseUrl: string; apiKey: string; agent: ApiAgent; protocol: ApiProtocol; model: string };
 type Login = OfficialAccountLogin;
@@ -65,6 +66,20 @@ export function AgentConnections({
   const initialProvider = useRef(onProviderChange);
   initialProvider.current = onProviderChange;
   const reload = useCallback(async (force = false) => { const request = ++requestId.current; const result = await readApiJson<AgentConnectionsCatalog>(await api.agentConnections.list(force)); if (request === requestId.current) setCatalog(result); return result; }, []);
+  // Spinner for the switcher's manual entitlement re-check; tiers update in the background on the server.
+  const [refreshingEntitlements, setRefreshingEntitlements] = useState(false);
+  const refreshEntitlements = useCallback(() => {
+    setRefreshingEntitlements(true);
+    void (async () => {
+      try {
+        await reload(true);
+        // Claude profiles, the Codex plan and agy tiers are re-read asynchronously; pick up the results shortly after.
+        await new Promise(resolve => setTimeout(resolve, 6000));
+        await reload();
+      } catch (error) { setNotice(error instanceof Error ? error.message : '账号权益检查失败'); }
+      finally { setRefreshingEntitlements(false); }
+    })();
+  }, [reload]);
   useEffect(() => { let alive = true; void reload().then(result => { if (!initialized.current && alive && !sessionId) { const active = result.connections.find(item => item.id === result.activeId); if (active) initialProvider.current(active.provider); } initialized.current = true; }).catch(error => setNotice(error.message)); const timer = setInterval(() => void reload().catch(() => {}), 10000); return () => { alive = false; clearInterval(timer); }; }, [reload, sessionId]);
   const active = catalog.connections.find(item => item.id === catalog.activeId && item.provider === provider)
     || catalog.connections.find(item => item.provider === provider && item.current)
@@ -179,9 +194,10 @@ export function AgentConnections({
                   aria-checked={isSelected}
                   disabled={disabled || pending}
                   onClick={() => {
-                    if (!isSelected) {
-                      void run(() => select(item.id));
-                    }
+                    if (isSelected) return;
+                    // Google-blocked agy accounts cannot answer yet; open their verification panel instead.
+                    if (item.verification?.blocked) { onOpenManager?.(); edit(item); return; }
+                    void run(() => select(item.id));
                   }}
                   className={
                     isSelected
@@ -200,7 +216,12 @@ export function AgentConnections({
                       <span className="shrink-0 rounded-md bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
                         {labels[item.kind] || item.kind}
                       </span>
-                      {item.subscriptionTier && (
+                      {item.verification?.required && (
+                        <span className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-700 dark:text-amber-400">
+                          需验证
+                        </span>
+                      )}
+                      {item.subscriptionTier && !item.verification?.blocked && (
                         <span className="shrink-0 rounded-md bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary">
                           {item.subscriptionTier}
                         </span>
@@ -244,6 +265,9 @@ export function AgentConnections({
           agentLabel={item => item.agent && item.kind === 'api' ? ' · ' + AGENT_LABELS[item.agent] : ''}
           locked={disabled || pending}
           status={!open ? notice || catalog.warning || '' : ''}
+          entitlementCheck={catalog.entitlementCheck}
+          refreshing={refreshingEntitlements}
+          onRefreshEntitlements={refreshEntitlements}
           onSelect={id => void run(() => select(id))}
           onManage={item => edit(item)}
         />, desktopSlot)}
@@ -272,11 +296,28 @@ export function AgentConnections({
         <DialogTitle>账号管理</DialogTitle>
         <div className="flex items-center justify-between"><h2 id="accounts-title" className="font-semibold">账号管理</h2><button type="button" aria-label="关闭账号管理" disabled={pending} onClick={() => setOpen(false)}>✕</button></div>
         <p id="accounts-help" className="text-sm text-muted-foreground">Codex、Claude、Cursor、OpenCode、agy 和第三方 API 都在这里添加和切换。模型在聊天输入框旁选择。</p>
-        <div className="grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2" aria-label="所有账号">{catalog.connections.map(item => <button type="button" key={item.id} className={button + ' text-left break-all'} onClick={() => edit(item)}><strong>{labels[item.kind]} · {item.name}{item.subscriptionTier ? ' · ' + item.subscriptionTier : ''}</strong><span className="block text-xs text-muted-foreground">{item.email || (item.authorized ? '已保存授权' : '等待登录')}{active?.id === item.id ? ' · 当前使用' : ''}</span></button>)}</div>
+        <div className="grid max-h-56 gap-2 overflow-y-auto sm:grid-cols-2" aria-label="所有账号">{catalog.connections.map(item => {
+          const editing = rawAccountId(item) === form.id && item.kind === form.kind;
+          const blocked = Boolean(item.verification?.blocked);
+          return <button type="button" key={item.id} aria-pressed={editing} className={'rounded-md border px-3 py-2 text-left text-sm transition-colors ' + (editing ? 'border-primary bg-primary/[0.06] ring-1 ring-primary/40' : 'border-border hover:bg-muted/40')} onClick={() => edit(item)}>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <LLMProviderLogo provider={item.provider} className="h-3.5 w-3.5 shrink-0" />
+              <span className="shrink-0 text-xs text-muted-foreground">{labels[item.kind]}</span>
+              <strong className="min-w-0 truncate">{item.name}</strong>
+              {item.subscriptionTier && !blocked && <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold text-primary">{item.subscriptionTier}</span>}
+              {item.verification?.required && <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-700 dark:text-amber-400">需验证</span>}
+            </span>
+            <span className="mt-0.5 block truncate text-xs text-muted-foreground">{[item.email && item.email !== item.name ? item.email : '', item.email ? '' : (item.authorized ? '已保存授权' : '等待登录'), active?.id === item.id ? '当前使用' : ''].filter(Boolean).join(' · ') || '\u00a0'}</span>
+          </button>;
+        })}</div>
+
         <button type="button" className={button} onClick={() => edit()}>＋ 添加账号 / API</button>
-        {(!nativeCli || !form.id) && <label className="block text-sm">账号类型<select className={input} disabled={Boolean(form.id)} value={form.kind} onChange={event => { field('kind', event.target.value); setLogin(null); setCode(''); }}><option value="chatgpt">Codex / ChatGPT</option><option value="claude">Claude 官方账号</option><option value="cursor">Cursor 原生账号</option><option value="opencode">OpenCode 原生账号</option><option value="antigravity">Antigravity · agy</option><option value="api">第三方模型 API</option></select></label>}
+        {!form.id && <label className="block text-sm">账号类型<select className={input} disabled={Boolean(form.id)} value={form.kind} onChange={event => { field('kind', event.target.value); setLogin(null); setCode(''); }}><option value="chatgpt">Codex / ChatGPT</option><option value="claude">Claude 官方账号</option><option value="cursor">Cursor 原生账号</option><option value="opencode">OpenCode 原生账号</option><option value="antigravity">Antigravity · agy</option><option value="api">第三方模型 API</option></select></label>}
         {selectedForm && ['chatgpt', 'claude'].includes(selectedForm.kind) && <AccountQuota id={selectedForm.id} />}
-        {nativeCli ? <><CliAccountAccess key={nativeCli} provider={nativeCli} disabled={disabled} onChanged={onNativeChanged} />{selectedForm && <AccountQuota key={selectedForm.id + String(selectedForm.authorized)} id={selectedForm.id} />}{selectedForm && <button type="button" className={button} disabled={pending || disabled} onClick={() => void run(async () => { await select(selectedForm.id); setNotice('已切换账号'); })}>使用此账号</button>}</> : <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void run(async () => {
+        {form.kind === 'antigravity' && form.id ? (selectedForm ? <AgyAccountPanel item={selectedForm} isActive={active?.id === selectedForm.id || Boolean(selectedForm.current)} disabled={pending || disabled}
+          onUse={() => select(selectedForm.id)}
+          onChanged={async () => { await reload(); }}
+          onDeleted={() => { setForm({ ...empty, kind: 'antigravity' }); void reload(true).catch(() => {}); window.dispatchEvent(new Event('codex-account-updated')); setNotice('账号已删除，聊天记录保留'); }} /> : <p className="text-sm text-muted-foreground">这个账号已不存在。</p>) : nativeCli ? <><CliAccountAccess key={nativeCli} provider={nativeCli} disabled={disabled} onChanged={onNativeChanged} />{selectedForm && <AccountQuota key={selectedForm.id + String(selectedForm.authorized)} id={selectedForm.id} />}{selectedForm && <button type="button" className={button} disabled={pending || disabled} onClick={() => void run(async () => { await select(selectedForm.id); setNotice('已切换账号'); })}>使用此账号</button>}</> : <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void run(async () => {
           if (form.kind === 'antigravity') {
             if (form.id) { setNotice('现有 agy 账号可直接使用；重新导入授权可更新账号资料'); return; }
             await readApiJson(await api.antigravity.addAccount({ alias: form.name, token_json: form.credentials, switch_now: false }));
@@ -313,7 +354,7 @@ export function AgentConnections({
             <button type="submit" className={button + ' bg-primary text-primary-foreground'} disabled={pending}>{pending ? '处理中…' : '保存账号'}</button>
             {selectedForm && <button type="button" className={button} disabled={pending || disabled} onClick={() => void run(async () => { await select(selectedForm.id); setNotice('已切换账号'); })}>使用此账号</button>}
             {['chatgpt', 'claude'].includes(form.kind) && <button type="button" className={button + ' bg-primary text-primary-foreground'} disabled={pending || disabled || Boolean(login && ['starting', 'pending', 'completing'].includes(login.status))} onClick={() => beginOfficialLogin()}>{form.id ? '官方登录 / 重新授权' : '打开官方授权 / 添加账号'}</button>}
-            {form.id && form.kind !== 'antigravity' && <button type="button" className={button + ' text-destructive'} disabled={pending || disabled} onClick={() => void run(async () => { await readApiJson(await (form.kind === 'claude' ? api.agentConnections.removeClaude(form.id) : api.codexConnections.remove(form.id))); setForm({ ...empty }); await reload(); setNotice('账号已移除，聊天记录保留'); })}>移除账号</button>}
+            {form.id && form.kind !== 'antigravity' && <button type="button" className={button + ' text-destructive'} disabled={pending || disabled} onClick={() => { if (!window.confirm(`删除账号「${form.name}」？聊天记录会保留。`)) return; void run(async () => { await readApiJson(await (form.kind === 'claude' ? api.agentConnections.removeClaude(form.id) : api.codexConnections.remove(form.id))); setForm({ ...empty }); await reload(); setNotice('账号已删除，聊天记录保留'); }); }}>删除账号</button>}
           </div>
         </form>}
         {!nativeCli && login && <AccountAuthorization login={login} code={code} busy={pending} onCode={setCode}

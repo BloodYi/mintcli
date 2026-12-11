@@ -86,7 +86,7 @@ for (const route of ['/accounts', '/acp-info', '/inspect-route', '/models', '/qu
   '/turns/:id', '/turns/:id/events', '/download', '/fs']) {
   router.get(route, forward);
 }
-for (const route of ['/accounts/add', '/accounts/switch', '/inspect-route', '/chat',
+for (const route of ['/accounts/add', '/accounts/switch', '/accounts/:id/verification', '/inspect-route', '/chat',
   '/agy-fast/check-update', '/agy-fast/update', '/agy-fast/config',
   '/turns/:id/stop', '/turns/:id/messages',
   '/conversations/:id/activate', '/conversations/:id/messages', '/conversations/:id/recall']) {

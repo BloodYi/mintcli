@@ -470,6 +470,13 @@ export const claudeAccounts = {
   },
   resolve,
   env: accountEnv,
+  /** Daily/manual entitlement check: re-reads the official profile (plan, rate tier, seat) of every signed-in account. */
+  async refreshEntitlements() {
+    const ids = read().accounts.filter(account => publicAccount(account).authorized).map(account => account.id);
+    for (const id of ids) identityRetryAt.delete(id);
+    await Promise.allSettled(ids.map(id => refreshIdentity(id)));
+    return ids.length;
+  },
   select(id: string) { resolve(id); const store = read(); store.activeId = id; write(store); return this.list(); },
   save(input: AnyRecord) {
     const store = read();
