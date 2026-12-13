@@ -146,6 +146,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
       return;
     }
 
+    // A response header can rotate the stored token before React clears the old timer.
+    if (readStoredToken() !== token) return;
     try {
       const response = await api.auth.refresh();
       if (!response.ok) {
@@ -153,7 +155,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
 
       const payload = await parseJsonSafely<AuthSessionPayload>(response);
-      if (isValidRefreshedToken(payload?.token)) {
+      if (readStoredToken() === token && isValidRefreshedToken(payload?.token)) {
         setToken(payload.token);
         persistToken(payload.token);
       }
