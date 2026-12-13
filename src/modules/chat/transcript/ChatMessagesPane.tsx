@@ -40,6 +40,8 @@ type ChatMessagesPaneProps = {
   onWheel: () => void;
   onTouchMove: () => void;
   isLoadingSessionMessages: boolean;
+  sessionLoadFailed: boolean;
+  retrySessionMessages: () => void;
   /** True while the viewed session has an active provider run in flight. */
   isProcessing?: boolean;
   /** True while ChatComposer's floating activity/stop tab is rendered above the input. */
@@ -120,6 +122,8 @@ function ChatMessagesPane({
   onWheel,
   onTouchMove,
   isLoadingSessionMessages,
+  sessionLoadFailed,
+  retrySessionMessages,
   isProcessing = false,
   hasActivityIndicator = false,
   chatMessages,
@@ -442,6 +446,13 @@ function ChatMessagesPane({
             <div className="h-4 w-4 animate-spin rounded-full border-b-2 border-gray-400" />
             <p>{t('session.loading.sessionMessages')}</p>
           </div>
+        </div>
+      ) : sessionLoadFailed && chatMessages.length === 0 ? (
+        <div role="alert" className="mt-8 text-center">
+          <p>{t('session.loading.failed')}</p>
+          <button type="button" className="mt-2 text-blue-600 underline" onClick={retrySessionMessages}>
+            {t('common:buttons.retry')}
+          </button>
         </div>
       ) : chatMessages.length === 0 ? (
         <ProviderSelectionEmptyState

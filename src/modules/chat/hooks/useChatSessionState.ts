@@ -247,7 +247,7 @@ export function useChatSessionState({
   const loadAllFinishedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadAllOverlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Share one initial read across rerenders and ignore completions after navigation.
-  const initialReadRef = useRef<{ key: string } | null>(null);
+  const initialReadRef = useRef<{ key: string; controller: AbortController } | null>(null);
   const lastLoadedSessionKeyRef = useRef<string | null>(null);
   /**
    * Tracks the last processed value from `useProjectsState.newSessionTrigger`.
@@ -304,6 +304,7 @@ export function useChatSessionState({
     topLoadLockRef.current = false;
     pendingScrollRestoreRef.current = null;
     pendingInitialScrollRef.current = true;
+    initialReadRef.current?.controller.abort();
     initialReadRef.current = null;
     setIsLoadingSessionMessages(false);
     lastLoadedSessionKeyRef.current = null;
@@ -720,6 +721,53 @@ export function useChatSessionState({
     });
   }, [lastSeqRef, selectedProject, selectedSession, sendMessage, statusCheckSentAtRef, ws]);
 
+  const selectedSessionId = selectedSession?.id;
+  const projectId = selectedProject?.projectId;
+  const loadSessionMessages = useCallback(() => {
+    if (!selectedSessionId || projectId === undefined || !isActiveRef.current) return;
+    const sessionKey = `${selectedSessionId}:${projectId}`;
+    if (initialReadRef.current?.key === sessionKey) return;
+    // A quick A → B → A must not queue behind A's abandoned network read.
+    initialReadRef.current?.controller.abort();
+    const read = { key: sessionKey, controller: new AbortController() };
+    initialReadRef.current = read;
+    setIsLoadingSessionMessages(true);
+    const fetchPage = (limit: number) => sessionStore.fetchFromServer(selectedSessionId, {
+      limit,
+      signal: read.controller.signal,
+      offset: 0,
+      canRequest: () => (
+        isActiveRef.current
+        && initialReadRef.current === read
+        && activeSessionIdRef.current === selectedSessionId
+      ),
+    });
+    // Fill the render window in one read. Retry a failed large response once
+    // with the smaller scroll page, only while this view still owns the read.
+    void fetchPage(INITIAL_VISIBLE_MESSAGES).then(slot => {
+      if (slot?.status === 'error' && initialReadRef.current === read && isActiveRef.current) {
+        return fetchPage(SESSION_MESSAGES_PAGE_SIZE);
+      }
+      return slot;
+    }).then(slot => {
+      if (initialReadRef.current !== read) return;
+      if (slot) {
+        setHasMoreMessages(slot.hasMore);
+        setTotalMessages(slot.total);
+        messagesOffsetRef.current = slot.offset;
+        if (slot.tokenUsage !== undefined) {
+          setTokenBudget((slot.tokenUsage as Record<string, unknown> | null) ?? null);
+        }
+      }
+    }).catch((error) => {
+      console.error('Failed to load session messages:', error);
+    }).finally(() => {
+      if (initialReadRef.current !== read) return;
+      initialReadRef.current = null;
+      setIsLoadingSessionMessages(false);
+    });
+  }, [projectId, selectedSessionId, sessionStore]);
+
   // Main session loading effect — store-based.
   //
   // The dependency list is deliberately narrower than the values the body
@@ -730,7 +778,7 @@ export function useChatSessionState({
   // after every load. Both are always current when the effect does run,
   // because React recreates the closure on each render.
   useEffect(() => {
-    if (!selectedSession || !selectedProject) {
+    if (!selectedSessionId || !selectedProject) {
       // A freshly created session can be mid-run before the router has a
       // canonical selectedSession (the URL effect synthesizes one on the
       // next render). Keep the active view intact instead of wiping it — but
@@ -748,6 +796,7 @@ export function useChatSessionState({
       setHasMoreMessages(false);
       setTotalMessages(0);
       setTokenBudget(null);
+      initialReadRef.current?.controller.abort();
       initialReadRef.current = null;
       setIsLoadingSessionMessages(false);
       lastLoadedSessionKeyRef.current = null;
@@ -759,11 +808,15 @@ export function useChatSessionState({
       return;
     }
 
-    const selectedSessionId = selectedSession.id;
     const sessionKey = `${selectedSessionId}:${selectedProject.projectId}`;
 
-    if (initialReadRef.current?.key === sessionKey) return;
+    if (initialReadRef.current?.key === sessionKey) {
+      setIsLoadingSessionMessages(true);
+      return;
+    }
     const existingSlot = sessionStore.getSessionSlot(selectedSessionId);
+    // A failed read waits for an explicit retry, even if the sidebar updates.
+    if (lastLoadedSessionKeyRef.current === sessionKey && existingSlot?.status === 'error') return;
     const isCurrentHydratedSession =
       lastLoadedSessionKeyRef.current === sessionKey
       && Boolean(existingSlot?.fetchedAt);
@@ -804,41 +857,14 @@ export function useChatSessionState({
 
     lastLoadedSessionKeyRef.current = sessionKey;
 
-    // Fetch from server → store updates → chatMessages re-derives automatically
-    const read = { key: sessionKey };
-    initialReadRef.current = read;
-    setIsLoadingSessionMessages(true);
-    sessionStore.fetchFromServer(selectedSessionId, {
-      limit: SESSION_MESSAGES_PAGE_SIZE,
-      offset: 0,
-      canRequest: () => (
-        isActiveRef.current
-        && initialReadRef.current === read
-        && activeSessionIdRef.current === selectedSessionId
-      ),
-    }).then(slot => {
-      if (initialReadRef.current !== read) return;
-      if (slot) {
-        setHasMoreMessages(slot.hasMore);
-        setTotalMessages(slot.total);
-        messagesOffsetRef.current = slot.offset;
-        if (slot.tokenUsage !== undefined) {
-          setTokenBudget((slot.tokenUsage as Record<string, unknown> | null) ?? null);
-        }
-      }
-    }).catch((error) => {
-      console.error('Failed to load session messages:', error);
-    }).finally(() => {
-      if (initialReadRef.current !== read) return;
-      initialReadRef.current = null;
-      setIsLoadingSessionMessages(false);
-    });
+    loadSessionMessages();
   }, [
     isActive,
+    loadSessionMessages,
     resetStreamingState,
     requestLatestMessages,
     selectedProject,
-    selectedSession?.id,
+    selectedSessionId,
     sessionStore,
   ]);
 
@@ -857,8 +883,12 @@ export function useChatSessionState({
     void refreshCoordinatorRef.current?.flushPending(activeSessionId);
   }, [activeSessionId, isActive, sessionStore]);
 
-  // External message update (e.g. WebSocket reconnect, background refresh)
+  // The sidebar counter survives navigation. A previously handled update
+  // must not queue another tail refresh on every session object replacement.
+  const handledExternalUpdateRef = useRef(externalMessageUpdate);
   useEffect(() => {
+    if (handledExternalUpdateRef.current === externalMessageUpdate) return;
+    handledExternalUpdateRef.current = externalMessageUpdate;
     if (!externalMessageUpdate || !selectedSession || !selectedProject) return;
 
     const reloadExternalMessages = async () => {
@@ -1210,6 +1240,8 @@ export function useChatSessionState({
     currentSessionId,
     setCurrentSessionId,
     isLoadingSessionMessages,
+    sessionLoadFailed: Boolean(selectedSessionId && sessionStore.getSessionSlot(selectedSessionId)?.status === 'error'),
+    retrySessionMessages: loadSessionMessages,
     isLoadingMoreMessages,
     hasMoreMessages,
     totalMessages,

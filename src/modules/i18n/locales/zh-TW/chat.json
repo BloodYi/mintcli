@@ -213,6 +213,7 @@
     },
     "loading": {
       "olderMessages": "正在載入較早的訊息...",
+      "failed": "對話記錄載入失敗。",
       "sessionMessages": "正在載入工作階段訊息..."
     },
     "messages": {

@@ -232,6 +232,7 @@
     },
     "loading": {
       "olderMessages": "Loading older messages...",
+      "failed": "Could not load conversation history.",
       "sessionMessages": "Loading session messages..."
     },
     "messages": {

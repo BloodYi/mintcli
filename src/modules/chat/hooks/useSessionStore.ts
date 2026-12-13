@@ -97,26 +97,37 @@ function enqueueHistoryMutation<T>(
 async function requestSessionHistoryPage(
   sessionId: string,
   options: SessionMessagesRequestOptions,
+  signal?: AbortSignal,
 ): Promise<SessionHistoryPage> {
-  const response = await api.providers.sessionMessages(sessionId, options, {
-    signal: AbortSignal.timeout(SESSION_HISTORY_REQUEST_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const timer = setTimeout(cancel, SESSION_HISTORY_REQUEST_TIMEOUT_MS);
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    const response = await api.providers.sessionMessages(sessionId, options, {
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-  const body = await response.json();
-  const data = body?.data ?? body;
-  const messages: NormalizedMessage[] = Array.isArray(data.messages) ? data.messages : [];
+    const body = await response.json();
+    const data = body?.data ?? body;
+    if (!Array.isArray(data?.messages)) throw new Error('Invalid session history response');
+    const messages: NormalizedMessage[] = data.messages;
 
-  return {
-    messages,
-    total: typeof data.total === 'number' ? data.total : messages.length,
-    hasMore: Boolean(data.hasMore),
-    ...(
-      data && typeof data === 'object' && 'tokenUsage' in data
-        ? { tokenUsage: data.tokenUsage }
-        : {}
-    ),
-  };
+    return {
+      messages,
+      total: typeof data.total === 'number' ? data.total : messages.length,
+      hasMore: Boolean(data.hasMore),
+      ...(
+        data && typeof data === 'object' && 'tokenUsage' in data
+          ? { tokenUsage: data.tokenUsage }
+          : {}
+      ),
+    };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+  }
 }
 
 /**
@@ -585,6 +596,7 @@ export function useSessionStore() {
     opts: {
       limit?: number | null;
       offset?: number;
+      signal?: AbortSignal;
       canRequest?: CanRequestHistory;
     } = {},
   ) => {
@@ -593,15 +605,20 @@ export function useSessionStore() {
     notify(sessionId);
 
     return enqueueHistoryMutation(slot, async () => {
-      const { canRequest = () => true, ...requestOptions } = opts;
-      if (!canRequest()) {
+      const { canRequest = () => true, signal, ...requestOptions } = opts;
+      if (signal?.aborted || !canRequest()) {
         slot.status = 'idle';
         notify(sessionId);
         return null;
       }
 
       try {
-        const data = await requestSessionHistoryPage(sessionId, requestOptions);
+        const data = await requestSessionHistoryPage(sessionId, requestOptions, signal);
+        if (signal?.aborted) {
+          slot.status = 'idle';
+          notify(sessionId);
+          return null;
+        }
         slot.serverMessages = data.messages;
         slot.total = data.total;
         slot.hasMore = data.hasMore;
@@ -620,6 +637,11 @@ export function useSessionStore() {
         notify(sessionId);
         return slot;
       } catch (error) {
+        if (signal?.aborted) {
+          slot.status = 'idle';
+          notify(sessionId);
+          return null;
+        }
         console.error(`[SessionStore] fetch failed for ${sessionId}:`, error);
         slot.status = 'error';
         notify(sessionId);

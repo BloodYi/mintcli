@@ -208,6 +208,8 @@ function ChatInterface({
     currentSessionId,
     setCurrentSessionId,
     isLoadingSessionMessages,
+    sessionLoadFailed,
+    retrySessionMessages,
     isLoadingMoreMessages,
     hasMoreMessages,
     totalMessages,
@@ -766,7 +768,7 @@ function ChatInterface({
               isMobile={isMobile}
               mobileExportSlot={mobileExportSlot}
               scrollContainerRef={scrollContainerRef}
-              // Not redundant with the `scroll` listener. A first page is 20 rows,
+              // Not redundant with the `scroll` listener. The first page is bounded,
               // tool results fold into their calls, and the "load earlier" link is
               // hidden while more pages exist — so a short transcript is often not
               // scrollable at all and never emits `scroll`. Wheel and touch are
@@ -774,6 +776,8 @@ function ChatInterface({
               onWheel={handleScroll}
               onTouchMove={handleScroll}
               isLoadingSessionMessages={isLoadingSessionMessages}
+              sessionLoadFailed={sessionLoadFailed}
+              retrySessionMessages={retrySessionMessages}
               isProcessing={isProcessing}
               hasActivityIndicator={hasActivityIndicator}
               chatMessages={chatMessages}
