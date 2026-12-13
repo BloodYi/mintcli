@@ -224,3 +224,23 @@ describe('truncateAt', () => {
     );
   });
 });
+
+describe('transcript array reuse', () => {
+  it('shares unchanged rows and copies only when removing echoes', async () => {
+    const { result } = await loadedStore();
+    assert.equal(result.current.getMessages('session-1'), HISTORY);
+    const raw = [
+      ...HISTORY,
+      row('5', 'second answer'),
+      { ...row('6', 'final'), kind: 'stream_delta' },
+      row('7', 'final'),
+      row('8', 'final'),
+      row('9', 'next', 'u3'),
+    ];
+    sessionMessages.mockResolvedValueOnce({ ok: true, json: async () => ({ data: { messages: raw } }) });
+    await act(async () => { await result.current.fetchFromServer('session-1'); });
+    assert.deepEqual(result.current.getMessages('session-1').map(m => m.id), ['1', '2', '3', '4', '7', '9']);
+    assert.equal(result.current.getSessionSlot('session-1')?.offset, 9);
+    assert.equal(raw[5].kind, 'stream_delta');
+  });
+});

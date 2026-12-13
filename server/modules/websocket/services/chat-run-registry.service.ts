@@ -58,6 +58,18 @@ const MAX_BUFFERED_EVENTS_PER_RUN = 5000;
  * path all consult it instead of asking each provider runtime individually.
  */
 const runs = new Map<string, ChatRun>();
+// An obsolete eviction callback would retain its entire replay buffer for five minutes.
+const evictionTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function forgetRun(sessionId: string): void {
+  const timer = evictionTimers.get(sessionId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    evictionTimers.delete(sessionId);
+  }
+  runs.delete(sessionId);
+}
+
 // Handoffs block sends without pretending to be an interruptible model run.
 const sessionLocks = new Set<string>();
 
@@ -136,6 +148,7 @@ function evictRunLater(run: ChatRun): void {
     if (runs.get(run.appSessionId) !== run || run.status !== 'completed') {
       return;
     }
+    evictionTimers.delete(run.appSessionId);
     if (retainCompletedRun(run.appSessionId)) {
       evictRunLater(run);
       return;
@@ -144,6 +157,7 @@ function evictRunLater(run: ChatRun): void {
   }, COMPLETED_RUN_RETENTION_MS);
 
   // Never keep the process alive just to evict a buffered run.
+  evictionTimers.set(run.appSessionId, timer);
   timer.unref?.();
 }
 
@@ -279,7 +293,7 @@ export const chatRunRegistry = {
     if (sessionLocks.has(appSessionId) || runs.get(appSessionId)?.status === 'running') return null;
     sessionLocks.add(appSessionId);
     return (discardReplay = false) => {
-      if (discardReplay) runs.delete(appSessionId);
+      if (discardReplay) forgetRun(appSessionId);
       sessionLocks.delete(appSessionId);
     };
   },
@@ -347,6 +361,7 @@ export const chatRunRegistry = {
       decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
     });
 
+    if (existing) forgetRun(input.appSessionId);
     runs.set(input.appSessionId, run);
     return run;
   },
@@ -447,7 +462,7 @@ export const chatRunRegistry = {
    * Test-only escape hatch: clears every tracked run.
    */
   clearAll(): void {
-    runs.clear();
+    for (const id of runs.keys()) forgetRun(id);
     sessionLocks.clear();
   },
 };

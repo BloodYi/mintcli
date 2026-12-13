@@ -251,6 +251,29 @@ class BridgeHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["thinking"], "thought")
         self.assertLess(elapsed, 0.25)
 
+    async def test_completed_turn_releases_prefix_but_preserves_replay_and_late_saves(self):
+        manager = detached_chat.TurnManager(self.root, app.logger)
+        prefix = {"role": "assistant", "content": "previous reply"}
+
+        async def stream():
+            yield {"event": "delta", "delta": "final answer"}
+
+        turn = manager.start(stream, "compact", [prefix, {"role": "user", "content": "next"}], "default")
+        await turn.task
+        saved = json.loads((self.root / "compact.json").read_text())
+        self.assertEqual(saved[0], prefix)
+        self.assertEqual(len(turn.messages), 2)
+        self.assertFalse(turn._step_raw)
+        replay = [event async for event in turn.events()]
+        self.assertEqual(replay[1]["message"]["content"], "final answer")
+        self.assertEqual(replay[-1]["event"], "done")
+        saved[-1]["content"] = "partial"
+        protected = manager.protect("compact", saved, turn.id)
+        self.assertEqual(protected[0], prefix)
+        self.assertEqual(protected[-1]["content"], "final answer")
+        self.assertEqual(len(turn.messages), 2)
+        await manager.shutdown()
+
     async def test_web_turn_flushes_background_save_before_completion(self):
         messages_dir = self.root / "messages"
         messages_dir.mkdir(parents=True, exist_ok=True)

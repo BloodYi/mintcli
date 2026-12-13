@@ -553,6 +553,14 @@ class WebTurn:
                 meta['step_id'] = step['id']
         return meta
 
+    def _release_saved_history(self):
+        # The completed turn still serves snapshots, cursor replay and late saves.
+        # Only protect() needs message rows, and it takes the prefix from the caller.
+        if self.cid:
+            self.messages = [row for row in self.messages if isinstance(row, dict) and row.get('turnId') == self.id]
+        self._step_raw.clear()
+        self._inject_handler = None
+
     async def run(self):
         outcome = 'error'
         try:
@@ -600,6 +608,8 @@ class WebTurn:
                     await self.save_async(True)
                 except Exception:
                     self.manager.logger.exception('Could not save background reply')
+                else:
+                    self._release_saved_history()
                 self.publish(self.snapshot())
                 self.publish({'event': 'done', 'status': self.status})
 
@@ -713,7 +723,8 @@ class TurnManager:
         prefix = [copy.deepcopy(value) for value in messages if not (isinstance(value, dict) and value.get('turnId') == job.id)]
         owned = [value for value in job.messages if isinstance(value, dict) and value.get('turnId') == job.id]
         result = prefix + owned
-        job.messages = result
+        if job.status == 'running':
+            job.messages = result
         return result
 
     async def inject(self, turn_id, content: str, *, formatted_prompt: str, attachments=None, message_id: str | None = None):
@@ -746,6 +757,7 @@ class TurnManager:
                 job.text()
                 job.finalize_steps()
                 await job.save_async(True)
+                job._release_saved_history()
                 job.publish(job.snapshot())
                 job.publish({'event': 'done', 'status': 'stopped'})
         return job.info()

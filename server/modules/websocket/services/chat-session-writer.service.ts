@@ -51,7 +51,7 @@ export class ChatSessionWriter {
    */
   isWebSocketWriter = true;
 
-  private readonly options: ChatSessionWriterOptions;
+  private readonly options: Omit<ChatSessionWriterOptions, 'connection'>;
   /**
    * Every socket currently watching this run, not just the one that started
    * it. A session can legitimately be open in more than one place — a second
@@ -72,12 +72,14 @@ export class ChatSessionWriter {
   private providerSessionId: string | null;
 
   constructor(options: ChatSessionWriterOptions) {
-    this.options = options;
+    // Keep sockets only in the audience set so pruning a closed one releases it.
+    const { connection, ...settings } = options;
+    this.options = settings;
     // A run started by a timer has no audience yet. Everything still goes
     // through `decorateOutboundEvent` into the run's replay buffer, so a
     // client that subscribes mid-run catches up from the beginning.
-    if (options.connection) {
-      this.connections.add(options.connection);
+    if (connection) {
+      this.connections.add(connection);
     }
     this.userId = options.userId;
     this.providerSessionId = options.providerSessionId;
@@ -158,7 +160,7 @@ export class ChatSessionWriter {
   }
 
   private forward(message: NormalizedMessage): void {
-    const payload = JSON.stringify(message);
+    let payload: string | undefined;
 
     // Sending is also when dead sockets get collected: a refreshed tab leaves
     // its old connection behind, and without dropping it here the set would
@@ -166,6 +168,8 @@ export class ChatSessionWriter {
     // for a Set — the removed entry is simply not revisited.
     for (const connection of this.connections) {
       if (connection.readyState === WS_OPEN_STATE) {
+        // Detached runs still record events, but need no wire representation.
+        payload ??= JSON.stringify(message);
         connection.send(payload);
       } else {
         this.connections.delete(connection);

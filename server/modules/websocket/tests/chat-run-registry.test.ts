@@ -315,3 +315,32 @@ test('startRun rejects a second concurrent run for the same session', async () =
     assert.ok(third);
   });
 });
+
+test('replacement and handoff cancel the old replay retention timer immediately', t => {
+  const clear = t.mock.method(globalThis, 'clearTimeout');
+  t.after(() => chatRunRegistry.clearAll());
+  const input = {
+    appSessionId: 'timer', provider: 'codex' as const, providerSessionId: null,
+    connection: null, userId: null,
+  };
+  const first = chatRunRegistry.startRun(input)!;
+  first.writer.sendComplete({ exitCode: 0 });
+  const second = chatRunRegistry.startRun(input)!;
+  assert.equal(clear.mock.callCount(), 1);
+  second.writer.sendComplete({ exitCode: 0 });
+  chatRunRegistry.tryLockSession(input.appSessionId)!(true);
+  assert.equal(clear.mock.callCount(), 2);
+  assert.equal(chatRunRegistry.getRun(input.appSessionId), undefined);
+});
+
+test('detached events stay replayable without serializing for absent viewers', t => {
+  t.after(() => chatRunRegistry.clearAll());
+  const run = chatRunRegistry.startRun({
+    appSessionId: 'detached', provider: 'codex', providerSessionId: null,
+    connection: null, userId: null,
+  })!;
+  let writes = 0;
+  run.writer.send({ kind: 'text', content: 'hello', toJSON() { writes++; return 'hello'; } });
+  assert.equal(writes, 0);
+  assert.equal(chatRunRegistry.replayEvents('detached', 0)[0].content, 'hello');
+});

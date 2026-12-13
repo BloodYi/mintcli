@@ -175,13 +175,12 @@ function readSortTime(message: NormalizedMessage, replacementFloor: number): num
  */
 function getUserTurnOrdinalBefore(
   message: NormalizedMessage,
-  serverMessages: NormalizedMessage[],
-  realtimeMessages: NormalizedMessage[],
+  chronologicalMessages: NormalizedMessage[],
 ): number {
   const messageTime = readMessageTime(message);
   let userCount = 0;
 
-  for (const candidate of [...serverMessages, ...realtimeMessages].sort(compareMessagesChronologically)) {
+  for (const candidate of chronologicalMessages) {
     if (candidate.id === message.id) {
       break;
     }
@@ -239,14 +238,14 @@ function findServerTurnRangeByOrdinal(
 function isAssistantTextEchoedInSameTurnOnServer(
   message: NormalizedMessage,
   serverMessages: NormalizedMessage[],
-  realtimeMessages: NormalizedMessage[],
+  chronologicalMessages: NormalizedMessage[],
 ): boolean {
   const assistantText = (message.content || '').trim();
   if (!assistantText) {
     return false;
   }
 
-  const turnOrdinal = getUserTurnOrdinalBefore(message, serverMessages, realtimeMessages);
+  const turnOrdinal = getUserTurnOrdinalBefore(message, chronologicalMessages);
   const turnRange = findServerTurnRangeByOrdinal(serverMessages, turnOrdinal);
   if (!turnRange) {
     return false;
@@ -269,33 +268,24 @@ function isAssistantTextEchoedInSameTurnOnServer(
  * stream_placeholder → text when content matches.
  */
 function dedupeAdjacentAssistantEchoes(merged: NormalizedMessage[]): NormalizedMessage[] {
-  const out: NormalizedMessage[] = [];
-  for (const m of merged) {
-    const prev = out[out.length - 1];
-    if (prev) {
-      if (prev.kind === 'stream_delta' && m.kind === 'text' && m.role === 'assistant') {
-        const ps = (prev.content || '').trim();
-        const ms = (m.content || '').trim();
-        if (ps.length > 0 && ps === ms) {
-          out[out.length - 1] = m;
-          continue;
-        }
-      }
-      if (
-        prev.kind === 'text'
-        && m.kind === 'text'
-        && prev.role === 'assistant'
-        && m.role === 'assistant'
-      ) {
-        const ms = (m.content || '').trim();
-        if (ms.length > 0 && ms === (prev.content || '').trim()) {
-          continue;
-        }
+  // Most transcripts have no echoes. Share the immutable source array until
+  // the first actual replacement or removal, preserving raw pagination rows.
+  let out: NormalizedMessage[] | undefined;
+  for (let index = 1; index < merged.length; index++) {
+    const m = merged[index];
+    const prev = out ? out[out.length - 1] : merged[index - 1];
+    if (m.kind === 'text' && m.role === 'assistant'
+      && (prev.kind === 'stream_delta' || (prev.kind === 'text' && prev.role === 'assistant'))) {
+      const text = (m.content || '').trim();
+      if (text && text === (prev.content || '').trim()) {
+        out ??= merged.slice(0, index);
+        if (prev.kind === 'stream_delta') out[out.length - 1] = m;
+        continue;
       }
     }
-    out.push(m);
+    out?.push(m);
   }
-  return out;
+  return out ?? merged;
 }
 
 /**
@@ -315,23 +305,17 @@ function pruneRealtimeSupersededByServer(
   const serverIds = new Set(serverMessages.map((message) => message.id));
   const reconciledRealtimeMessages = removeOptimisticUserEchoes(serverMessages, realtimeMessages);
 
+  // All assistant rows in this reconciliation share the same turn order.
+  let chronologicalMessages: NormalizedMessage[] | undefined;
   return reconciledRealtimeMessages.filter((message) => {
     if (serverIds.has(message.id)) {
       return false;
     }
 
-    if (message.kind === 'stream_delta' || message.id === `__streaming_${message.sessionId}`) {
-      if (isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, realtimeMessages)) {
-        return false;
-      }
-      return true;
-    }
-
-    if (message.kind === 'text' && message.role === 'assistant') {
-      if (isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, realtimeMessages)) {
-        return false;
-      }
-      return true;
+    if (message.kind === 'stream_delta' || message.id === `__streaming_${message.sessionId}`
+      || (message.kind === 'text' && message.role === 'assistant')) {
+      chronologicalMessages ??= [...serverMessages, ...realtimeMessages].sort(compareMessagesChronologically);
+      return !isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, chronologicalMessages);
     }
 
     if (message.kind === 'text' && message.role === 'user') {

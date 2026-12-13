@@ -31,11 +31,14 @@ import type { FetchHistoryResult } from '@/shared/types.js';
  * caching entirely.
  */
 
-type CacheEntry = {
+type TranscriptVersion = {
   transcriptPath: string;
   mtimeMs: number;
   /** File size in bytes; doubles as the entry's cost against the byte budget. */
   size: number;
+};
+
+type CacheEntry = TranscriptVersion & {
   full: FetchHistoryResult;
 };
 
@@ -61,7 +64,12 @@ export function createSessionHistoryCache(
   maxEntries = MAX_CACHE_ENTRIES,
 ) {
   const entries = new Map<string, CacheEntry>();
-  const pendingLoads = new Map<string, Promise<FetchHistoryResult>>();
+  const pendingLoads = new Map<string, TranscriptVersion & { load: Promise<FetchHistoryResult> }>();
+
+  function invalidate(sessionId: string): void {
+    entries.delete(sessionId);
+    pendingLoads.delete(sessionId);
+  }
 
   function evictOverBudget(): void {
     let totalBytes = 0;
@@ -85,6 +93,7 @@ export function createSessionHistoryCache(
      */
     async getFullHistory({ sessionId, transcriptPath, loadFull }: GetFullHistoryArgs): Promise<FetchHistoryResult | null> {
       if (!transcriptPath) {
+        invalidate(sessionId);
         return null;
       }
 
@@ -92,58 +101,51 @@ export function createSessionHistoryCache(
       try {
         stat = await fsp.stat(transcriptPath);
       } catch {
-        entries.delete(sessionId);
+        invalidate(sessionId);
         return null;
       }
       if (!stat.isFile()) {
-        entries.delete(sessionId);
+        invalidate(sessionId);
         return null;
       }
 
+      const matches = (entry: TranscriptVersion) => (
+        entry.transcriptPath === transcriptPath
+        && entry.mtimeMs === stat.mtimeMs
+        && entry.size === stat.size
+      );
       const cached = entries.get(sessionId);
-      if (
-        cached
-        && cached.transcriptPath === transcriptPath
-        && cached.mtimeMs === stat.mtimeMs
-        && cached.size === stat.size
-      ) {
-        // Re-insert to mark as most recently used.
+      // Release a stale full transcript before materializing its replacement.
+      if (cached) {
         entries.delete(sessionId);
-        entries.set(sessionId, cached);
-        return cached.full;
+        if (matches(cached)) {
+          entries.set(sessionId, cached);
+          return cached.full;
+        }
       }
 
-      // Concurrent requests for the same session share one parse. The file may
-      // gain rows while the load runs; the pre-load stat is what the entry is
-      // keyed by, so the next request would see a changed stat and re-read.
+      // A completion can append the final answer while an older read is in flight.
+      // Only readers of the same version can safely share its result.
       const pending = pendingLoads.get(sessionId);
-      if (pending) {
-        return pending;
-      }
+      if (pending && matches(pending)) return pending.load;
 
-      const load = loadFull().then((full) => {
-        entries.delete(sessionId);
-        entries.set(sessionId, {
-          transcriptPath,
-          mtimeMs: stat.mtimeMs,
-          size: stat.size,
-          full,
-        });
-        evictOverBudget();
-        return full;
-      });
-      pendingLoads.set(sessionId, load);
+      const version = { transcriptPath, mtimeMs: stat.mtimeMs, size: stat.size };
+      const request = { ...version, load: loadFull() };
+      pendingLoads.set(sessionId, request);
       try {
-        return await load;
+        const full = await request.load;
+        if (pendingLoads.get(sessionId) === request) {
+          entries.set(sessionId, { ...version, full });
+          evictOverBudget();
+        }
+        return full;
       } finally {
-        pendingLoads.delete(sessionId);
+        if (pendingLoads.get(sessionId) === request) pendingLoads.delete(sessionId);
       }
     },
 
     /** Forgets a session's entry so the next read re-parses its transcript. */
-    invalidate(sessionId: string): void {
-      entries.delete(sessionId);
-    },
+    invalidate,
   };
 }
 

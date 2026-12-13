@@ -163,3 +163,35 @@ test('invalidating a session re-parses its unchanged transcript on the next read
     assert.equal(second?.messages[0]?.content, 'load-2');
   });
 });
+
+for (const change of ['append', 'invalidate'] as const) {
+  test(`a late history load cannot replace a newer read after ${change}`, async () => {
+    await withTranscriptFile(async transcriptPath => {
+      const cache = createSessionHistoryCache();
+      const sessionId = 'running';
+      let start!: () => void;
+      let finish!: (result: FetchHistoryResult) => void;
+      const started = new Promise<void>(resolve => { start = resolve; });
+      const old = new Promise<FetchHistoryResult>(resolve => { finish = resolve; });
+      const first = cache.getFullHistory({
+        sessionId, transcriptPath,
+        loadFull: () => { start(); return old; },
+      });
+      await started;
+      if (change === 'append') await appendFile(transcriptPath, 'final answer\n');
+      else cache.invalidate(sessionId);
+
+      const latest = historyResult('completed');
+      const second = cache.getFullHistory({ sessionId, transcriptPath, loadFull: async () => latest });
+      try {
+        assert.equal(await second, latest);
+      } finally {
+        finish(historyResult('partial'));
+        await first;
+      }
+      assert.equal(await cache.getFullHistory({
+        sessionId, transcriptPath, loadFull: async () => assert.fail('lost newer cached history'),
+      }), latest);
+    });
+  });
+}
