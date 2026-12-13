@@ -635,6 +635,7 @@ export function useSessionStore() {
     sessionId: string,
     opts: {
       limit?: number;
+      beforePrepend?: () => void;
       canRequest?: CanRequestHistory;
     } = {},
   ) => {
@@ -678,6 +679,7 @@ export function useSessionStore() {
             continue;
           }
 
+          if (olderMerge.prependedCount && canRequest()) opts.beforePrepend?.();
           slot.serverMessages = olderMerge.messages;
           slot.hasMore = data.hasMore;
           slot.total = data.total;

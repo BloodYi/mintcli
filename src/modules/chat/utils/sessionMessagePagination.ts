@@ -192,24 +192,7 @@ export function mergeOlderServerPage(
   cachedMessages: NormalizedMessage[],
   olderMessages: NormalizedMessage[],
 ): OlderPageMergeResult {
-  const maximum = Math.min(cachedMessages.length, olderMessages.length);
-  let overlapLength = 0;
-
-  for (let length = maximum; length > 0; length--) {
-    const olderStart = olderMessages.length - length;
-    let matches = true;
-    for (let index = 0; index < length; index++) {
-      if (!messagesRepresentSamePersistedRow(olderMessages[olderStart + index], cachedMessages[index])) {
-        matches = false;
-        break;
-      }
-    }
-    if (matches) {
-      overlapLength = length;
-      break;
-    }
-  }
-
+  const overlapLength = findLatestPageOverlapLength(olderMessages, cachedMessages);
   const prependedCount = olderMessages.length - overlapLength;
   return {
     messages: [

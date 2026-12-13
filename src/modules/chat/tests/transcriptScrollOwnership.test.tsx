@@ -257,3 +257,49 @@ describe('search jump ownership', () => {
     );
   });
 });
+
+it('starts one older page on upward motion before hitting the top', async () => {
+  const store = createStore(new Map());
+  store.fetchFromServer.mockResolvedValueOnce({ ...store.getSessionSlot(SESSION_A), hasMore: true });
+  const { result } = await renderChatSessionState({
+    session: { id: SESSION_A } as ProjectSession,
+    store,
+  });
+  await act(async () => {});
+  const { element } = createContainer(3000, 500);
+  (result.current.scrollContainerRef as { current: HTMLDivElement | null }).current = element;
+  await act(async () => {
+    element.scrollTop = 700;
+    await result.current.handleScroll();
+    element.scrollTop = 900;
+    await result.current.handleScroll();
+  });
+  expect(store.fetchMore).not.toHaveBeenCalled();
+  await act(async () => {
+    element.scrollTop = 350;
+    await Promise.all([result.current.handleScroll(), result.current.handleScroll()]);
+  });
+  expect(store.fetchMore).toHaveBeenCalledTimes(1);
+  expect(result.current.showLoadAllOverlay).toBe(false);
+});
+
+it('shares a pending first page and ignores it after switching sessions', async () => {
+  const store = createStore(new Map());
+  let finish!: (slot: ReturnType<typeof store.getSessionSlot>) => void;
+  store.fetchFromServer.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const { result, rerender } = await renderChatSessionState({
+    session: { id: SESSION_A } as ProjectSession,
+    store,
+  });
+  rerender({ session: { id: SESSION_A } as ProjectSession });
+  expect(store.fetchFromServer).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    rerender({ session: { id: SESSION_B } as ProjectSession });
+  });
+  await act(async () => {
+    finish({ ...store.getSessionSlot(SESSION_A), total: 99, hasMore: true });
+  });
+  expect(result.current.currentSessionId).toBe(SESSION_B);
+  expect(result.current.totalMessages).toBe(0);
+  expect(result.current.hasMoreMessages).toBe(false);
+});

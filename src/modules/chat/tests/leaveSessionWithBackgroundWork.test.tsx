@@ -97,3 +97,16 @@ test('a session mid-response keeps its view while the selection catches up', asy
   assert.equal(hook.result.current.currentSessionId, 'session-a');
   assert.equal(resetStreamingState.mock.calls.length, 0);
 });
+
+test('a new chat opens immediately while the previous history request is pending', async () => {
+  let finish!: (slot: ReturnType<typeof store.getSessionSlot>) => void;
+  const pending = new Promise<ReturnType<typeof store.getSessionSlot>>((resolve) => { finish = resolve; });
+  store.fetchFromServer.mockImplementationOnce(() => pending);
+  const { hook } = await renderWith(new Map());
+  assert.equal(hook.result.current.isLoadingSessionMessages, false);
+  await act(async () => {
+    finish({ ...store.getSessionSlot(), total: 99, hasMore: true });
+  });
+  assert.equal(hook.result.current.totalMessages, 0);
+  assert.equal(hook.result.current.hasMoreMessages, false);
+});

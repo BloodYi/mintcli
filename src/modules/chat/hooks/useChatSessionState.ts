@@ -236,7 +236,8 @@ export function useChatSessionState({
    * time, a scroll-up inside that window is silently undone.
    */
   const isUserScrolledUpRef = useRef(false);
-  const isLoadingMoreRef = useRef(false);
+  // Only the current pagination request may release the scroll lock.
+  const paginationRef = useRef<symbol | null>(null);
   const allMessagesLoadedRef = useRef(false);
   const topLoadLockRef = useRef(false);
   const pendingScrollRestoreRef = useRef<ScrollRestoreState | null>(null);
@@ -245,6 +246,8 @@ export function useChatSessionState({
   const scrollPositionRef = useRef({ height: 0, top: 0 });
   const loadAllFinishedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadAllOverlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Share one initial read across rerenders and ignore completions after navigation.
+  const initialReadRef = useRef<{ key: string } | null>(null);
   const lastLoadedSessionKeyRef = useRef<string | null>(null);
   /**
    * Tracks the last processed value from `useProjectsState.newSessionTrigger`.
@@ -301,6 +304,8 @@ export function useChatSessionState({
     topLoadLockRef.current = false;
     pendingScrollRestoreRef.current = null;
     pendingInitialScrollRef.current = true;
+    initialReadRef.current = null;
+    setIsLoadingSessionMessages(false);
     lastLoadedSessionKeyRef.current = null;
 
     if (loadAllOverlayTimerRef.current) {
@@ -473,22 +478,28 @@ export function useChatSessionState({
   const loadOlderMessages = useCallback(
     async (container: HTMLDivElement) => {
       if (!isActive) return false;
-      if (!container || isLoadingMoreRef.current || isLoadingMoreMessages) return false;
+      if (!container || paginationRef.current || isLoadingMoreMessages) return false;
       if (allMessagesLoadedRef.current) return false;
       if (!hasMoreMessages || !selectedSession || !selectedProject) return false;
 
-      isLoadingMoreRef.current = true;
+      const request = Symbol();
+      paginationRef.current = request;
       setIsLoadingMoreMessages(true);
-      const scrollRestoreState = captureScrollRestoreState(container);
 
       try {
         const result = await sessionStore.fetchMore(selectedSession.id, {
+          // The user may still be scrolling while the request is in flight.
+          beforePrepend: () => {
+            pendingScrollRestoreRef.current = captureScrollRestoreState(container);
+          },
           limit: SESSION_MESSAGES_PAGE_SIZE,
           canRequest: () => (
             isActiveRef.current
+            && paginationRef.current === request
             && activeSessionIdRef.current === selectedSession.id
           ),
         });
+        if (paginationRef.current !== request || activeSessionIdRef.current !== selectedSession.id) return false;
         const { slot, prependedCount } = result;
         setHasMoreMessages(slot.hasMore);
         setTotalMessages(slot.total);
@@ -497,21 +508,9 @@ export function useChatSessionState({
           setTokenBudget((slot.tokenUsage as Record<string, unknown> | null) ?? null);
         }
 
-        if (prependedCount === 0) {
-          if (!slot.hasMore) {
-            allMessagesLoadedRef.current = true;
-            setAllMessagesLoaded(true);
-            if (loadAllOverlayTimerRef.current) {
-              clearTimeout(loadAllOverlayTimerRef.current);
-              loadAllOverlayTimerRef.current = null;
-            }
-            setShowLoadAllOverlay(false);
-          }
-          return false;
+        if (prependedCount > 0) {
+          setVisibleMessageCount((prev) => prev + prependedCount);
         }
-
-        pendingScrollRestoreRef.current = scrollRestoreState;
-        setVisibleMessageCount((prev) => prev + SESSION_MESSAGES_PAGE_SIZE);
         if (!slot.hasMore) {
           allMessagesLoadedRef.current = true;
           setAllMessagesLoaded(true);
@@ -521,10 +520,12 @@ export function useChatSessionState({
           }
           setShowLoadAllOverlay(false);
         }
-        return true;
+        return prependedCount > 0;
       } finally {
-        isLoadingMoreRef.current = false;
-        setIsLoadingMoreMessages(false);
+        if (paginationRef.current === request) {
+          paginationRef.current = null;
+          setIsLoadingMoreMessages(false);
+        }
       }
     },
     [hasMoreMessages, isActive, isLoadingMoreMessages, selectedProject, selectedSession, sessionStore],
@@ -535,6 +536,7 @@ export function useChatSessionState({
     const container = scrollContainerRef.current;
     if (!container) return;
 
+    const movingUp = container.scrollTop < scrollPositionRef.current.top;
     const nearBottom = isNearBottom();
     setIsUserScrolledUp(!nearBottom);
     scrollPositionRef.current = {
@@ -561,13 +563,17 @@ export function useChatSessionState({
     }
 
     if (!allMessagesLoadedRef.current) {
-      if (!scrolledNearTop) { topLoadLockRef.current = false; return; }
+      // Start one page early on upward motion. Keep the overlay at the actual top.
+      const approachingTop = movingUp && !nearBottom
+        && container.scrollTop < Math.min(container.clientHeight, 800);
+      if (!scrolledNearTop) topLoadLockRef.current = false;
+      if (!scrolledNearTop && !approachingTop) return;
       if (topLoadLockRef.current) {
         if (container.scrollTop > 20) topLoadLockRef.current = false;
         return;
       }
       const didLoad = await loadOlderMessages(container);
-      if (didLoad) topLoadLockRef.current = true;
+      if (didLoad && scrolledNearTop) topLoadLockRef.current = true;
     }
   }, [hasMoreMessages, isActive, isNearBottom, loadOlderMessages]);
 
@@ -619,6 +625,9 @@ export function useChatSessionState({
     searchScrollActiveRef.current = false;
     setSearchTarget(null);
 
+    paginationRef.current = null;
+    setIsLoadingMoreMessages(false);
+    setIsLoadingAllMessages(false);
     pendingInitialScrollRef.current = true;
     setVisibleMessageCount(INITIAL_VISIBLE_MESSAGES);
     topLoadLockRef.current = false;
@@ -673,7 +682,7 @@ export function useChatSessionState({
     const tick = (now: number) => {
       rafId = 0;
       if (!pendingInitialScrollRef.current || scrollContainerRef.current !== container) return;
-      if (searchScrollActiveRef.current || pendingScrollRestoreRef.current || isLoadingMoreRef.current) {
+      if (searchScrollActiveRef.current || pendingScrollRestoreRef.current || paginationRef.current) {
         release();
         return;
       }
@@ -739,6 +748,8 @@ export function useChatSessionState({
       setHasMoreMessages(false);
       setTotalMessages(0);
       setTokenBudget(null);
+      initialReadRef.current = null;
+      setIsLoadingSessionMessages(false);
       lastLoadedSessionKeyRef.current = null;
       return;
     }
@@ -751,6 +762,7 @@ export function useChatSessionState({
     const selectedSessionId = selectedSession.id;
     const sessionKey = `${selectedSessionId}:${selectedProject.projectId}`;
 
+    if (initialReadRef.current?.key === sessionKey) return;
     const existingSlot = sessionStore.getSessionSlot(selectedSessionId);
     const isCurrentHydratedSession =
       lastLoadedSessionKeyRef.current === sessionKey
@@ -793,15 +805,19 @@ export function useChatSessionState({
     lastLoadedSessionKeyRef.current = sessionKey;
 
     // Fetch from server → store updates → chatMessages re-derives automatically
+    const read = { key: sessionKey };
+    initialReadRef.current = read;
     setIsLoadingSessionMessages(true);
     sessionStore.fetchFromServer(selectedSessionId, {
       limit: SESSION_MESSAGES_PAGE_SIZE,
       offset: 0,
       canRequest: () => (
         isActiveRef.current
+        && initialReadRef.current === read
         && activeSessionIdRef.current === selectedSessionId
       ),
     }).then(slot => {
+      if (initialReadRef.current !== read) return;
       if (slot) {
         setHasMoreMessages(slot.hasMore);
         setTotalMessages(slot.total);
@@ -810,8 +826,11 @@ export function useChatSessionState({
           setTokenBudget((slot.tokenUsage as Record<string, unknown> | null) ?? null);
         }
       }
-      setIsLoadingSessionMessages(false);
-    }).catch(() => {
+    }).catch((error) => {
+      console.error('Failed to load session messages:', error);
+    }).finally(() => {
+      if (initialReadRef.current !== read) return;
+      initialReadRef.current = null;
       setIsLoadingSessionMessages(false);
     });
   }, [
@@ -997,14 +1016,15 @@ export function useChatSessionState({
       setTokenBudget(null);
       return;
     }
+    let cancelled = false;
     const fetchInitialTokenUsage = async () => {
       try {
         // The provider module resolves storage and provider details from the session id.
         const response = await api.providers.sessionTokenUsage(selectedSession.id);
         if (response.ok) {
           const payload = await response.json();
-          setTokenBudget(payload.data ?? null);
-        } else {
+          if (!cancelled) setTokenBudget(payload.data ?? null);
+        } else if (!cancelled) {
           setTokenBudget(null);
         }
       } catch (error) {
@@ -1012,6 +1032,7 @@ export function useChatSessionState({
       }
     };
     fetchInitialTokenUsage();
+    return () => { cancelled = true; };
   }, [selectedSession?.id]);
 
   const visibleMessages = useMemo(() => {
@@ -1034,7 +1055,7 @@ export function useChatSessionState({
   useEffect(() => {
     if (!isActive) return;
     if (!scrollContainerRef.current || chatMessages.length === 0) return;
-    if (isLoadingMoreRef.current || isLoadingMoreMessages || pendingScrollRestoreRef.current) return;
+    if (paginationRef.current || isLoadingMoreMessages || pendingScrollRestoreRef.current) return;
     if (searchScrollActiveRef.current) return;
 
     if (!isUserScrolledUp) {
@@ -1063,7 +1084,9 @@ export function useChatSessionState({
     if (isLoadingAllMessages) return;
     const requestSessionId = selectedSession.id;
     allMessagesLoadedRef.current = true;
-    isLoadingMoreRef.current = true;
+    const request = Symbol();
+    paginationRef.current = request;
+    setIsLoadingMoreMessages(false);
     setIsLoadingAllMessages(true);
     setShowLoadAllOverlay(true);
     if (loadAllOverlayTimerRef.current) {
@@ -1080,11 +1103,12 @@ export function useChatSessionState({
         offset: 0,
         canRequest: () => (
           isActiveRef.current
+          && paginationRef.current === request
           && activeSessionIdRef.current === requestSessionId
         ),
       });
 
-      if (currentSessionId !== requestSessionId) return;
+      if (paginationRef.current !== request || activeSessionIdRef.current !== requestSessionId) return;
 
       if (slot) {
         if (scrollRestoreState) {
@@ -1109,14 +1133,17 @@ export function useChatSessionState({
         setShowLoadAllOverlay(false);
       }
     } catch (error) {
+      if (paginationRef.current !== request) return;
       console.error('Error loading all messages:', error);
       allMessagesLoadedRef.current = false;
       setShowLoadAllOverlay(false);
     } finally {
-      isLoadingMoreRef.current = false;
-      setIsLoadingAllMessages(false);
+      if (paginationRef.current === request) {
+        paginationRef.current = null;
+        setIsLoadingAllMessages(false);
+      }
     }
-  }, [isActive, selectedSession, selectedProject, isLoadingAllMessages, currentSessionId, sessionStore]);
+  }, [isActive, selectedSession, selectedProject, isLoadingAllMessages, sessionStore]);
 
   /**
    * Fetches the whole transcript into the store and returns it, without
