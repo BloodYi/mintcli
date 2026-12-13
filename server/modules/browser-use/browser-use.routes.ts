@@ -141,6 +141,58 @@ router.post('/sessions/:sessionId/stop', async (req, res) => {
   }
 });
 
+router.post('/sessions/:sessionId/control', async (req, res) => {
+  try {
+    const mode = req.body?.mode === 'user' ? 'user' : 'agent';
+    const session = await browserUseService.setControlMode(readParam(req.params.sessionId), mode);
+    res.json({ success: true, data: { session } });
+  } catch (error) {
+    sendError(
+      res,
+      400,
+      'BROWSER_USE_CONTROL_FAILED',
+      'Failed to switch browser control mode.',
+      error instanceof Error ? error.message : undefined,
+    );
+  }
+});
+
+router.post('/sessions/:sessionId/interact', async (req, res) => {
+  try {
+    const session = await browserUseService.userInteract(
+      readParam(req.params.sessionId),
+      (req.body ?? {}) as Parameters<typeof browserUseService.userInteract>[1],
+    );
+    res.json({ success: true, data: { session } });
+  } catch (error) {
+    sendError(
+      res,
+      400,
+      'BROWSER_USE_INTERACT_FAILED',
+      'Failed to forward user interaction to browser.',
+      error instanceof Error ? error.message : undefined,
+    );
+  }
+});
+
+router.post('/sessions/:sessionId/pick-element', async (req, res) => {
+  try {
+    const picked = await browserUseService.pickElementOrRegion(
+      readParam(req.params.sessionId),
+      (req.body ?? {}) as Parameters<typeof browserUseService.pickElementOrRegion>[1],
+    );
+    res.json({ success: true, data: picked });
+  } catch (error) {
+    sendError(
+      res,
+      400,
+      'BROWSER_USE_PICK_FAILED',
+      'Failed to inspect browser element or region.',
+      error instanceof Error ? error.message : undefined,
+    );
+  }
+});
+
 router.delete('/sessions/:sessionId', async (req, res) => {
   try {
     const result = await browserUseService.deleteSession(readParam(req.params.sessionId));

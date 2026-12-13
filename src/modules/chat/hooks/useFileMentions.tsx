@@ -16,6 +16,10 @@ export type MentionableFile = {
   name: string;
   path: string;
   relativePath?: string;
+  /** Categorizes enhanced `@` references while keeping plain file mentions unchanged. */
+  kind?: 'file' | 'thread' | 'project';
+  /** Optional text inserted instead of `path` when selected (e.g. session reference token). */
+  insertText?: string;
 };
 
 type UseFileMentionsOptions = {
@@ -57,6 +61,8 @@ const haveSameFiles = (left: MentionableFile[], right: MentionableFile[]) =>
 export function useFileMentions({ selectedProject, input, setInput, textareaRef }: UseFileMentionsOptions) {
   const projectId = selectedProject?.projectId;
   const [fileList, setFileList] = useState<MentionableFile[]>([]);
+  const [threadList, setThreadList] = useState<MentionableFile[]>([]);
+  const [projectList, setProjectList] = useState<MentionableFile[]>([]);
   const [fileMentions, setFileMentions] = useState<string[]>([]);
   const [filteredFiles, setFilteredFiles] = useState<MentionableFile[]>([]);
   const [showFileDropdown, setShowFileDropdown] = useState(false);
@@ -156,16 +162,80 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
     setShowFileDropdown(true);
     setSelectedFileIndex(-1);
 
+    const lowerQuery = textAfterAt.toLowerCase();
+
+    // Enhanced `@thread:` / `@session:` context reference (reference-only, never dumps transcript)
+    if (lowerQuery.startsWith('thread:') || lowerQuery.startsWith('session:')) {
+      const subQuery = lowerQuery.slice(lowerQuery.indexOf(':') + 1);
+      if (threadList.length === 0 && projectId && typeof api.projectSessions === 'function') {
+        void api.projectSessions(projectId, { limit: 20, offset: 0 })
+          .then(async (res) => {
+            if (!res.ok) return;
+            const json = (await res.json()) as { sessions?: Array<{ id: string; summary?: string; title?: string; name?: string }> };
+            const rows = Array.isArray(json.sessions) ? json.sessions : [];
+            setThreadList(
+              rows.map((row) => {
+                const label = (row.summary || row.title || row.name || row.id).trim();
+                return {
+                  name: label,
+                  path: `thread:${row.id}`,
+                  kind: 'thread' as const,
+                  insertText: `[Session: "${label.replace(/"/g, "'")}" (id: ${row.id})]`,
+                };
+              }),
+            );
+          })
+          .catch(() => undefined);
+      }
+      const matches = threadList
+        .filter((item) => !subQuery || item.name.toLowerCase().includes(subQuery) || item.path.toLowerCase().includes(subQuery))
+        .slice(0, 10);
+      setFilteredFiles(matches);
+      return;
+    }
+
+    // Enhanced `@project:` context reference (inserts another workspace project's absolute path)
+    if (lowerQuery.startsWith('project:')) {
+      const subQuery = lowerQuery.slice(lowerQuery.indexOf(':') + 1);
+      if (projectList.length === 0 && typeof api.projects === 'function') {
+        void api.projects()
+          .then(async (res) => {
+            if (!res.ok) return;
+            const rows = (await res.json()) as Array<{ projectId?: string; displayName?: string; fullPath?: string; path?: string }>;
+            if (!Array.isArray(rows)) return;
+            setProjectList(
+              rows
+                .filter((row) => Boolean(row.fullPath || row.path))
+                .map((row) => {
+                  const absPath = row.fullPath || row.path || '';
+                  return {
+                    name: row.displayName || absPath.split('/').pop() || absPath,
+                    path: absPath,
+                    kind: 'project' as const,
+                    insertText: absPath,
+                  };
+                }),
+            );
+          })
+          .catch(() => undefined);
+      }
+      const matches = projectList
+        .filter((item) => !subQuery || item.name.toLowerCase().includes(subQuery) || item.path.toLowerCase().includes(subQuery))
+        .slice(0, 10);
+      setFilteredFiles(matches);
+      return;
+    }
+
     const matchingFiles = fileList
       .filter(
         (file) =>
-          file.name.toLowerCase().includes(textAfterAt.toLowerCase()) ||
-          file.path.toLowerCase().includes(textAfterAt.toLowerCase()),
+          file.name.toLowerCase().includes(lowerQuery) ||
+          file.path.toLowerCase().includes(lowerQuery),
       )
       .slice(0, 10);
 
     setFilteredFiles(matchingFiles);
-  }, [input, cursorPosition, fileList]);
+  }, [input, cursorPosition, fileList, projectId, projectList, threadList]);
 
   const activeFileMentions = useMemo(() => {
     if (!input || fileMentions.length === 0) {
@@ -224,9 +294,10 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
       const textAfterAtQuery = input.slice(atSymbolPosition);
       const spaceIndex = textAfterAtQuery.indexOf(' ');
       const textAfterQuery = spaceIndex !== -1 ? textAfterAtQuery.slice(spaceIndex) : '';
+      const token = file.insertText ?? file.path;
 
-      const newInput = `${textBeforeAt}${file.path} ${textAfterQuery}`;
-      const newCursorPosition = textBeforeAt.length + file.path.length + 1;
+      const newInput = `${textBeforeAt}${token} ${textAfterQuery}`;
+      const newCursorPosition = textBeforeAt.length + token.length + 1;
 
       if (textareaRef.current && !textareaRef.current.matches(':focus')) {
         textareaRef.current.focus();
@@ -235,7 +306,7 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
       setInput(newInput);
       setCursorPosition(newCursorPosition);
       setFileMentions((previousMentions) =>
-        previousMentions.includes(file.path) ? previousMentions : [...previousMentions, file.path],
+        previousMentions.includes(token) ? previousMentions : [...previousMentions, token],
       );
 
       setShowFileDropdown(false);

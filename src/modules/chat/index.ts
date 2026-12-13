@@ -7,3 +7,7 @@ export { MarkdownVideo } from '@/modules/chat/transcript/MarkdownVideo';
 export { createRehypeDeduplicateMediaPreviews, isImagePath, isVideoPath } from '@/modules/chat/transcript/markdownMedia';
 export { ThinkingTranslateBlock } from '@/modules/chat/transcript/ThinkingTranslateBlock';
 export { getClaudeSettings } from '@/modules/chat/utils/chatStorage';
+export { default as GuestSessionView } from '@/modules/chat/guest/GuestSessionView';
+export { default as GuestShareModal } from '@/modules/chat/guest/GuestShareModal';
+export { default as ProviderHandoffModal } from '@/modules/chat/handoff/ProviderHandoffModal';
+export type { SessionTreeRelation } from '@/modules/chat/orchestrator/types';

@@ -239,3 +239,34 @@ it('separates embedded mobile Codex reset controls into their own wrapping row w
   expect(within(toggleBtn).getByText('team')).toBeTruthy();
   expect(within(toggleBtn).getByText('剩余额度')).toBeTruthy();
 });
+
+it('auto-folds floating desktop quota while a side drawer opens without overwriting saved preference and adapts right spacing', async () => {
+  vi.mocked(api.agentConnections.quota).mockResolvedValue(Response.json({
+    connectionId: 'codex:pc',
+    planType: 'Pro',
+    windows: [
+      { bucket: 'codex', minutes: 300, remainingPercent: 82, resetsAt: null },
+      { bucket: 'codex', minutes: 10080, remainingPercent: 64, resetsAt: null },
+    ],
+  }));
+
+  const view = render(<AccountQuota id="codex:pc" floating reserveRightSlot={false} />);
+  const card = await screen.findByRole('region', { name: '当前账号额度' });
+  expect(card.className).toContain('right-4');
+  expect(card.className).toContain('z-20');
+  expect(card.className).toContain('overflow-y-auto');
+
+  // Opening a side drawer temporarily folds the floating card into the compact pill while reserving right space when messages exist.
+  view.rerender(<AccountQuota id="codex:pc" floating compactOnOverlay reserveRightSlot />);
+  const pill = screen.getByRole('button', { name: '展开账号额度' });
+  expect(pill.className).toContain('right-[4.25rem]');
+  expect(localStorage.getItem('account-quota-collapsed')).toBeNull();
+
+  // Clicking the pill while the drawer is open still lets the user inspect the card on demand.
+  fireEvent.click(pill);
+  expect(screen.getByRole('region', { name: '当前账号额度' })).toBeTruthy();
+
+  // Closing the drawer keeps the user's preference intact.
+  view.rerender(<AccountQuota id="codex:pc" floating compactOnOverlay={false} reserveRightSlot />);
+  expect(screen.getByRole('region', { name: '当前账号额度' })).toBeTruthy();
+});

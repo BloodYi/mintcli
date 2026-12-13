@@ -12,6 +12,8 @@ import { parseGitLogWithStats, parseGitStatusOutput } from './git-parsing.servic
 import { checkpoint } from './checkpoints.service.js';
 import { deleteLocalBranch } from './git-branch.service.js';
 import { getBranchDiffForFile, listBranchDiffFiles } from './git-branch-diff.service.js';
+import { turnCheckpointsService } from './turn-checkpoints.service.js';
+import { textGenerationService } from '@/modules/text-generation/index.js';
 
 type GitProcessResult = {
   stdout: string;
@@ -486,6 +488,42 @@ router.post('/checkpoints', async (req, res) => {
     res.json(await checkpoint(await getActualProjectPath(project), action, id));
   } catch (error) {
     res.status(409).json({ error: error instanceof Error ? error.message : 'Git 操作失败' });
+  }
+});
+
+// List automatic per-turn diffs captured for a session without touching HEAD or git stash.
+router.get('/turn-diffs', async (req, res) => {
+  const project = readQueryString(req.query.project);
+  const sessionId = readQueryString(req.query.sessionId);
+  if (!project || !sessionId) {
+    return res.status(400).json({ error: 'project and sessionId are required' });
+  }
+  try {
+    const projectPath = await getActualProjectPath(project);
+    const turns = turnCheckpointsService.listTurns(sessionId);
+    res.json({ projectPath, turns });
+  } catch (error) {
+    res.status(500).json({ error: readErrorMessage(error) });
+  }
+});
+
+// Fetch unified diff for a specific captured turn (optionally filtered to one file).
+router.get('/turn-diff', async (req, res) => {
+  const project = readQueryString(req.query.project);
+  const turnId = readQueryString(req.query.turnId);
+  const file = readQueryString(req.query.file);
+  if (!project || !turnId) {
+    return res.status(400).json({ error: 'project and turnId are required' });
+  }
+  try {
+    const projectPath = await getActualProjectPath(project);
+    const result = await turnCheckpointsService.readTurnDiff(projectPath, turnId, file || undefined);
+    if (!result) {
+      return res.status(404).json({ error: 'Turn checkpoint not found' });
+    }
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ error: readErrorMessage(error) });
   }
 });
 
@@ -1226,8 +1264,10 @@ router.post('/generate-commit-message', async (req, res) => {
     return res.status(400).json({ error: 'Project id and files are required' });
   }
 
-  // Validate provider
-  if (!['claude', 'cursor'].includes(provider)) {
+  const lightTextEnabled = textGenerationService.isTaskEnabled('commitMessage');
+
+  // Validate provider (keep strict validation unless lightweight text generation handles it)
+  if (!lightTextEnabled && !['claude', 'cursor'].includes(provider)) {
     return res.status(400).json({ error: 'provider must be "claude" or "cursor"' });
   }
 
@@ -1274,10 +1314,23 @@ router.post('/generate-commit-message', async (req, res) => {
       }
     }
 
-    // Generate commit message using AI
-    const message = await generateCommitMessageWithAI(files, diffContext, provider, projectPath);
+    // Prefer fast lightweight text generation when configured, with automatic fallback to coding agent.
+    if (lightTextEnabled) {
+      try {
+        const lightResult = await textGenerationService.generateCommitMessage(files, diffContext);
+        if (lightResult?.message) {
+          return res.json({ message: lightResult.message, source: 'light_text_gen', model: lightResult.model });
+        }
+      } catch (lightError) {
+        console.warn('[Git] Lightweight commit message generation failed, falling back to agent:', lightError);
+      }
+    }
 
-    res.json({ message });
+    const fallbackProvider = ['claude', 'cursor'].includes(provider) ? provider : 'claude';
+    // Generate commit message using AI
+    const message = await generateCommitMessageWithAI(files, diffContext, fallbackProvider, projectPath);
+
+    res.json({ message, source: fallbackProvider });
   } catch (error) {
     console.error('Generate commit message error:', error);
     res.status(500).json({ error: readErrorMessage(error) });

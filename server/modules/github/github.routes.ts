@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import { AppError, asyncHandler } from '@/shared/index.js';
+import { createApiSuccessResponse } from '@/shared/utils.js';
 import { githubService } from './github.service.js';
+import { listRepoPullRequests, prWatchService } from './pr-watch.service.js';
+import { prReviewGuideService } from './pr-review-guide.service.js';
 
 /** Used by the server entrypoint to mount per-user login and explicit project uploads. */
 export function createGithubRouter(service = githubService) {
@@ -27,6 +30,50 @@ export function createGithubRouter(service = githubService) {
     if (typeof expectedHead !== 'string' || !/^[a-f0-9]{40,64}$/.test(expectedHead) || typeof expectedBranch !== 'string' || !expectedBranch || expectedBranch.length > 255) throw new AppError('请刷新项目信息后重试。', { code: 'GITHUB_SNAPSHOT_REQUIRED', statusCode: 400 });
     res.json(await service.push(res.locals.userId, projectId(req.body?.project), expectedHead, expectedBranch));
   }));
+
+  router.get('/prs', asyncHandler(async (req, res) => {
+    const projectPath = typeof req.query.projectPath === 'string' ? req.query.projectPath.trim() : '';
+    if (!projectPath) throw new AppError('projectPath is required.', { code: 'PROJECT_PATH_REQUIRED', statusCode: 400 });
+    const prs = await listRepoPullRequests(projectPath);
+    res.json(createApiSuccessResponse({ prs }));
+  }));
+
+  router.get('/watches', asyncHandler(async (req, res) => {
+    const projectPath = typeof req.query.projectPath === 'string' ? req.query.projectPath.trim() : undefined;
+    res.json(createApiSuccessResponse({ watches: prWatchService.listWatches(projectPath) }));
+  }));
+
+  router.post('/watches', asyncHandler(async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const watch = await prWatchService.startWatch({
+      sessionId: typeof body.sessionId === 'string' ? body.sessionId.trim() : '',
+      projectPath: typeof body.projectPath === 'string' ? body.projectPath.trim() : '',
+      prNumber: Number(body.prNumber),
+      pollIntervalSec: body.pollIntervalSec !== undefined ? Number(body.pollIntervalSec) : undefined,
+      maxCommentWakes: body.maxCommentWakes !== undefined ? Number(body.maxCommentWakes) : undefined,
+    });
+    res.status(201).json(createApiSuccessResponse({ watch }));
+  }));
+
+  router.delete('/watches/:watchId', asyncHandler(async (req, res) => {
+    const watch = prWatchService.stopWatch(String(req.params.watchId || ''));
+    res.json(createApiSuccessResponse({ watch }));
+  }));
+
+  router.post('/watches/:watchId/poll', asyncHandler(async (req, res) => {
+    const watch = await prWatchService.pollWatch(String(req.params.watchId || ''));
+    res.json(createApiSuccessResponse({ watch }));
+  }));
+
+  router.post('/pr-review-guide', asyncHandler(async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const guide = await prReviewGuideService.generateGuide({
+      projectPath: typeof body.projectPath === 'string' ? body.projectPath.trim() : '',
+      prNumber: Number(body.prNumber),
+    });
+    res.json(createApiSuccessResponse({ guide }));
+  }));
+
   return router;
 }
 

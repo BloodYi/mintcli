@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { transcribeVoice } from '@/shared/api';
+import { api, transcribeVoice } from '@/shared/api';
 import type { VoiceInputState } from '@/shared/types';
 
 // Mobile-safe recording: iOS Safari 18.4+ supports webm/opus; older iOS needs mp4.
@@ -100,9 +100,23 @@ export function useVoiceInput(
           if (!res.ok) throw new Error(`transcribe ${res.status}`);
           const data = await res.json();
           if (cancelledRef.current) return;
-          const text = String(data?.text || '').trim();
-          if (text) onTranscript(text, shouldSend);
-          else onError?.('No speech detected');
+          let text = String(data?.text || '').trim();
+          if (text) {
+            try {
+              const polishedRes = await api.textGeneration.polishVoice(text);
+              if (polishedRes.ok) {
+                const polished = (await polishedRes.json()) as { text?: string; polished?: boolean };
+                if (polished.polished && polished.text?.trim()) {
+                  text = polished.text.trim();
+                }
+              }
+            } catch {
+              // Keep raw transcript if voice polish is disabled or unreachable.
+            }
+            if (!cancelledRef.current) {
+              onTranscript(text, shouldSend);
+            }
+          } else onError?.('No speech detected');
         } catch (e) {
           if (!cancelledRef.current) {
             onError?.(`Transcription failed: ${e instanceof Error ? e.message : String(e)}`);

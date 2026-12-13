@@ -1,4 +1,4 @@
-import { FileText, GitBranch, GitCompare, GitFork, History } from 'lucide-react';
+import { FileText, GitBranch, GitCompare, GitFork, GitPullRequest, History, Layers } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { GitPanelView } from '@/shared/types';
@@ -10,8 +10,12 @@ type GitViewTabsProps = {
   onChange: (view: GitPanelView) => void;
 };
 
-const TABS: { id: GitPanelView; labelKey: string; Icon: typeof FileText }[] = [
+type TabDef = { id: GitPanelView; labelKey: string; defaultLabel?: string; Icon: typeof FileText };
+
+const TABS: TabDef[] = [
   { id: 'changes', labelKey: 'git:tabs.changes', Icon: FileText },
+  { id: 'turns', labelKey: 'git:tabs.turns', defaultLabel: '本轮改动', Icon: Layers },
+  { id: 'prs', labelKey: 'git:tabs.prs', defaultLabel: 'PR 看护', Icon: GitPullRequest },
   { id: 'compare', labelKey: 'git:tabs.compare', Icon: GitCompare },
   { id: 'history', labelKey: 'git:tabs.history', Icon: History },
   { id: 'branches', labelKey: 'git:tabs.branches', Icon: GitBranch },
@@ -32,7 +36,7 @@ export default function GitViewTabs({ activeView, isHidden, changeCount, onChang
         role="tablist"
         aria-label={t('git:tabs.ariaLabel')}
       >
-        {TABS.map(({ id, labelKey, Icon }) => (
+        {TABS.map(({ id, labelKey, defaultLabel, Icon }) => (
           <button
             key={id}
             type="button"
@@ -47,7 +51,7 @@ export default function GitViewTabs({ activeView, isHidden, changeCount, onChang
           >
             <span className="flex items-center justify-center gap-2">
               <Icon className="h-4 w-4" />
-              <span>{t(labelKey)}</span>
+              <span>{defaultLabel ? t(labelKey, { defaultValue: defaultLabel }) : t(labelKey)}</span>
               {id === 'changes' && changeCount > 0 && (
                 <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-xs font-semibold text-primary">
                   {changeCount}

@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import express from 'express';
 
 import { createProject, updateProjectDisplayName } from '@/modules/projects/services/project-management.service.js';
@@ -5,7 +9,9 @@ import { createProjectCloneRouter } from '@/modules/projects/project-clone.route
 import { createPendingCloneRequests } from '@/modules/projects/services/project-clone-request.service.js';
 import { startCloneProject } from '@/modules/projects/services/project-clone.service.js';
 import { getProjectTaskMaster } from '@/modules/projects/services/projects-has-taskmaster.service.js';
-import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
+import { AppError, asyncHandler, createApiSuccessResponse, getAppDataDir } from '@/shared/utils.js';
+
+const execFileAsync = promisify(execFile);
 import { getArchivedProjectsWithSessions, getProjectSessionsPage, getProjectsWithSessions } from '@/modules/projects/services/projects-with-sessions-fetch.service.js';
 import { deleteOrArchiveProject, restoreArchivedProject } from '@/modules/projects/services/project-delete.service.js';
 import { applyLegacyStarredProjectIds, toggleProjectStar } from '@/modules/projects/services/project-star.service.js';
@@ -131,6 +137,79 @@ router.post(
           ? 'Archived project path reused successfully'
           : 'Project created successfully',
     });
+  }),
+);
+
+/**
+ * Creates a lightweight project-less Scratch workspace under
+ * `~/.mintcli/scratch/<YYYY-MM-DD>-<slug>` so users can start chatting
+ * immediately and optionally promote it to a full git project later.
+ */
+router.post(
+  '/scratch',
+  asyncHandler(async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawName = typeof body.name === 'string' ? body.name.trim() : '';
+    const datePrefix = new Date().toISOString().slice(0, 10);
+    const slug = (rawName || `scratch-${Math.random().toString(36).slice(2, 7)}`)
+      .toLowerCase()
+      .replace(/[^a-z0-9一-龥_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40) || 'chat';
+    const scratchRoot = path.join(getAppDataDir(), 'scratch');
+    const dirName = `${datePrefix}-${slug}`;
+    let scratchPath = path.join(scratchRoot, dirName);
+    let suffix = 1;
+    while (fs.existsSync(scratchPath)) {
+      scratchPath = path.join(scratchRoot, `${dirName}-${suffix}`);
+      suffix += 1;
+    }
+    fs.mkdirSync(scratchPath, { recursive: true });
+    const displayName = rawName ? `Scratch: ${rawName}` : `Scratch (${dirName})`;
+    const created = await createProject({
+      projectPath: scratchPath,
+      customName: displayName,
+    });
+    res.status(201).json({
+      success: true,
+      project: created.project,
+      scratchPath,
+      isScratch: true,
+    });
+  }),
+);
+
+/**
+ * Promotes a Scratch workspace into a real Git-tracked project (runs `git init`
+ * and optionally renames the project display name).
+ */
+router.post(
+  '/scratch/promote',
+  asyncHandler(async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
+    const projectPath = typeof body.projectPath === 'string' ? body.projectPath.trim() : '';
+    const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+    if (!projectPath || !fs.existsSync(projectPath)) {
+      throw new AppError('Valid projectPath is required to promote scratch workspace.', {
+        code: 'INVALID_SCRATCH_PATH',
+        statusCode: 400,
+      });
+    }
+    let gitInitialized = false;
+    if (!fs.existsSync(path.join(projectPath, '.git'))) {
+      await execFileAsync('git', ['init'], { cwd: projectPath, timeout: 15_000 });
+      gitInitialized = true;
+    }
+    if (projectId && displayName) {
+      updateProjectDisplayName(projectId, displayName);
+    }
+    res.json(createApiSuccessResponse({
+      projectId,
+      projectPath,
+      displayName: displayName || undefined,
+      gitInitialized,
+    }));
   }),
 );
 

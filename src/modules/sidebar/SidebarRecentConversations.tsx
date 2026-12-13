@@ -1,4 +1,4 @@
-import { Loader2, MessageSquare } from 'lucide-react';
+import { ChevronDown, ChevronRight, Loader2, MessageSquare, Network } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { TFunction } from 'i18next';
 
@@ -7,7 +7,9 @@ import { cn } from '@/shared/utils';
 import type { ProjectSession, RecentConversationListItem, SessionRowActions } from '@/shared/types';
 import { formatCompactAge } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import SessionOptions from '@/modules/sidebar/SessionOptions';
+import { useDelegatedSessionTree } from '@/modules/sidebar/hooks/useDelegatedSessionTree';
 import { usePinnedSessions } from '@/modules/sidebar/hooks/usePinnedSessions';
+import { useSessionLifecycle, type SessionLifecycleBucket } from '@/modules/sidebar/hooks/useSessionLifecycle';
 
 type SidebarRecentConversationsProps = {
   conversations: RecentConversationListItem[];
@@ -66,7 +68,38 @@ export default function SidebarRecentConversations({
   t,
 }: SidebarRecentConversationsProps) {
   const pins = usePinnedSessions();
-  const orderedConversations = [...conversations].sort((a, b) => Number(pins.has(b.sessionId)) - Number(pins.has(a.sessionId)));
+  const lifecycle = useSessionLifecycle();
+  const { childrenByParent, parentByChild, expandedParents, toggleParentExpanded } = useDelegatedSessionTree();
+  const orderedConversations = [...conversations].sort((a, b) => {
+    const aWorking = Number(sessionActions.activeSessions.has(a.sessionId));
+    const bWorking = Number(sessionActions.activeSessions.has(b.sessionId));
+    const pinDiff = Number(pins.has(b.sessionId)) - Number(pins.has(a.sessionId));
+    if (pinDiff !== 0) return pinDiff;
+    if (bWorking !== aWorking) return bWorking - aWorking;
+    return 0;
+  });
+  const conversationIds = new Set(orderedConversations.map((c) => c.sessionId));
+  const topLevelAll = orderedConversations.filter((conv) => {
+    const parentRel = parentByChild.get(conv.sessionId);
+    return !parentRel || !conversationIds.has(parentRel.parentSessionId);
+  });
+  const topLevelConversations = topLevelAll.filter((conv) => {
+    const isWorking = sessionActions.activeSessions.has(conv.sessionId);
+    const isSettled = lifecycle.isSettled(conv.sessionId);
+    const isSnoozed = lifecycle.isSnoozed(conv.sessionId);
+    switch (lifecycle.bucketFilter) {
+      case 'working':
+        return isWorking;
+      case 'active':
+        return !isWorking && !isSettled && !isSnoozed;
+      case 'settled':
+        return isSettled;
+      case 'snoozed':
+        return isSnoozed;
+      default:
+        return true;
+    }
+  });
   if (isLoading && conversations.length === 0) {
     return <RecentConversationSkeleton />;
   }
@@ -108,8 +141,36 @@ export default function SidebarRecentConversations({
         <span className="text-[10px] tabular-nums text-muted-foreground/70">{total}</span>
       </div>
 
+      <div className="mb-1.5 flex flex-wrap items-center gap-1 px-1.5">
+        {([
+          { id: 'all', label: '全部' },
+          { id: 'working', label: 'Working' },
+          { id: 'active', label: 'Active' },
+          { id: 'settled', label: 'Settled' },
+          { id: 'snoozed', label: 'Snoozed' },
+        ] as Array<{ id: SessionLifecycleBucket; label: string }>).map((bucket) => (
+          <button
+            key={bucket.id}
+            type="button"
+            onClick={() => lifecycle.setBucketFilter(bucket.id)}
+            className={cn(
+              'rounded-md px-1.5 py-0.5 text-[10px] transition-colors',
+              lifecycle.bucketFilter === bucket.id
+                ? 'bg-primary/15 font-semibold text-primary'
+                : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
+          >
+            {bucket.label}
+          </button>
+        ))}
+      </div>
+
       <div className="space-y-0.5">
-        {orderedConversations.map((conversation) => {
+        {topLevelConversations.map((conversation) => {
+          const children = childrenByParent.get(conversation.sessionId) ?? [];
+          const hasRunningChild = children.some((child) => child.status === 'running' || child.status === 'queued');
+          const isChildSelected = children.some((child) => child.childSessionId === String(selectedSession?.id ?? ''));
+          const isTreeExpanded = expandedParents.has(conversation.sessionId) || isChildSelected;
           const isSelected = String(selectedSession?.id ?? '') === conversation.sessionId;
           const age = formatCompactAge(conversation.lastActivity, currentTime);
           const hasBackgroundWork = sessionActions.backgroundSessionIds.has(conversation.sessionId);
@@ -134,7 +195,8 @@ export default function SidebarRecentConversations({
           };
 
           return (
-            <div key={conversation.sessionId} className="group relative">
+            <div key={conversation.sessionId}>
+              <div className="group relative">
               {/*
                 * Only the amber "needs attention" dot, and the spinner below. The
                 * Projects row also has a green dot for a session touched recently,
@@ -237,6 +299,42 @@ export default function SidebarRecentConversations({
                   : undefined}
                 t={t}
               />
+              </div>
+              {children.length > 0 && (
+                <div className="ml-5 border-l border-border/70 pl-2 pb-1">
+                  <button
+                    type="button"
+                    onClick={() => toggleParentExpanded(conversation.sessionId)}
+                    className="flex w-full items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                  >
+                    {isTreeExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                    <Network className="h-2.5 w-2.5 text-indigo-500" />
+                    <span>{children.length} 个子代理</span>
+                    {hasRunningChild && <span className="ml-auto h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500" />}
+                  </button>
+                  {isTreeExpanded && (
+                    <div className="mt-0.5 space-y-0.5">
+                      {children.map((child) => (
+                        <button
+                          key={child.taskId}
+                          type="button"
+                          onClick={() => onConversationSelect(conversation.projectId, child.childSessionId, child.provider)}
+                          className={cn(
+                            'flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors',
+                            String(selectedSession?.id ?? '') === child.childSessionId
+                              ? 'bg-primary/10 text-foreground'
+                              : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                          )}
+                        >
+                          <LLMProviderLogo provider={child.provider} className="h-3 w-3 shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">{child.title}</span>
+                          <span className="rounded bg-muted px-1 text-[9px] uppercase">{child.role}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

@@ -392,6 +392,19 @@ export const api = {
     logout: () => post('/api/github/logout'),
     repository: (projectId: string, signal?: AbortSignal) => get('/api/github/repository' + query({ project: projectId }), { signal }),
     push: (projectId: string, expectedHead: string, expectedBranch: string) => post('/api/github/push', { project: projectId, expectedHead, expectedBranch }),
+    listPrs: (projectPath: string) => get('/api/github/prs' + query({ projectPath })),
+    listWatches: (projectPath?: string) => get('/api/github/watches' + (projectPath ? query({ projectPath }) : '')),
+    startWatch: (payload: {
+      sessionId: string;
+      projectPath: string;
+      prNumber: number;
+      pollIntervalSec?: number;
+      maxCommentWakes?: number;
+    }) => post('/api/github/watches', payload),
+    stopWatch: (watchId: string) => del(`/api/github/watches/${encodeURIComponent(watchId)}`),
+    pollWatch: (watchId: string) => post(`/api/github/watches/${encodeURIComponent(watchId)}/poll`, {}),
+    generateReviewGuide: (payload: { projectPath: string; prNumber: number }) =>
+      post('/api/github/pr-review-guide', payload),
   },
   accessRoutes: {
     status: (signal?: AbortSignal) => get('/api/access-routes', { signal }),
@@ -590,6 +603,22 @@ export const api = {
     create: (body: { sessionId: string; content: string; scheduledFor: string; options?: unknown }) =>
       post('/api/scheduled-messages', body),
     cancel: (id: string) => del(`/api/scheduled-messages/${encodeURIComponent(id)}`),
+    usageLimitRecoveryState: (sessionId: string) =>
+      get(`/api/scheduled-messages/usage-limit-recovery/${encodeURIComponent(sessionId)}`),
+    usageLimitRecoveryAction: (body: {
+      sessionId: string;
+      mode: 'auto_resume' | 'snooze' | 'clear_snooze';
+      resetAt?: string;
+      prompt?: string;
+      options?: Record<string, unknown>;
+      runKey?: string;
+      failedAtMs?: number;
+    }) => post('/api/scheduled-messages/usage-limit-recovery', body),
+    idleCompactionConfig: () => get('/api/scheduled-messages/idle-compaction/config'),
+    updateIdleCompactionConfig: (patch: Record<string, unknown>) =>
+      put('/api/scheduled-messages/idle-compaction/config', patch),
+    idleCompactionHint: (sessionId: string) =>
+      get(`/api/scheduled-messages/idle-compaction/session/${encodeURIComponent(sessionId)}`),
   },
 
   // Workspace file tree
@@ -682,6 +711,10 @@ export const api = {
       post('/api/git/revert-local-commit', { project: projectId }),
     generateCommitMessage: (projectId: string, files: string[], provider: string) =>
       post('/api/git/generate-commit-message', { project: projectId, files, provider }),
+    turnDiffs: (projectId: string, sessionId: string, options: ApiRequestOptions = {}) =>
+      get(`/api/git/turn-diffs${query({ project: projectId, sessionId })}`, options),
+    turnDiff: (projectId: string, turnId: string, file?: string, options: ApiRequestOptions = {}) =>
+      get(`/api/git/turn-diff${query({ project: projectId, turnId, file })}`, options),
   },
 
   worktrees: {
@@ -905,6 +938,12 @@ export const api = {
     stopSession: (sessionId: string) => post(`/api/browser-use/sessions/${sessionId}/stop`),
     deleteSession: (sessionId: string) => del(`/api/browser-use/sessions/${sessionId}`),
     installRuntime: () => post('/api/browser-use/runtime/install'),
+    setControl: (sessionId: string, mode: 'agent' | 'user') =>
+      post(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}/control`, { mode }),
+    interact: (sessionId: string, payload: Record<string, unknown>) =>
+      post(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}/interact`, payload),
+    pickElement: (sessionId: string, payload: Record<string, unknown>) =>
+      post(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}/pick-element`, payload),
   },
 
   voice: {
@@ -916,6 +955,155 @@ export const api = {
         body: formData,
       }),
     tts: (text: string, options: ApiRequestOptions = {}) => post('/api/voice/tts', { text }, options),
+  },
+
+  textGeneration: {
+    getConfig: () => get('/api/text-generation/config'),
+    updateConfig: (patch: Record<string, unknown>) => put('/api/text-generation/config', patch),
+    test: (patch?: Record<string, unknown>) => post('/api/text-generation/test', patch ?? {}),
+    generateSessionTitle: (payload: { sessionId?: string; transcriptExcerpt?: string; apply?: boolean }) =>
+      post('/api/text-generation/session-title', payload),
+    polishVoice: (text: string) => post('/api/text-generation/polish-voice', { text }),
+    sideChat: (payload: {
+      sessionId?: string | null;
+      provider?: string;
+      quotedText?: string;
+      history: Array<{ role: 'user' | 'assistant'; content: string }>;
+      message: string;
+    }) => post('/api/text-generation/side-chat', payload),
+  },
+
+  orchestrator: {
+    getConfig: () => get('/api/orchestrator/config'),
+    updateConfig: (patch: Record<string, unknown>) => put('/api/orchestrator/config', patch),
+    getCapabilities: () => get('/api/orchestrator/capabilities'),
+    getRelations: (limit = 200) => get(`/api/orchestrator/relations?limit=${encodeURIComponent(String(limit))}`),
+    getSessionTasks: (sessionId: string) =>
+      get(`/api/orchestrator/sessions/${encodeURIComponent(sessionId)}/tasks`),
+    createTask: (payload: {
+      parentSessionId: string;
+      parentPermissionMode?: string;
+      provider?: string;
+      connectionId?: string;
+      task: string;
+      title?: string;
+      model?: string;
+      effort?: string;
+      role?: string;
+      isolation?: 'shared' | 'worktree';
+      mode?: 'async' | 'wait';
+      permissionMode?: string;
+    }) => post('/api/orchestrator/tasks', payload),
+    sendTaskMessage: (taskId: string, message: string) =>
+      post(`/api/orchestrator/tasks/${encodeURIComponent(taskId)}/send`, { message }),
+    cancelTask: (taskId: string, reason?: string) =>
+      post(`/api/orchestrator/tasks/${encodeURIComponent(taskId)}/cancel`, { reason }),
+    answerQuestion: (taskId: string, payload: {
+      requestId: string;
+      answers?: Record<string, string>;
+      answerText?: string;
+      allow?: boolean;
+      message?: string;
+    }) => post(`/api/orchestrator/tasks/${encodeURIComponent(taskId)}/answer-question`, payload),
+    syncMcp: (register: boolean) => post('/api/orchestrator/sync-mcp', { register }),
+    multiLaunch: (payload: {
+      projectPath: string;
+      prompt: string;
+      isolation?: 'shared' | 'worktree';
+      targets: Array<{ provider?: string; connectionId?: string; model?: string; effort?: string; permissionMode?: string }>;
+    }) => post('/api/orchestrator/multi-launch', payload),
+  },
+
+  projectConfig: {
+    getConfig: (projectPath: string) =>
+      get(`/api/project-config/config?projectPath=${encodeURIComponent(projectPath)}`),
+    runScript: (payload: { projectPath: string; scriptName: string; async?: boolean }) =>
+      post('/api/project-config/run-script', payload),
+    settle: (projectPath: string) => post('/api/project-config/settle', { projectPath }),
+    listPorts: (projectPath?: string) =>
+      get(projectPath
+        ? `/api/project-config/ports?projectPath=${encodeURIComponent(projectPath)}`
+        : '/api/project-config/ports'),
+    stopPort: (pid: number, projectPath?: string) =>
+      post(`/api/project-config/ports/${encodeURIComponent(String(pid))}/stop`, { projectPath }),
+  },
+
+  handoff: {
+    preview: (payload: {
+      sourceSessionId: string;
+      targetProvider: string;
+      tokenBudget?: number;
+      nextPrompt?: string;
+    }) => post('/api/handoff/preview', payload),
+    execute: (payload: {
+      sourceSessionId: string;
+      targetProvider: string;
+      targetConnectionId?: string;
+      targetModel?: string;
+      targetEffort?: string;
+      permissionMode?: string;
+      tokenBudget?: number;
+      nextPrompt?: string;
+      dispatchNow?: boolean;
+    }) => post('/api/handoff/execute', payload),
+    getLineage: (sessionId: string) => get(`/api/handoff/lineage/${encodeURIComponent(sessionId)}`),
+  },
+
+  goals: {
+    get: (sessionId: string) => get(`/api/scheduled-messages/goals/${encodeURIComponent(sessionId)}`),
+    update: (sessionId: string, payload: {
+      action?: 'set' | 'pause' | 'resume' | 'clear';
+      criteria?: string;
+      maxIterations?: number;
+    }) => post(`/api/scheduled-messages/goals/${encodeURIComponent(sessionId)}`, payload),
+  },
+
+  scratch: {
+    create: (name?: string) => post('/api/projects/scratch', { name }),
+    promote: (payload: { projectId?: string; projectPath: string; displayName?: string }) =>
+      post('/api/projects/scratch/promote', payload),
+  },
+
+  secrets: {
+    listPending: (sessionId: string) => get(`/api/secrets/pending/${encodeURIComponent(sessionId)}`),
+    submit: (requestId: string, value: string) =>
+      post(`/api/secrets/${encodeURIComponent(requestId)}/submit`, { value }),
+    cancel: (requestId: string) => post(`/api/secrets/${encodeURIComponent(requestId)}/cancel`, {}),
+  },
+
+  guestLinks: {
+    listForSession: (sessionId: string) => get(`/api/guest-links/session/${encodeURIComponent(sessionId)}`),
+    create: (payload: { sessionId: string; ttlHours?: number; allowProposals?: boolean }) =>
+      post('/api/guest-links', payload),
+    revoke: (token: string) => del(`/api/guest-links/${encodeURIComponent(token)}`),
+    approveProposal: (proposalId: string) =>
+      post(`/api/guest-links/proposals/${encodeURIComponent(proposalId)}/approve`, {}),
+    rejectProposal: (proposalId: string) =>
+      post(`/api/guest-links/proposals/${encodeURIComponent(proposalId)}/reject`, {}),
+  },
+
+  acp: {
+    listAgents: (probe = true) => get(`/api/acp/agents?probe=${probe ? '1' : '0'}`),
+    upsertAgent: (payload: {
+      id?: string;
+      name: string;
+      command: string;
+      args?: string[];
+      description?: string;
+      enabled?: boolean;
+    }) => post('/api/acp/agents', payload),
+    removeAgent: (agentId: string) => del(`/api/acp/agents/${encodeURIComponent(agentId)}`),
+    run: (payload: { agentId: string; cwd?: string; prompt: string; autoApprovePermissions?: boolean }) =>
+      post('/api/acp/run', payload),
+    resolvePermission: (requestId: string, allow: boolean) =>
+      post(`/api/acp/permissions/${encodeURIComponent(requestId)}`, { allow }),
+  },
+
+  externalMcp: {
+    listWebhooks: () => get('/api/external-mcp/webhooks'),
+    registerWebhook: (payload: { url: string; events?: string[]; secret?: string }) =>
+      post('/api/external-mcp/webhooks', payload),
+    deleteWebhook: (id: string) => del(`/api/external-mcp/webhooks/${encodeURIComponent(id)}`),
   },
 
   system: {

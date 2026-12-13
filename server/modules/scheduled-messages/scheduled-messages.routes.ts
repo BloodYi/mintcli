@@ -3,7 +3,11 @@ import type { Request, Response } from 'express';
 
 import { diagnostics } from '@/modules/cli/index.js';
 import { getDatabasePath } from '@/modules/database/index.js';
+import { providerRuntimeService } from '@/modules/providers/index.js';
 import { scheduledMessagesService } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
+import { idleCompactionService } from '@/modules/scheduled-messages/services/idle-compaction.service.js';
+import { goalLoopService } from '@/modules/scheduled-messages/services/goal-loop.service.js';
+import { usageLimitRecoveryService } from '@/modules/scheduled-messages/services/usage-limit-recovery.service.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
 type AuthenticatedRequest = Request & { user?: { id?: number | string } };
@@ -65,6 +69,110 @@ router.get('/diagnostics', asyncHandler(async (_req: Request, res: Response) => 
 
 router.get('/history', asyncHandler(async (req: Request, res: Response) => {
   res.json(createApiSuccessResponse(scheduledMessagesService.history(readUserId(req))));
+}));
+
+router.get('/usage-limit-recovery/:sessionId', asyncHandler(async (req: Request, res: Response) => {
+  const state = usageLimitRecoveryService.getSessionRecoveryState(
+    readUserId(req),
+    readString(req.params.sessionId, 'sessionId'),
+  );
+  res.json(createApiSuccessResponse(state));
+}));
+
+router.post('/usage-limit-recovery', asyncHandler(async (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const userId = readUserId(req);
+  const sessionId = readString(body.sessionId, 'sessionId');
+  const mode = readString(body.mode, 'mode');
+
+  if (mode === 'auto_resume') {
+    const resetAt = readString(body.resetAt, 'resetAt');
+    const result = usageLimitRecoveryService.armAutoResume({
+      userId,
+      sessionId,
+      resetAt,
+      prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+      options: body.options && typeof body.options === 'object' && !Array.isArray(body.options)
+        ? (body.options as Record<string, unknown>)
+        : undefined,
+      runKey: typeof body.runKey === 'string' ? body.runKey : undefined,
+      failedAtMs: typeof body.failedAtMs === 'number' ? body.failedAtMs : undefined,
+    });
+    res.status(result.deduplicated ? 200 : 201).json(createApiSuccessResponse(result));
+    return;
+  }
+
+  if (mode === 'snooze') {
+    const resetAt = readString(body.resetAt, 'resetAt');
+    const snooze = usageLimitRecoveryService.snoozeUntilReset({
+      userId,
+      sessionId,
+      resetAt,
+      reason: typeof body.reason === 'string' ? body.reason : undefined,
+    });
+    res.json(createApiSuccessResponse({ snooze }));
+    return;
+  }
+
+  if (mode === 'clear_snooze') {
+    const cleared = usageLimitRecoveryService.clearSnooze(userId, sessionId);
+    res.json(createApiSuccessResponse({ cleared }));
+    return;
+  }
+
+  throw new AppError('mode must be "auto_resume", "snooze", or "clear_snooze".', {
+    code: 'INVALID_RECOVERY_MODE',
+    statusCode: 400,
+  });
+}));
+
+router.get('/idle-compaction/config', asyncHandler(async (_req: Request, res: Response) => {
+  res.json(createApiSuccessResponse(idleCompactionService.getConfig()));
+}));
+
+router.put('/idle-compaction/config', asyncHandler(async (req: Request, res: Response) => {
+  const updated = idleCompactionService.updateConfig((req.body ?? {}) as Record<string, unknown>);
+  res.json(createApiSuccessResponse(updated));
+}));
+
+router.get('/idle-compaction/session/:sessionId', asyncHandler(async (req: Request, res: Response) => {
+  const hint = idleCompactionService.getSessionHint(
+    readString(req.params.sessionId, 'sessionId'),
+    providerRuntimeService,
+  );
+  res.json(createApiSuccessResponse(hint));
+}));
+
+router.get('/goals/:sessionId', asyncHandler(async (req: Request, res: Response) => {
+  const sessionId = readString(req.params.sessionId, 'sessionId');
+  res.json(createApiSuccessResponse({ goal: goalLoopService.getGoal(sessionId) }));
+}));
+
+router.post('/goals/:sessionId', asyncHandler(async (req: Request, res: Response) => {
+  const sessionId = readString(req.params.sessionId, 'sessionId');
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : 'set';
+  if (action === 'pause') {
+    res.json(createApiSuccessResponse({ goal: goalLoopService.pauseGoal(sessionId) }));
+    return;
+  }
+  if (action === 'resume') {
+    res.json(createApiSuccessResponse({ goal: goalLoopService.resumeGoal(sessionId) }));
+    return;
+  }
+  if (action === 'clear') {
+    goalLoopService.clearGoal(sessionId);
+    res.json(createApiSuccessResponse({ goal: null }));
+    return;
+  }
+  const criteria = readString(body.criteria, 'criteria');
+  const goal = goalLoopService.setGoal({
+    sessionId,
+    criteria,
+    maxIterations: body.maxIterations !== undefined ? Number(body.maxIterations) : undefined,
+    userId: readUserId(req),
+  });
+  res.status(201).json(createApiSuccessResponse({ goal }));
 }));
 
 router.post('/:id/retry', asyncHandler(async (req: Request, res: Response) => {

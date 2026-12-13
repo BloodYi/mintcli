@@ -3,6 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { useCredentialsSettings } from '@/modules/settings/hooks/useCredentialsSettings';
 import ApiKeysSection from '@/modules/settings/tabs/api-settings/sections/ApiKeysSection';
 import GithubCredentialsSection from '@/modules/settings/tabs/api-settings/sections/GithubCredentialsSection';
+import LightTextAndCompactionSection from '@/modules/settings/tabs/api-settings/sections/LightTextAndCompactionSection';
+import OrchestratorSettingsSection from '@/modules/settings/tabs/api-settings/sections/OrchestratorSettingsSection';
+import AcpAndExternalMcpSection from '@/modules/settings/tabs/api-settings/sections/AcpAndExternalMcpSection';
 import NewApiKeyAlert from '@/modules/settings/tabs/api-settings/sections/NewApiKeyAlert';
 
 /** Rendered by Settings for the "api" tab, managing mintcli API keys and GitHub credentials. */
@@ -87,6 +90,12 @@ export default function CredentialsSettingsTab() {
         onToggleGithubCredential={toggleGithubCredential}
         onDeleteGithubCredential={deleteGithubCredential}
       />
+
+      <LightTextAndCompactionSection />
+
+      <OrchestratorSettingsSection />
+
+      <AcpAndExternalMcpSection />
 
     </div>
   );

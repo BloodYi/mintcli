@@ -313,6 +313,10 @@ async function queryCodex(
       apiRelay ? apiRelay.baseUrl + '/v1' : selectedConnection.kind === 'api' ? selectedConnection.baseUrl! : 'https://chatgpt.com/backend-api/codex',
       sessionId, egressFetch(selectedConnection.kind === 'api' ? 'api:' + selectedConnection.id : 'codex', selectedConnection.env),
     );
+    const extraMcpServers =
+      options.extraMcpServers && typeof options.extraMcpServers === 'object'
+        ? (options.extraMcpServers as Record<string, { command: string; args: string[]; env?: Record<string, string> }>)
+        : null;
     codex = new Codex({
       ...(resolveManagedCli('codex') ? { codexPathOverride: resolveManagedCli('codex') } : {}),
       env: selectedConnection.kind === 'api'
@@ -323,6 +327,7 @@ async function queryCodex(
           service_tier: options.fastMode === true ? 'fast' : 'default',
           features: { fast_mode: options.fastMode === true },
         } : {}),
+        ...(extraMcpServers && Object.keys(extraMcpServers).length > 0 ? { mcp_servers: extraMcpServers } : {}),
         // Legacy id kept on purpose: Codex stores it in every session's metadata and filters history by it.
         model_provider: 'cloudcli_monitor',
         model_providers: { cloudcli_monitor: {

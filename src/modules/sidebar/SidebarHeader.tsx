@@ -1,8 +1,10 @@
-import { FolderPlus, Plus, RefreshCw, Search, X, PanelLeftClose } from 'lucide-react';
+import { useState } from 'react';
+import { FolderPlus, Plus, RefreshCw, Search, Sparkles, X, PanelLeftClose } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { AccessRoutesButton } from '@/modules/access-routes';
 
+import { api } from '@/shared/api';
 import { Button, Input } from '@/shared/ui';
 import { MINTCLI_WORDMARK_FONT_FAMILY } from '@/shared/constants';
 import type { SidebarSearchMode } from '@/shared/types';
@@ -66,6 +68,20 @@ export default function SidebarHeader({
   onCollapseSidebar,
   t,
 }: SidebarHeaderProps) {
+  const [creatingScratch, setCreatingScratch] = useState(false);
+
+  const handleCreateScratch = async () => {
+    if (creatingScratch) return;
+    setCreatingScratch(true);
+    try {
+      const res = await api.scratch.create();
+      if (res.ok) {
+        onRefresh();
+      }
+    } finally {
+      setCreatingScratch(false);
+    }
+  };
   const showSearchTools = (projectsCount > 0 || runningSessionsCount > 0 || archivedSessionsCount > 0 || isArchivedSessionsLoading) && !isLoading;
   const searchPlaceholder = searchMode === 'conversations' || searchMode === 'projects'
     ? t('search.allPlaceholder', 'Search projects and conversations...')
@@ -100,6 +116,17 @@ export default function SidebarHeader({
                   isRefreshing ? 'animate-spin' : ''
                 }`}
               />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 w-7 rounded-lg p-0 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
+              onClick={() => void handleCreateScratch()}
+              disabled={creatingScratch}
+              title="新建无项目临时 Scratch 对话（~/.mintcli/scratch）"
+              aria-label="新建临时对话"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
             </Button>
             <Button
               variant="ghost"

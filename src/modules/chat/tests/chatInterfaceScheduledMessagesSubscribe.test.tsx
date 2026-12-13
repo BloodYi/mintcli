@@ -119,3 +119,18 @@ test('switching an agy conversation to GPT keeps its session, URL and workspace 
   assert.equal(established.mock.calls[0]?.[0], 'session-a');
   assert.equal(established.mock.calls[0]?.[1].provider, 'codex');
 });
+
+test('desktop AgentConnections stays scoped inside chat-transcript-region so floating quota cannot cover right drawers', () => {
+  const view = render(
+    <MemoryRouter><ChatInterface
+      isActive
+      selectedProject={project}
+      selectedSession={session}
+      ws={null}
+      sendMessage={() => {}}
+    /></MemoryRouter>,
+  );
+  const transcriptRegion = view.getByTestId('chat-transcript-region');
+  const switcher = view.getByRole('button', { name: '切换到 GPT 账号' });
+  assert.ok(transcriptRegion.contains(switcher), 'AgentConnections must live inside chat-transcript-region');
+});

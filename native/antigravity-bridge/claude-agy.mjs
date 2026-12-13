@@ -702,12 +702,12 @@ async function run() {
   };
 
   try {
-    const hasAgyFastMcp = input.useAgyFast === true && input.agyFastMcpServers && typeof input.agyFastMcpServers === 'object' && Object.keys(input.agyFastMcpServers).length > 0;
+    const hasAgyFastMcp = input.agyFastMcpServers && typeof input.agyFastMcpServers === 'object' && Object.keys(input.agyFastMcpServers).length > 0;
     const rawExtraTools = hasAgyFastMcp && Array.isArray(input.agyFastAllowedTools)
       ? input.agyFastAllowedTools.filter(t => typeof t === 'string' && t.trim())
       : [];
     const extraAllowedTools = input.sandbox
-      ? rawExtraTools.filter(t => !t.endsWith('__*') && !t.endsWith('__run_checks'))
+      ? rawExtraTools.filter(t => !t.endsWith('__run_checks') && !(t.includes('agy-fast') && t.endsWith('__*')))
       : rawExtraTools;
     const sandboxDisallowedTools = input.sandbox && hasAgyFastMcp
       ? Object.keys(input.agyFastMcpServers).map(srv => `mcp__${srv}__run_checks`)

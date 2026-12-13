@@ -29,9 +29,17 @@ import {
 } from '@/shared/chatDrafts';
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
 import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
-import { useFileMentions } from '@/modules/chat/hooks/useFileMentions';
+import { useFileMentions, type MentionableFile as HookMentionableFile } from '@/modules/chat/hooks/useFileMentions';
 import { useInputHistory } from '@/modules/chat/hooks/useInputHistory';
 import { useSlashCommands } from '@/modules/chat/hooks/useSlashCommands';
+import { stashPromptText } from '@/modules/chat/utils/promptStashStore';
+import {
+  clearReviewComments,
+  formatReviewCommentsForPrompt,
+  removeReviewComment,
+  updateReviewComment,
+  useProjectReviewComments,
+} from '@/shared/reviewComments';
 import type { AttachmentUploadState } from '@/modules/chat/composer/ComposerAttachment';
 
 type UseChatComposerStateArgs = {
@@ -75,12 +83,11 @@ type UseChatComposerStateArgs = {
   addMessage: (msg: ChatMessage) => void;
   setIsUserScrolledUp: (isScrolledUp: boolean) => void;
   setPendingPermissionRequests: Dispatch<SetStateAction<PendingPermissionRequest[]>>;
+  /** Opens the ephemeral side-chat drawer when the user submits `/side` or `/btw`. */
+  onOpenSideChat?: (prompt: string) => void;
 };
 
-type MentionableFile = {
-  name: string;
-  path: string;
-};
+type MentionableFile = HookMentionableFile;
 
 type CommandExecutionResult = {
   type: 'builtin' | 'custom';
@@ -112,6 +119,8 @@ const createFakeSubmitEvent = () => {
 
 const MAX_ATTACHMENT_COUNT = 10;
 const MAX_ATTACHMENT_SIZE = MAX_FILE_UPLOAD_SIZE_BYTES;
+/** Pasting >=32 KiB plain text turns into a .txt attachment (Cmd/Ctrl+Shift+V forces raw paste). */
+const LARGE_PASTE_CHAR_THRESHOLD = 32 * 1024;
 
 type AttachmentUploadRecord = {
   state: AttachmentUploadState;
@@ -218,6 +227,7 @@ export function useChatComposerState({
   addMessage,
   setIsUserScrolledUp,
   setPendingPermissionRequests,
+  onOpenSideChat,
 }: UseChatComposerStateArgs) {
   const { t } = useTranslation('chat');
   // The composer text together with the chat scope it belongs to. They are one
@@ -255,8 +265,14 @@ export function useChatComposerState({
   const [attachmentUploads, setAttachmentUploads] = useState<Map<File, AttachmentUploadState>>(() => new Map());
   const [isSubmittingUpload, setIsSubmittingUpload] = useState(false);
   const [fileErrors, setFileErrors] = useState<Map<string, string>>(new Map());
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [isTextareaExpanded, setIsTextareaExpanded] = useState(false);
   const [commandModalPayload, setCommandModalPayload] = useState<CommandModalPayload | null>(null);
+  const forceRawPasteUntilRef = useRef<number>(0);
+
+  const reviewComments = useProjectReviewComments(selectedProject?.projectId);
+  const reviewCommentsRef = useRef(reviewComments);
+  reviewCommentsRef.current = reviewComments;
 
   const attachedFilesRef = useRef<File[]>(attachedFiles);
   attachedFilesRef.current = attachedFiles;
@@ -975,7 +991,27 @@ export function useChatComposerState({
         const files = Array.from(event.clipboardData.files);
         if (files.length > 0) {
           handleAttachmentFiles(files);
+          return;
         }
+      }
+
+      // Large plain-text paste (>=32 KiB) automatically converts into a .txt attachment
+      // so huge logs/JSON don't freeze the textarea. Cmd/Ctrl+Shift+V bypasses this.
+      const pastedText = event.clipboardData.getData('text/plain');
+      const allowRaw = performance.now() <= forceRawPasteUntilRef.current;
+      if (
+        !allowRaw
+        && pastedText
+        && pastedText.length >= LARGE_PASTE_CHAR_THRESHOLD
+        && selectedProjectRef.current
+      ) {
+        event.preventDefault();
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const txtFile = new File([pastedText], `pasted-text-${stamp}.txt`, { type: 'text/plain' });
+        handleAttachmentFiles([txtFile]);
+        const sizeKb = Math.max(1, Math.round(pastedText.length / 1024));
+        setPasteNotice(`已将大段粘贴文本（${sizeKb} KB）转为 .txt 附件（Cmd/Ctrl+Shift+V 可强制原样粘贴）`);
+        window.setTimeout(() => setPasteNotice(null), 5000);
       }
     },
     [handleAttachmentFiles],
@@ -1203,18 +1239,62 @@ export function useChatComposerState({
       submitOptions?: SubmitOptions,
     ) => {
       event.preventDefault();
-      const currentInput = queuedSubmission?.content ?? inputValueRef.current;
+      let currentInput = queuedSubmission?.content ?? inputValueRef.current;
       const currentAttachments = queuedSubmission?.attachments ?? attachedFiles;
       const previouslyUploadedAttachments = queuedSubmission?.uploadedAttachments ?? [];
+      const activeReviewComments = queuedSubmission ? [] : reviewCommentsRef.current;
       if (
         (
           !currentInput.trim()
+          && activeReviewComments.length === 0
           && currentAttachments.length === 0
           && previouslyUploadedAttachments.length === 0
         )
         || !selectedProject
       ) {
         return;
+      }
+
+      // Intercept `/side` and `/btw` client-side to open ephemeral Side Chat without polluting main history.
+      const trimmedCommand = currentInput.trim();
+      if (!submitOptions?.skipCommandInterception && onOpenSideChat && /^\/(?:side|btw)(?:\s|$)/i.test(trimmedCommand)) {
+        const sidePrompt = trimmedCommand.replace(/^\/(?:side|btw)\s*/i, '').trim();
+        onOpenSideChat(sidePrompt);
+        setInput('');
+        inputValueRef.current = '';
+        resetCommandMenuState();
+        setIsTextareaExpanded(false);
+        if (textareaRef.current) {
+          textareaRef.current.style.height = 'auto';
+        }
+        return;
+      }
+
+      // Intercept `/goal` commands to configure continuous goal advancement loop.
+      if (!submitOptions?.skipCommandInterception && /^\/goal(?:\s|$)/i.test(trimmedCommand)) {
+        const rest = trimmedCommand.replace(/^\/goal\s*/i, '').trim();
+        const targetSessionId = currentSessionId || selectedSession?.id || null;
+        if (targetSessionId) {
+          const lower = rest.toLowerCase();
+          if (lower === 'pause' || lower === 'resume' || lower === 'clear' || lower === 'stop' || lower === 'cancel') {
+            const action = lower === 'pause' ? 'pause' : lower === 'resume' ? 'resume' : 'clear';
+            void api.goals.update(targetSessionId, { action }).catch(() => undefined);
+            setInput('');
+            inputValueRef.current = '';
+            resetCommandMenuState();
+            setIsTextareaExpanded(false);
+            if (textareaRef.current) textareaRef.current.style.height = 'auto';
+            return;
+          }
+          if (rest && lower !== 'status') {
+            const maxMatch = /^--max[=\s]+(\d+)\s+([\s\S]+)$/i.exec(rest);
+            const maxIterations = maxMatch ? Number.parseInt(maxMatch[1], 10) : undefined;
+            const criteria = maxMatch ? maxMatch[2].trim() : rest;
+            void api.goals.update(targetSessionId, { action: 'set', criteria, maxIterations }).catch(() => undefined);
+            // Fall through with an actionable prompt so the first goal iteration starts immediately.
+            currentInput = `[Goal Loop Started]\nAcceptance Criteria: ${criteria}\n\nWork toward the acceptance criteria above, verify all checks, and include [GOAL_MET] once every criterion is verified.`;
+          }
+        }
       }
 
       // Intercept slash commands only when "/" is the first input character.
@@ -1253,7 +1333,9 @@ export function useChatComposerState({
         }
       }
 
-      const messageContent = currentInput;
+      const messageContent = activeReviewComments.length > 0
+        ? formatReviewCommentsForPrompt(activeReviewComments, currentInput)
+        : currentInput;
 
       let uploadedAttachments = previouslyUploadedAttachments;
       if (uploadedAttachments.length === 0 && currentAttachments.length > 0) {
@@ -1361,7 +1443,7 @@ export function useChatComposerState({
       const attachmentRecords = uploadedAttachments as ChatAttachment[];
       const userMessage: ChatMessage = {
         type: 'user',
-        content: currentInput,
+        content: messageContent,
         images: attachmentRecords.filter(isImageAttachment),
         files: attachmentRecords.filter((attachment) => !isImageAttachment(attachment)),
         timestamp: new Date(),
@@ -1406,7 +1488,10 @@ export function useChatComposerState({
       // message of a new chat lands in the history of the session the user is
       // navigated to. Queued drafts were recorded when they were queued; the
       // consecutive-duplicate check keeps this second call a no-op.
-      recordSentMessage(currentInput, targetSessionId);
+      recordSentMessage(currentInput || messageContent, targetSessionId);
+      if (activeReviewComments.length > 0 && selectedProject?.projectId) {
+        clearReviewComments(selectedProject.projectId);
+      }
       setInput('');
       inputValueRef.current = '';
       resetCommandMenuState();
@@ -1434,6 +1519,7 @@ export function useChatComposerState({
       isLoading,
       onSessionProcessing,
       onSessionEstablished,
+      onOpenSideChat,
       provider,
       queueMessage,
       recordSentMessage,
@@ -1657,6 +1743,30 @@ export function useChatComposerState({
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      // Track Cmd/Ctrl+Shift+V so the immediate paste event bypasses large-paste file conversion.
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'v') {
+        forceRawPasteUntilRef.current = performance.now() + 300;
+      }
+
+      // Alt+Shift+S stashes the current draft into Prompt Stash.
+      if (event.altKey && event.shiftKey && event.key.toLowerCase() === 's') {
+        if (inputValueRef.current.trim()) {
+          event.preventDefault();
+          const stashed = stashPromptText({
+            prompt: inputValueRef.current,
+            projectId: selectedProjectRef.current?.projectId,
+            projectName: selectedProjectRef.current?.displayName,
+          });
+          if (stashed.ok) {
+            setInput('');
+            inputValueRef.current = '';
+            setIsTextareaExpanded(false);
+            if (textareaRef.current) textareaRef.current.style.height = 'auto';
+          }
+        }
+        return;
+      }
+
       if (handleCommandMenuKeyDown(event)) {
         return;
       }
@@ -1698,6 +1808,7 @@ export function useChatComposerState({
       handleHistoryKeyDown,
       handleSubmit,
       sendByCtrlEnter,
+      setInput,
       showCommandMenu,
       showFileDropdown,
     ],
@@ -1830,9 +1941,48 @@ export function useChatComposerState({
     });
   }, [setInput]);
 
+  const triggerIdleCompaction = useCallback(() => {
+    setInput('/compact');
+    inputValueRef.current = '/compact';
+    window.setTimeout(() => {
+      void handleSubmitRef.current?.(createFakeSubmitEvent(), undefined, { skipCommandInterception: true });
+    }, 0);
+  }, [setInput]);
+
+  const handleRemoveReviewComment = useCallback(
+    (id: string) => {
+      if (selectedProject?.projectId) removeReviewComment(selectedProject.projectId, id);
+    },
+    [selectedProject?.projectId],
+  );
+
+  const handleUpdateReviewComment = useCallback(
+    (id: string, text: string) => {
+      if (selectedProject?.projectId) updateReviewComment(selectedProject.projectId, id, text);
+    },
+    [selectedProject?.projectId],
+  );
+
+  const handleClearReviewComments = useCallback(() => {
+    if (selectedProject?.projectId) clearReviewComments(selectedProject.projectId);
+  }, [selectedProject?.projectId]);
+
+  const replaceInputFromStash = useCallback((nextText: string) => {
+    setInput(nextText);
+    inputValueRef.current = nextText;
+    textareaRef.current?.focus();
+  }, [setInput]);
+
   return {
     input,
     setInput,
+    reviewComments,
+    handleRemoveReviewComment,
+    handleUpdateReviewComment,
+    handleClearReviewComments,
+    pasteNotice,
+    replaceInputFromStash,
+    triggerIdleCompaction,
     editingAnchorId,
     beginEditMessage,
     cancelEditMessage,

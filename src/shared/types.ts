@@ -1009,7 +1009,7 @@ export type FileOpenHandler = (filePath: string, diffInfo?: FileDiffInfo) => voi
 
 
 /** Which tab the git panel is showing (changes, compare, history, branches or worktrees), driving both the tab bar and which data its controller loads. */
-export type GitPanelView = 'changes' | 'compare' | 'history' | 'branches' | 'worktrees';
+export type GitPanelView = 'changes' | 'turns' | 'prs' | 'compare' | 'history' | 'branches' | 'worktrees';
 
 /** Single-letter git status of a changed file (M, A, D, R or U), used to pick its label and badge styling; the Changes tab groups only M/A/D/U, while R (renamed) appears in the Compare tab. */
 export type FileStatusCode = 'M' | 'A' | 'D' | 'R' | 'U';

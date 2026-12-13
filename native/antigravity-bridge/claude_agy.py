@@ -364,8 +364,9 @@ async def stream_claude_agy(
             }
             if system_append:
                 payload["systemAppend"] = system_append
-            if use_agy_fast and agy_fast_mcp_servers:
-                payload["useAgyFast"] = True
+            if agy_fast_mcp_servers:
+                if use_agy_fast:
+                    payload["useAgyFast"] = True
                 payload["agyFastMcpServers"] = agy_fast_mcp_servers
                 if agy_fast_allowed_tools:
                     payload["agyFastAllowedTools"] = list(agy_fast_allowed_tools)

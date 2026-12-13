@@ -12,6 +12,7 @@ import type { LLMProvider, LoadingProgress, MCPServerStatus, Project, ProjectSes
 import SidebarCollapsed from '@/modules/sidebar/SidebarCollapsed';
 import SidebarContent from '@/modules/sidebar/SidebarContent';
 import SidebarModals from '@/modules/sidebar/SidebarModals';
+import UndoToastBar from '@/modules/sidebar/UndoToastBar';
 
 type SidebarProps = {
   projects: Project[];
@@ -236,6 +237,7 @@ function Sidebar({
 
   return (
     <>
+        <UndoToastBar />
         <SidebarModals
           projects={projects}
         showSettings={showSettings}

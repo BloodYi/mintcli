@@ -37,6 +37,8 @@ export function AgentConnections({
   onOpenManager,
   desktopHeader = false,
   desktopSlot = null,
+  compactFloatingQuota = false,
+  reserveFloatingQuotaRight = true,
 }: {
   provider: LLMProvider;
   sessionId?: string | null;
@@ -52,6 +54,10 @@ export function AgentConnections({
    */
   desktopHeader?: boolean;
   desktopSlot?: HTMLElement | null;
+  /** Desktop chat: folds the floating quota card into its pill while a side drawer narrows the transcript. */
+  compactFloatingQuota?: boolean;
+  /** Desktop chat: reserves space on the right for the sticky transcript export button. */
+  reserveFloatingQuotaRight?: boolean;
 }) {
   // The server owns saved identities and cross-device selection; the browser receives safe metadata only.
   const [catalog, setCatalog] = useState<AgentConnectionsCatalog>({ activeId: '', connections: [] });
@@ -423,7 +429,12 @@ export function AgentConnections({
         />, desktopSlot)}
         {/* Zero-height anchor so the quota card floats over the transcript's top-right corner without taking a row. */}
         <div className="relative h-0" data-testid="agent-connections">
-          <AccountQuota id={active?.id} floating />
+          <AccountQuota
+            id={active?.id}
+            floating
+            compactOnOverlay={compactFloatingQuota}
+            reserveRightSlot={reserveFloatingQuotaRight}
+          />
         </div>
       </>
     ) : (

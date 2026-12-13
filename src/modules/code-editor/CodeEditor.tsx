@@ -2,10 +2,12 @@ import { EditorView } from '@codemirror/view';
 import { unifiedMergeView } from '@codemirror/merge';
 import type { Extension } from '@codemirror/state';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { MessageSquarePlus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { usePaletteOps } from '@/modules/command-palette';
 import { useTheme } from '@/shared/context/ThemeContext';
+import { addReviewComment, inferFenceLanguage } from '@/shared/reviewComments';
 import { useCodeEditorDocument } from '@/modules/code-editor/hooks/useCodeEditorDocument';
 import { useCodeEditorSettings } from '@/modules/code-editor/hooks/useCodeEditorSettings';
 import { useEditorKeyboardShortcuts } from '@/modules/code-editor/hooks/useEditorKeyboardShortcuts';
@@ -16,7 +18,7 @@ import { createEditorToolbarPanelExtension } from '@/modules/code-editor/utils/e
 import CodeEditorFooter from '@/modules/code-editor/CodeEditorFooter';
 import CodeEditorHeader from '@/modules/code-editor/CodeEditorHeader';
 import CodeEditorLoadingState from '@/modules/code-editor/CodeEditorLoadingState';
-import CodeEditorSurface from '@/modules/code-editor/CodeEditorSurface';
+import CodeEditorSurface, { type CodeEditorLineSelection } from '@/modules/code-editor/CodeEditorSurface';
 import CodeEditorBinaryFile from '@/modules/code-editor/CodeEditorBinaryFile';
 import CodeEditorMediaPreview from '@/modules/code-editor/CodeEditorMediaPreview';
 
@@ -49,6 +51,10 @@ export default function CodeEditor({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showDiff, setShowDiff] = useState(Boolean(file.diffInfo));
   const [markdownPreview, setMarkdownPreview] = useState(false);
+  const [lineSelection, setLineSelection] = useState<CodeEditorLineSelection | null>(null);
+  const [commentOpen, setCommentOpen] = useState(false);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [commentNotice, setCommentNotice] = useState(false);
 
   // The code editor follows the app-wide theme; it has no theme of its own.
   const { isDarkMode } = useTheme();
@@ -344,8 +350,129 @@ export default function CodeEditor({
               showLineNumbers={showLineNumbers}
               extensions={extensions}
               gotoTarget={gotoTarget}
+              onSelectionChange={setLineSelection}
             />
           </div>
+
+          {fileProjectId && (lineSelection || commentOpen || commentNotice) && !markdownPreview && (
+            <div className="border-t border-border bg-muted/30 px-3 py-1.5 text-xs">
+              {commentOpen && lineSelection ? (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-mono font-medium text-primary">
+                      批注 {file.path || file.name} (
+                      {lineSelection.startLine === lineSelection.endLine
+                        ? `L${lineSelection.startLine}`
+                        : `L${lineSelection.startLine} to L${lineSelection.endLine}`}
+                      )
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCommentOpen(false)}
+                      className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <textarea
+                    value={commentDraft}
+                    onChange={(e) => setCommentDraft(e.target.value)}
+                    rows={2}
+                    autoFocus
+                    placeholder="输入针对所选代码行的批注或改动要求… (Ctrl/Cmd+Enter 加入对话)"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && commentDraft.trim()) {
+                        e.preventDefault();
+                        const lines = content.split(/\r\n|\r|\n/).slice(lineSelection.startLine - 1, lineSelection.endLine);
+                        addReviewComment({
+                          projectId: fileProjectId,
+                          source: 'file',
+                          filePath: file.path || file.name,
+                          rangeLabel: lineSelection.startLine === lineSelection.endLine
+                            ? `L${lineSelection.startLine}`
+                            : `L${lineSelection.startLine} to L${lineSelection.endLine}`,
+                          startLine: lineSelection.startLine,
+                          endLine: lineSelection.endLine,
+                          excerpt: lines.join('\n'),
+                          fenceLanguage: inferFenceLanguage(file.path || file.name),
+                          comment: commentDraft.trim(),
+                        });
+                        setCommentDraft('');
+                        setCommentOpen(false);
+                        setCommentNotice(true);
+                        window.setTimeout(() => setCommentNotice(false), 2500);
+                      } else if (e.key === 'Escape') {
+                        setCommentOpen(false);
+                      }
+                    }}
+                    className="w-full resize-none rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
+                  />
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCommentOpen(false)}
+                      className="rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!commentDraft.trim()}
+                      onClick={() => {
+                        const lines = content.split(/\r\n|\r|\n/).slice(lineSelection.startLine - 1, lineSelection.endLine);
+                        addReviewComment({
+                          projectId: fileProjectId,
+                          source: 'file',
+                          filePath: file.path || file.name,
+                          rangeLabel: lineSelection.startLine === lineSelection.endLine
+                            ? `L${lineSelection.startLine}`
+                            : `L${lineSelection.startLine} to L${lineSelection.endLine}`,
+                          startLine: lineSelection.startLine,
+                          endLine: lineSelection.endLine,
+                          excerpt: lines.join('\n'),
+                          fenceLanguage: inferFenceLanguage(file.path || file.name),
+                          comment: commentDraft.trim(),
+                        });
+                        setCommentDraft('');
+                        setCommentOpen(false);
+                        setCommentNotice(true);
+                        window.setTimeout(() => setCommentNotice(false), 2500);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
+                    >
+                      <MessageSquarePlus className="h-3 w-3" />
+                      加入对话批注
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {commentNotice
+                      ? '已加入对话输入框批注'
+                      : lineSelection
+                        ? lineSelection.startLine === lineSelection.endLine
+                          ? `第 ${lineSelection.startLine} 行`
+                          : `已选中 L${lineSelection.startLine}–L${lineSelection.endLine}`
+                        : ''}
+                  </span>
+                  {lineSelection && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCommentNotice(false);
+                        setCommentOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20"
+                    >
+                      <MessageSquarePlus className="h-3 w-3" />
+                      批注到对话
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <CodeEditorFooter
             content={content}

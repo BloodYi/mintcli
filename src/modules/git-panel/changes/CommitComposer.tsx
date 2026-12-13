@@ -1,7 +1,8 @@
-import { Check, ChevronDown, GitCommit } from 'lucide-react';
+import { Check, ChevronDown, GitCommit, Loader2, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { api } from '@/shared/api';
 import type { ConfirmationRequest } from '@/shared/types';
 
 // Persists commit messages across unmount/remount, keyed by project path
@@ -9,8 +10,10 @@ const commitMessageCache = new Map<string, string>();
 
 type CommitComposerProps = {
   isMobile: boolean;
+  projectId?: string;
   projectPath: string;
   selectedFileCount: number;
+  selectedFilePaths?: string[];
   isHidden: boolean;
   onCommit: (message: string) => Promise<boolean>;
   onRequestConfirmation: (request: ConfirmationRequest) => void;
@@ -19,8 +22,10 @@ type CommitComposerProps = {
 /** Rendered by ChangesView to compose a commit message and commit the selected files. */
 export default function CommitComposer({
   isMobile,
+  projectId,
   projectPath,
   selectedFileCount,
+  selectedFilePaths = [],
   isHidden,
   onCommit,
   onRequestConfirmation,
@@ -38,7 +43,27 @@ export default function CommitComposer({
   };
 
   const [isCommitting, setIsCommitting] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState<string | null>(null);
   const [isCollapsed, setIsCollapsed] = useState(isMobile);
+
+  const handleGenerateMessage = async () => {
+    if (!projectId || selectedFilePaths.length === 0 || isGenerating) return;
+    setIsGenerating(true);
+    setGenerateError(null);
+    try {
+      const response = await api.git.generateCommitMessage(projectId, selectedFilePaths, 'claude');
+      const payload = (await response.json().catch(() => null)) as { message?: string; error?: string } | null;
+      if (!response.ok || !payload?.message) {
+        throw new Error(payload?.error || `HTTP ${response.status}`);
+      }
+      setCommitMessage(payload.message);
+    } catch (error) {
+      setGenerateError(error instanceof Error ? error.message : '生成失败');
+    } finally {
+      setIsGenerating(false);
+    }
+  };
 
   const handleCommit = async (message = commitMessage) => {
     const trimmedMessage = message.trim();
@@ -118,19 +143,36 @@ export default function CommitComposer({
             }}
           />
 
-          <div className="mt-2 flex items-center justify-between">
+          <div className="mt-2 flex items-center justify-between gap-2">
             <span className="text-sm text-muted-foreground">
               {t('git:composer.filesSelected', { count: selectedFileCount })}
             </span>
-            <button
-              onClick={requestCommitConfirmation}
-              disabled={!commitMessage.trim() || selectedFileCount === 0 || isCommitting}
-              className="flex items-center space-x-1 rounded-lg bg-primary px-3 py-1.5 text-sm text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Check className="h-3 w-3" />
-              <span>{isCommitting ? t('git:composer.committing') : t('git:composer.commit')}</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              {projectId && (
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateMessage()}
+                  disabled={selectedFilePaths.length === 0 || isGenerating || isCommitting}
+                  title="AI 生成提交信息（优先使用已配置的轻量文本模型）"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {isGenerating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-primary" />}
+                  <span>{isGenerating ? '生成中…' : 'AI 生成'}</span>
+                </button>
+              )}
+              <button
+                onClick={requestCommitConfirmation}
+                disabled={!commitMessage.trim() || selectedFileCount === 0 || isCommitting}
+                className="flex items-center space-x-1 rounded-lg bg-primary px-3 py-1.5 text-sm text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Check className="h-3 w-3" />
+                <span>{isCommitting ? t('git:composer.committing') : t('git:composer.commit')}</span>
+              </button>
+            </div>
           </div>
+          {generateError && (
+            <p className="mt-1.5 text-xs text-destructive">{generateError}</p>
+          )}
         </div>
       )}
     </div>

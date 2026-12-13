@@ -3,9 +3,11 @@ import { useTranslation } from 'react-i18next';
 
 import { useGitPanelController } from '@/modules/git-panel/hooks/useGitPanelController';
 import { useRevertLocalCommit } from '@/modules/git-panel/hooks/useRevertLocalCommit';
-import type { ConfirmationRequest, FileOpenHandler, GitPanelView, Project } from '@/shared/types';
+import type { ConfirmationRequest, FileOpenHandler, GitPanelView, Project, ProjectSession } from '@/shared/types';
 import { getChangedFileCount } from '@/modules/git-panel/utils/gitPanelUtils';
 import ChangesView from '@/modules/git-panel/changes/ChangesView';
+import TurnDiffsView from '@/modules/git-panel/turns/TurnDiffsView';
+import PrWatchAndGuideView from '@/modules/git-panel/prs/PrWatchAndGuideView';
 import CompareView from '@/modules/git-panel/compare/CompareView';
 import HistoryView from '@/modules/git-panel/history/HistoryView';
 import BranchesView from '@/modules/git-panel/branches/BranchesView';
@@ -17,6 +19,7 @@ import ConfirmActionModal from '@/modules/git-panel/modals/ConfirmActionModal';
 
 type GitPanelProps = {
   selectedProject: Project | null;
+  selectedSession?: ProjectSession | null;
   isMobile?: boolean;
   onFileOpen?: FileOpenHandler;
   /** Switches the app to another project — used by the Worktrees view to jump into a worktree. */
@@ -28,6 +31,7 @@ type GitPanelProps = {
 /** Exported through the git-panel barrel; the project-workspace module renders it as the source-control sidebar tab. */
 export default function GitPanel({
   selectedProject,
+  selectedSession = null,
   isMobile = false,
   onFileOpen,
   onProjectSelect,
@@ -172,6 +176,7 @@ export default function GitPanel({
             <ChangesView
               key={selectedProject.fullPath}
               isMobile={isMobile}
+              projectId={selectedProject.projectId}
               projectPath={selectedProject.fullPath}
               gitStatus={gitStatus}
               gitDiff={gitDiff}
@@ -188,6 +193,24 @@ export default function GitPanel({
               onCommitChanges={commitChanges}
               onRequestConfirmation={setConfirmAction}
               onExpandedFilesChange={setHasExpandedFiles}
+            />
+          )}
+
+          {activeView === 'turns' && (
+            <TurnDiffsView
+              projectId={selectedProject.projectId}
+              sessionId={selectedSession?.id ?? null}
+              isMobile={isMobile}
+              wrapText={wrapText}
+              onOpenFile={(filePath) => { void openFile(filePath); }}
+            />
+          )}
+
+          {activeView === 'prs' && (
+            <PrWatchAndGuideView
+              projectId={selectedProject.projectId}
+              projectPath={selectedProject.fullPath}
+              sessionId={selectedSession?.id ?? null}
             />
           )}
 

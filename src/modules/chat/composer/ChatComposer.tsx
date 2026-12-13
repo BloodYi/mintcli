@@ -10,7 +10,7 @@ import type {
   RefObject,
   TouchEvent,
 } from 'react';
-import { AlertCircleIcon, CheckCircle2Icon, PaperclipIcon, MessageSquareIcon, RotateCwIcon, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
+import { AlertCircleIcon, CheckCircle2Icon, PaperclipIcon, MessageSquareDashed, MessageSquareIcon, Network, RotateCwIcon, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
 
 import { draftSyncStatus, resolveDraftConflict, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
@@ -41,10 +41,17 @@ import { ScheduledMessageList } from '@/modules/chat/composer/ScheduledMessageLi
 import ComposerModelMenu from '@/modules/chat/composer/ComposerModelMenu';
 import { MonitorButton } from '@/modules/token-monitor';
 import ComposerPermissionMenu from '@/modules/chat/composer/ComposerPermissionMenu';
+import IdleCompactionChip from '@/modules/chat/composer/IdleCompactionChip';
+import MultiModelLaunchPopover from '@/modules/chat/composer/MultiModelLaunchPopover';
+import PromptStashControl from '@/modules/chat/composer/PromptStashControl';
+import ReviewCommentsBar from '@/modules/chat/composer/ReviewCommentsBar';
+import type { ReviewCommentItem } from '@/shared/reviewComments';
 
 type MentionableFile = {
   name: string;
   path: string;
+  kind?: 'file' | 'thread' | 'project';
+  insertText?: string;
 };
 
 type ChatComposerProps = {
@@ -133,6 +140,25 @@ type ChatComposerProps = {
   placeholder: string;
   isTextareaExpanded: boolean;
   sendByCtrlEnter?: boolean;
+  /** P0 additions: all optional for full backward compatibility with existing callers/tests. */
+  sessionId?: string | null;
+  projectId?: string;
+  projectPath?: string;
+  projectName?: string;
+  onNavigateToSession?: (sessionId: string) => void;
+  reviewComments?: ReviewCommentItem[];
+  onRemoveReviewComment?: (id: string) => void;
+  onUpdateReviewComment?: (id: string, text: string) => void;
+  onClearReviewComments?: () => void;
+  pasteNotice?: string | null;
+  onReplaceInputFromStash?: (nextText: string) => void;
+  onTriggerIdleCompaction?: () => void;
+  isSideChatOpen?: boolean;
+  onToggleSideChat?: () => void;
+  isSubagentsDrawerOpen?: boolean;
+  delegatedRunningCount?: number;
+  delegatedTotalCount?: number;
+  onToggleSubagentsDrawer?: () => void;
 };
 
 /**
@@ -221,6 +247,24 @@ export default function ChatComposer({
   placeholder,
   isTextareaExpanded,
   sendByCtrlEnter,
+  sessionId = null,
+  projectId,
+  projectPath,
+  projectName,
+  onNavigateToSession,
+  reviewComments = [],
+  onRemoveReviewComment,
+  onUpdateReviewComment,
+  onClearReviewComments,
+  pasteNotice = null,
+  onReplaceInputFromStash,
+  onTriggerIdleCompaction,
+  isSideChatOpen = false,
+  onToggleSideChat,
+  isSubagentsDrawerOpen = false,
+  delegatedRunningCount = 0,
+  delegatedTotalCount = 0,
+  onToggleSubagentsDrawer,
 }: ChatComposerProps) {
   const { t } = useTranslation('chat');
   const syncStatus = useSyncExternalStore(subscribeToChatDrafts, draftSyncStatus, () => '');
@@ -446,8 +490,20 @@ export default function ChatComposer({
                   onSelectFile(file);
                 }}
               >
-                <div className="text-sm font-medium">{file.name}</div>
-                <div className="font-mono text-xs text-muted-foreground">{file.path}</div>
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  <span className="truncate">{file.name}</span>
+                  {file.kind === 'thread' && (
+                    <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                      会话
+                    </span>
+                  )}
+                  {file.kind === 'project' && (
+                    <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                      项目
+                    </span>
+                  )}
+                </div>
+                <div className="truncate font-mono text-xs text-muted-foreground">{file.path}</div>
               </div>
             ))}
           </div>
@@ -492,8 +548,17 @@ export default function ChatComposer({
             </div>
           )}
 
-          {attachedFiles.length > 0 && (
+          {(attachedFiles.length > 0 || reviewComments.length > 0) && (
             <PromptInputHeader>
+              {reviewComments.length > 0 && onRemoveReviewComment && onUpdateReviewComment && onClearReviewComments && (
+                <ReviewCommentsBar
+                  comments={reviewComments}
+                  onRemove={onRemoveReviewComment}
+                  onUpdate={onUpdateReviewComment}
+                  onClearAll={onClearReviewComments}
+                />
+              )}
+              {attachedFiles.length > 0 && (
               <div className="rounded-xl bg-muted/40 p-2">
                 {attachmentUploadSummary && (
                   <div className="mb-2 px-1" aria-live="polite">
@@ -605,7 +670,14 @@ export default function ChatComposer({
                   ))}
                 </div>
               </div>
+              )}
             </PromptInputHeader>
+          )}
+
+          {pasteNotice && (
+            <div className="px-4 pt-1 text-[11px] text-primary">
+              {pasteNotice}
+            </div>
           )}
 
           <input {...getInputProps()} />
@@ -688,6 +760,61 @@ export default function ChatComposer({
               </PromptInputButton>
             )}
 
+            {onReplaceInputFromStash && (
+              <PromptStashControl
+                currentInput={input}
+                projectId={projectId}
+                projectName={projectName}
+                onReplaceInput={onReplaceInputFromStash}
+              />
+            )}
+
+            {onToggleSideChat && (
+              <PromptInputButton
+                tooltip={{ content: isSideChatOpen ? '收起侧聊 (/side)' : '打开侧聊，不污染主会话 (/side)' }}
+                onClick={onToggleSideChat}
+                aria-label="侧聊"
+                aria-pressed={isSideChatOpen}
+                className={isSideChatOpen ? 'bg-primary/10 text-primary' : undefined}
+              >
+                <MessageSquareDashed className="h-4 w-4" />
+              </PromptInputButton>
+            )}
+
+            {onToggleSubagentsDrawer && (
+              <PromptInputButton
+                tooltip={{
+                  content: delegatedRunningCount > 0
+                    ? `子代理中心（${delegatedRunningCount} 个运行中）`
+                    : '打开子代理中心（跨引擎委派与原生子代理）',
+                }}
+                onClick={onToggleSubagentsDrawer}
+                aria-label="子代理"
+                aria-pressed={isSubagentsDrawerOpen}
+                className={`relative ${isSubagentsDrawerOpen ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400' : ''}`}
+              >
+                <Network className="h-4 w-4" />
+                {delegatedRunningCount > 0 ? (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-indigo-500 px-1 text-[10px] font-bold text-white">
+                    {delegatedRunningCount}
+                  </span>
+                ) : delegatedTotalCount > 0 ? (
+                  <span className="absolute -right-1 -top-1 flex h-3.5 min-w-[0.875rem] items-center justify-center rounded-full bg-muted-foreground/80 px-0.5 text-[9px] font-semibold text-background">
+                    {delegatedTotalCount}
+                  </span>
+                ) : null}
+              </PromptInputButton>
+            )}
+
+            {projectPath && (
+              <MultiModelLaunchPopover
+                projectPath={projectPath}
+                currentInput={input}
+                onClearInput={onClearInput}
+                onOpenSession={onNavigateToSession}
+              />
+            )}
+
           </PromptInputTools>
 
           <div
@@ -746,6 +873,16 @@ export default function ChatComposer({
               providerLabel={providerLabel}
             />
 
+            {onTriggerIdleCompaction && (
+              <IdleCompactionChip
+                sessionId={sessionId}
+                provider={provider}
+                isLoading={isLoading}
+                tokenBudget={tokenBudget}
+                onTriggerCompact={onTriggerIdleCompaction}
+              />
+            )}
+
             <PromptInputSubmit
               onClick={
                 canSendWhileLoading
@@ -769,7 +906,7 @@ export default function ChatComposer({
                     ? false
                     : isTranscribing
                       ? true
-                      : !input.trim() && attachedFiles.length === 0
+                      : !input.trim() && attachedFiles.length === 0 && reviewComments.length === 0
               }
               aria-label={submitAriaLabel}
               title={submitTitle}

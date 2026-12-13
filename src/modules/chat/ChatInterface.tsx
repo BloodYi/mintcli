@@ -7,6 +7,7 @@ import { useTasksSettings } from '@/modules/task-master';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
+import { DelegatedTasksContext } from '@/modules/chat/context/DelegatedTasksContext';
 import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
 import { TranscriptSessionContext } from '@/modules/chat/context/TranscriptSessionContext';
 import { api, readApiErrorMessage } from '@/shared/api';
@@ -36,6 +37,15 @@ import {
 } from '@/shared/context/SessionProtectionContext';
 import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
+import SideChatDrawer from '@/modules/chat/side-chat/SideChatDrawer';
+import { useSideChat } from '@/modules/chat/side-chat/useSideChat';
+import DelegatedSubagentsDrawer from '@/modules/chat/orchestrator/DelegatedSubagentsDrawer';
+import ParentSessionBanner from '@/modules/chat/orchestrator/ParentSessionBanner';
+import ChildApprovalsBanner from '@/modules/chat/orchestrator/ChildApprovalsBanner';
+import GoalLoopBanner from '@/modules/chat/composer/GoalLoopBanner';
+import SecretRequestCard from '@/modules/chat/secrets/SecretRequestCard';
+import GuestProposalBanner from '@/modules/chat/guest/GuestProposalBanner';
+import { useDelegatedTasks } from '@/modules/chat/orchestrator/useDelegatedTasks';
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
 import RecallMessageDialog, { type RecallMessageTarget } from '@/modules/chat/modals/RecallMessageDialog';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
@@ -46,6 +56,8 @@ type ChatInterfaceProps = {
   mobileAccountSlot?: HTMLElement | null;
   /** Desktop header element that receives the account switcher. */
   desktopAccountSlot?: HTMLElement | null;
+  /** Desktop only: true while the docked code editor sidebar narrows the chat column. */
+  isEditorDocked?: boolean;
   mobileToolsSlot?: HTMLElement | null;
   mobileExportSlot?: HTMLElement | null;
   onCloseMobileAccount?: () => void;
@@ -84,6 +96,7 @@ function ChatInterface({
   isMobile = false,
   mobileAccountSlot = null,
   desktopAccountSlot = null,
+  isEditorDocked = false,
   mobileToolsSlot = null,
   mobileExportSlot = null,
   onCloseMobileAccount,
@@ -258,9 +271,21 @@ function ChatInterface({
     onNavigateToSession?.(sessionId);
   }, [setCurrentSessionId, onSessionEstablished, onNavigateToSession]);
 
+  const sideChat = useSideChat({
+    sessionId: selectedSession?.id || currentSessionId || null,
+    provider,
+  });
+
   const {
     input,
     setInput,
+    reviewComments,
+    handleRemoveReviewComment,
+    handleUpdateReviewComment,
+    handleClearReviewComments,
+    pasteNotice,
+    replaceInputFromStash,
+    triggerIdleCompaction,
     textareaRef,
     inputHighlightRef,
     isTextareaExpanded,
@@ -346,6 +371,7 @@ function ChatInterface({
     setIsUserScrolledUp,
     setPendingPermissionRequests,
     resolvePermissionModeForProvider,
+    onOpenSideChat: sideChat.openWithPrompt,
   });
 
   // On WebSocket reconnect, request a bounded persisted-tail sync (deferred
@@ -595,6 +621,22 @@ function ChatInterface({
   // Lets a workflow card fetch its agents' timelines for this session.
   const transcriptSessionValue = useMemo(() => ({ sessionId: currentSessionId }), [currentSessionId]);
 
+  const [isSubagentsDrawerOpen, setIsSubagentsDrawerOpen] = useState(false);
+  const delegated = useDelegatedTasks({
+    sessionId: activeSessionId,
+    sendMessage,
+  });
+
+  const handleOpenDelegatedSession = useCallback((targetSessionId: string) => {
+    onNavigateToSession?.(targetSessionId);
+  }, [onNavigateToSession]);
+
+  const delegatedTasksContextValue = useMemo(() => ({
+    tasks: delegated.tasks,
+    onOpenSession: onNavigateToSession ? handleOpenDelegatedSession : undefined,
+    onCancelTask: delegated.cancelTask,
+  }), [delegated.cancelTask, delegated.tasks, handleOpenDelegatedSession, onNavigateToSession]);
+
   // A composer pick becomes the default for new chats and, when a session is
   // open, is recorded against that session so reopening it restores this model.
   const handleSelectComposerModel = useCallback(async (model: string) => {
@@ -657,18 +699,6 @@ function ChatInterface({
     <TokenMonitorProvider sessionId={selectedSession?.id || currentSessionId} model={currentProviderModel}>
     <PermissionContext.Provider value={permissionContextValue}>
       <div className="flex h-full min-h-0 flex-col">
-        <AgentConnections
-          provider={provider}
-          sessionId={selectedSession?.id || currentSessionId}
-          disabled={isProcessing}
-          onChoice={setActiveConnection}
-          onProviderChange={handleAccountProviderChange}
-          mobileFolded={isMobile}
-          desktopHeader={!isMobile}
-          desktopSlot={desktopAccountSlot}
-          mobileSlot={mobileAccountSlot}
-          onOpenManager={onCloseMobileAccount}
-        />
         {isMobile && (
           <>
             <EgressButton
@@ -683,9 +713,37 @@ function ChatInterface({
             )}
           </>
         )}
-        <MarkdownWorkspaceContext.Provider value={markdownWorkspaceValue}>
-          <TranscriptSessionContext.Provider value={transcriptSessionValue}>
-            <ChatMessagesPane
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {delegated.parentTask && onNavigateToSession && (
+              <ParentSessionBanner
+                parentTask={delegated.parentTask}
+                onNavigateToParent={handleOpenDelegatedSession}
+              />
+            )}
+            <div
+              data-testid="chat-transcript-region"
+              className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+            >
+              {/* Scoped strictly to the main transcript column so the desktop floating quota never overlaps side drawers or ParentSessionBanner. */}
+              <AgentConnections
+                provider={provider}
+                sessionId={selectedSession?.id || currentSessionId}
+                disabled={isProcessing}
+                onChoice={setActiveConnection}
+                onProviderChange={handleAccountProviderChange}
+                mobileFolded={isMobile}
+                desktopHeader={!isMobile}
+                desktopSlot={desktopAccountSlot}
+                mobileSlot={mobileAccountSlot}
+                onOpenManager={onCloseMobileAccount}
+                compactFloatingQuota={sideChat.isOpen || isSubagentsDrawerOpen || isEditorDocked}
+                reserveFloatingQuotaRight={chatMessages.length > 0}
+              />
+              <DelegatedTasksContext.Provider value={delegatedTasksContextValue}>
+              <MarkdownWorkspaceContext.Provider value={markdownWorkspaceValue}>
+                <TranscriptSessionContext.Provider value={transcriptSessionValue}>
+                  <ChatMessagesPane
               isMobile={isMobile}
               mobileExportSlot={mobileExportSlot}
               scrollContainerRef={scrollContainerRef}
@@ -746,11 +804,14 @@ function ChatInterface({
               onForkFromMessage={supportsSessionForking ? handleForkFromMessage : undefined}
               onRecallMessage={activeSessionId ? handleRequestRecallMessage : undefined}
               onLoadFullTranscript={loadFullTranscript}
-            />
-          </TranscriptSessionContext.Provider>
-        </MarkdownWorkspaceContext.Provider>
+              onAskInSideChat={sideChat.openWithQuote}
+                  />
+                </TranscriptSessionContext.Provider>
+              </MarkdownWorkspaceContext.Provider>
+              </DelegatedTasksContext.Provider>
+            </div>
 
-        <div className="relative flex-shrink-0">
+            <div className="relative flex-shrink-0">
           {isUserScrolledUp && chatMessages.length > 0 && (
             <div className="pointer-events-none absolute -top-11 left-0 right-0 z-20 flex justify-center">
               <button
@@ -762,6 +823,24 @@ function ChatInterface({
               >
                 <ArrowDownIcon className="h-4 w-4" aria-hidden />
               </button>
+            </div>
+          )}
+
+          {activeSessionId && (
+            <div className="px-3 pt-1 sm:px-4">
+              <GoalLoopBanner key={activeSessionId} sessionId={activeSessionId} />
+              <SecretRequestCard sessionId={activeSessionId} />
+              <GuestProposalBanner sessionId={activeSessionId} />
+            </div>
+          )}
+
+          {delegated.childApprovals.length > 0 && (
+            <div className="px-3 pt-1 sm:px-4">
+              <ChildApprovalsBanner
+                approvals={delegated.childApprovals}
+                onResolve={delegated.resolveChildApproval}
+                onOpenSession={onNavigateToSession ? handleOpenDelegatedSession : undefined}
+              />
             </div>
           )}
 
@@ -850,7 +929,70 @@ function ChatInterface({
           placeholder={t('input.placeholder', { provider: selectedProviderLabel })}
           isTextareaExpanded={isTextareaExpanded}
           sendByCtrlEnter={sendByCtrlEnter}
+          sessionId={activeSessionId}
+          projectId={selectedProject.projectId}
+          projectPath={selectedProject.fullPath || selectedProject.path}
+          projectName={selectedProject.displayName}
+          onNavigateToSession={onNavigateToSession}
+          reviewComments={reviewComments}
+          onRemoveReviewComment={handleRemoveReviewComment}
+          onUpdateReviewComment={handleUpdateReviewComment}
+          onClearReviewComments={handleClearReviewComments}
+          pasteNotice={pasteNotice}
+          onReplaceInputFromStash={replaceInputFromStash}
+          onTriggerIdleCompaction={triggerIdleCompaction}
+          isSideChatOpen={sideChat.isOpen}
+          onToggleSideChat={() => {
+            sideChat.setIsOpen((prev) => {
+              const next = !prev;
+              if (next) setIsSubagentsDrawerOpen(false);
+              return next;
+            });
+          }}
+          isSubagentsDrawerOpen={isSubagentsDrawerOpen}
+          delegatedRunningCount={delegated.runningCount}
+          delegatedTotalCount={delegated.tasks.length}
+          onToggleSubagentsDrawer={() => {
+            setIsSubagentsDrawerOpen((prev) => {
+              const next = !prev;
+              if (next) sideChat.setIsOpen(false);
+              return next;
+            });
+          }}
         />
+        </div>
+          </div>
+          <SideChatDrawer
+            isOpen={sideChat.isOpen}
+            isMobile={isMobile}
+            quotedText={sideChat.quotedText}
+            messages={sideChat.messages}
+            isSending={sideChat.isSending}
+            error={sideChat.error}
+            onClearQuote={() => sideChat.setQuotedText('')}
+            onSend={(text) => void sideChat.sendSideMessage(text)}
+            onAddToMainChat={(text) => {
+              const next = [input.trim(), text.trim()].filter(Boolean).join('\n\n');
+              replaceInputFromStash(next);
+            }}
+            onClose={() => sideChat.setIsOpen(false)}
+            onClearAndClose={sideChat.clearAndClose}
+          />
+          <DelegatedSubagentsDrawer
+            isOpen={isSubagentsDrawerOpen}
+            isMobile={isMobile}
+            sessionId={activeSessionId}
+            parentPermissionMode={permissionMode}
+            tasks={delegated.tasks}
+            chatMessages={chatMessages}
+            loading={delegated.loading}
+            onRefresh={delegated.refresh}
+            onOpenSession={onNavigateToSession ? handleOpenDelegatedSession : undefined}
+            onCancelTask={delegated.cancelTask}
+            onSendTaskMessage={delegated.sendTaskMessage}
+            onCreateTask={delegated.createTask}
+            onClose={() => setIsSubagentsDrawerOpen(false)}
+          />
         </div>
       </div>
 

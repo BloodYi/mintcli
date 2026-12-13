@@ -10,6 +10,7 @@ import WorkspaceConnectionStatus from '@/modules/project-workspace/WorkspaceConn
 import WorkspacePluginsMenu from '@/modules/project-workspace/WorkspacePluginsMenu';
 import WorkspaceTabs from '@/modules/project-workspace/WorkspaceTabs';
 import WorkspaceTitle from '@/modules/project-workspace/WorkspaceTitle';
+import ProjectPortsAndScriptsPopover from '@/modules/project-workspace/ProjectPortsAndScriptsPopover';
 
 const WorkspaceCenter = lazy(() => import('@/modules/project-workspace/WorkspaceCenter'));
 
@@ -271,7 +272,7 @@ export default function WorkspaceHeader({
   }
 
   return (
-    <header className="pwa-header-safe flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
+    <header className="pwa-header-safe relative z-30 flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
       <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         <div className={cn('flex min-w-0 items-center gap-2 sm:flex-[1_1_18rem]', onDesktopAccountSlotChange && activeTab === 'chat' ? 'sm:max-w-[min(52%,40rem)]' : 'sm:max-w-[min(34%,24rem)]')}>
           {isMobile && <MobileMenuButton onMenuClick={onMenuClick} />}
@@ -336,6 +337,7 @@ export default function WorkspaceHeader({
             )}
           </div>
 
+          <ProjectPortsAndScriptsPopover project={selectedProject} />
           {onOpenPlugins && (
             <WorkspacePluginsMenu activeTab={activeTab} setActiveTab={setActiveTab} onOpenPlugins={onOpenPlugins} />
           )}

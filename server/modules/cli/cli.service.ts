@@ -10,6 +10,7 @@ import type {
 import { terminalTextStyles } from '@/shared/utils.js';
 
 import { diagnostics, copyWorkspaceDatabase } from './maintenance.service.js';
+import { runThreadCliCommand } from './thread-cli.service.js';
 
 type CliServiceDependencies = {
   applicationRoot: string;
@@ -21,6 +22,7 @@ type CliServiceDependencies = {
   output: CliOutput;
   startServer(): Promise<void>;
   startBrowserUseMcp(): Promise<void>;
+  startOrchestratorMcp?(): Promise<void>;
 };
 
 type ParsedCliArguments = {
@@ -123,6 +125,7 @@ Usage:
 Commands:
   start            Start the mintcli server (default)
   browser-use-mcp  Run Browser MCP stdio server
+  orchestrator-mcp Run Cross-Provider Sub-Agent Orchestrator MCP stdio server
   doctor           Check runtime, SQLite, disk and provider executables
   backup --file PATH   Snapshot the workspace database to a new file
   restore --file PATH --database-path NEW_PATH   Restore to a new database
@@ -165,6 +168,13 @@ export function createCliService(dependencies: CliServiceDependencies): CliAppli
   return {
     async run(argumentsList) {
       const parsedArguments = parseCliArguments(argumentsList);
+      if (argumentsList[0] === 'thread') {
+        return runThreadCliCommand(
+          argumentsList.slice(1),
+          dependencies.environment,
+          dependencies.output,
+        );
+      }
       if (parsedArguments.options.serverPort) {
         dependencies.environment.SERVER_PORT = parsedArguments.options.serverPort;
       } else if (!dependencies.environment.SERVER_PORT && dependencies.environment.PORT) {
@@ -180,6 +190,12 @@ export function createCliService(dependencies: CliServiceDependencies): CliAppli
           return 0;
         case 'browser-use-mcp':
           await dependencies.startBrowserUseMcp();
+          return 0;
+        case 'orchestrator-mcp':
+          if (!dependencies.startOrchestratorMcp) {
+            throw new Error('Orchestrator MCP entrypoint is not configured.');
+          }
+          await dependencies.startOrchestratorMcp();
           return 0;
         case 'doctor': {
           const checks = diagnostics(dependencies.environment.DATABASE_PATH || dependencies.defaultDatabasePath);

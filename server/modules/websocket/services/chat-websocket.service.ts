@@ -98,7 +98,7 @@ type ChatWebSocketDependencies = {
 };
 
 type QueuedFollowUp = {
-  ws: WebSocket;
+  ws: WebSocket | null;
   userId: string | number | null;
   data: AnyRecord;
   dependencies: ChatWebSocketDependencies;
@@ -197,7 +197,9 @@ function drainRunFollowUps(
       return;
     }
     if (!session) {
-      sendProtocolError(next.ws, 'SESSION_NOT_FOUND', 'The session no longer exists.', sessionId);
+      if (next.ws) {
+        sendProtocolError(next.ws, 'SESSION_NOT_FOUND', 'The session no longer exists.', sessionId);
+      }
       return;
     }
 
@@ -220,7 +222,9 @@ function drainRunFollowUps(
       },
       remaining,
     ).catch((error) => {
-      sendProtocolError(next.ws, 'INTERNAL_ERROR', String(error), sessionId);
+      if (next.ws) {
+        sendProtocolError(next.ws, 'INTERNAL_ERROR', String(error), sessionId);
+      }
     });
   });
 }
@@ -492,9 +496,41 @@ async function dispatchRun(
   // Brand-new sessions have no provider id yet, so the runtime starts fresh
   // and announces one, which the gateway writer captures and maps back to the
   // app session id.
+  const effectiveProjectPath = typeof clientOptions.cwd === 'string'
+    ? clientOptions.cwd
+    : (session.project_path ?? (typeof clientOptions.projectPath === 'string' ? clientOptions.projectPath : undefined));
+  const explicitPermissionMode = typeof clientOptions.permissionMode === 'string'
+    ? clientOptions.permissionMode
+    : undefined;
+  const toolsSettingsSkip =
+    clientOptions.toolsSettings
+    && typeof clientOptions.toolsSettings === 'object'
+    && (clientOptions.toolsSettings as AnyRecord).skipPermissions === true;
+  const effectivePermissionMode = toolsSettingsSkip && explicitPermissionMode !== 'plan'
+    ? 'bypassPermissions'
+    : explicitPermissionMode;
+  let preparedInjection: ReturnType<NonNullable<NonNullable<ReturnType<typeof chatRunRegistry.getTurnHooks>>['onPrepareRun']>> = null;
+  try {
+    preparedInjection = chatRunRegistry.getTurnHooks()?.onPrepareRun?.({
+      sessionId,
+      provider,
+      userId,
+      permissionMode: effectivePermissionMode,
+      projectPath: effectiveProjectPath,
+      connectionId: typeof clientOptions.connectionId === 'string' && clientOptions.connectionId.trim()
+        ? clientOptions.connectionId.trim()
+        : undefined,
+    }) ?? null;
+  } catch {
+    preparedInjection = null;
+  }
+
   const runtimeOptions: AnyRecord = {
     ...clientOptions,
     ...extraRuntimeOptions,
+    ...(preparedInjection?.extraMcpServers ? { extraMcpServers: preparedInjection.extraMcpServers } : {}),
+    ...(preparedInjection?.extraEnv ? { extraEnv: preparedInjection.extraEnv } : {}),
+    ...(preparedInjection?.orchestratorAutoAllow ? { orchestratorAutoAllow: true } : {}),
     ...(provider === 'codex' ? { fastMode } : {}),
     // Attachments are re-validated server-side: only direct children of the
     // global upload store may reach provider runtimes or their file tools.
@@ -520,12 +556,43 @@ async function dispatchRun(
   }, 30 * 60_000);
   reminder.unref?.();
   let accountRun: number | undefined;
+  let turnStartToken: unknown;
   try {
     // Runs only now that the session is reserved, because an edit rewinds the
     // conversation here and a rewind for a run that was never admitted cannot
     // be taken back. Inside the try so a rewind that throws still releases the
     // run instead of leaving the session processing forever.
     await beforeRun?.(run);
+    const turnHooks = chatRunRegistry.getTurnHooks();
+    if (turnHooks?.onTurnStart) {
+      const numericUserId = typeof userId === 'number'
+        ? userId
+        : (typeof userId === 'string' && /^\d+$/.test(userId) ? Number(userId) : null);
+      const connectionIdStr = typeof clientOptions.connectionId === 'string' ? clientOptions.connectionId : '';
+      try {
+        let startTimer: ReturnType<typeof setTimeout> | undefined;
+        turnStartToken = await Promise.race([
+          Promise.resolve(turnHooks.onTurnStart({
+            sessionId,
+            provider,
+            userId: numericUserId,
+            command,
+            projectPath: typeof runtimeOptions.cwd === 'string'
+              ? runtimeOptions.cwd
+              : (typeof runtimeOptions.projectPath === 'string' ? runtimeOptions.projectPath : undefined),
+            isApiConnection: connectionIdStr.startsWith('api:'),
+          })),
+          new Promise<undefined>((resolve) => {
+            startTimer = setTimeout(() => resolve(undefined), 1800);
+            startTimer.unref?.();
+          }),
+        ]).finally(() => {
+          if (startTimer) clearTimeout(startTimer);
+        });
+      } catch {
+        // Turn snapshot or cache-tracking failure must never block chat delivery.
+      }
+    }
     const prefix = !sessionsService.resolveProviderSessionId(sessionId)
       ? await sessionsService.prepareHandoffPrompt(sessionId) : '';
     // Hide handoff transport prefixes from live user echoes, and tag intermediate
@@ -571,6 +638,15 @@ async function dispatchRun(
     // settles, and the session-keyed completeRun would kill that new run.
     chatRunRegistry.completeRunIfCurrent(run, { exitCode: 1 });
     markSettled();
+    const turnHooks = chatRunRegistry.getTurnHooks();
+    if (turnHooks?.onTurnEnd) {
+      void Promise.resolve(turnHooks.onTurnEnd({
+        sessionId,
+        provider,
+        startToken: turnStartToken,
+        aborted: lifecycle.aborted || chatRunRegistry.getRun(sessionId) !== run,
+      })).catch(() => undefined);
+    }
     if (!lifecycle.aborted && lifecycle.followUps.length > 0) {
       void drainRunFollowUps(sessionId, run);
     }
@@ -707,8 +783,17 @@ async function handleChatAbort(
     lifecycle.followUps.length = 0;
   }
   if (!run || run.status !== 'running') {
+    const abortHook = chatRunRegistry.getTurnHooks()?.onAbortSession;
+    if (abortHook) {
+      void Promise.resolve(abortHook(sessionId)).catch(() => undefined);
+    }
     sendProtocolError(ws, 'NO_ACTIVE_RUN', `Session "${sessionId}" has no active run.`, sessionId);
     return;
+  }
+
+  const abortHook = chatRunRegistry.getTurnHooks()?.onAbortSession;
+  if (abortHook) {
+    void Promise.resolve(abortHook(sessionId)).catch(() => undefined);
   }
 
   const success = await dependencies.runtime.abort(run.provider, sessionId);
@@ -939,6 +1024,75 @@ export async function runDetachedChatTurn(
     { sessionId: input.sessionId, content: input.content, options: input.options ?? {} },
     dependencies,
   );
+}
+
+/**
+ * Starts a detached turn immediately if the session is idle, or appends it to
+ * the active run's follow-up queue when a turn is already in progress.
+ *
+ * Used by the cross-provider orchestrator so async subagent completion reports
+ * wake up the parent session without colliding with an active parent turn.
+ */
+export async function queueOrRunDetachedChatTurn(
+  input: {
+    sessionId: string;
+    userId: string | number | null;
+    content: string;
+    options?: AnyRecord;
+  },
+  dependencies: ChatWebSocketDependencies,
+): Promise<{ started: boolean; queued: boolean; error: string | null }> {
+  const session = sessionsDb.getSessionById(input.sessionId);
+  if (!session) {
+    return { started: false, queued: false, error: 'The session no longer exists.' };
+  }
+
+  const provider = session.provider as LLMProvider;
+  if (!dependencies.runtime.hasRuntime(provider)) {
+    return { started: false, queued: false, error: `Provider "${provider}" is not available.` };
+  }
+
+  let outcome: { started: boolean; queued: boolean; error: string | null } = {
+    started: false,
+    queued: false,
+    error: null,
+  };
+
+  await enqueueSessionAdmission(input.sessionId, async () => {
+    const activeRun = chatRunRegistry.getRun(input.sessionId);
+    if (activeRun && activeRun.status === 'running') {
+      const lifecycle = runLifecycles.get(activeRun);
+      if (lifecycle && !lifecycle.aborted) {
+        lifecycle.followUps.push({
+          ws: null,
+          userId: input.userId,
+          data: { sessionId: input.sessionId, content: input.content, options: input.options ?? {} },
+          dependencies,
+        });
+        outcome = { started: false, queued: true, error: null };
+        return;
+      }
+    }
+
+    const latestSession = sessionsDb.getSessionById(input.sessionId);
+    if (!latestSession) {
+      outcome = { started: false, queued: false, error: 'The session no longer exists.' };
+      return;
+    }
+
+    const runPromise = dispatchRun(
+      null,
+      input.userId,
+      input.sessionId,
+      latestSession,
+      { sessionId: input.sessionId, content: input.content, options: input.options ?? {} },
+      dependencies,
+    );
+    void runPromise.catch(() => undefined);
+    outcome = { started: true, queued: false, error: null };
+  });
+
+  return outcome;
 }
 
 export function handleChatConnection(

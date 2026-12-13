@@ -10,6 +10,7 @@ import FileStatusLegend from '@/modules/git-panel/changes/FileStatusLegend';
 
 type ChangesViewProps = {
   isMobile: boolean;
+  projectId?: string;
   projectPath: string;
   gitStatus: GitStatusResponse | null;
   gitDiff: GitDiffMap;
@@ -31,6 +32,7 @@ type ChangesViewProps = {
 /** Rendered by GitPanel for the Changes tab, listing working-tree changes and hosting the commit composer. */
 export default function ChangesView({
   isMobile,
+  projectId,
   projectPath,
   gitStatus,
   gitDiff,
@@ -168,8 +170,10 @@ export default function ChangesView({
     <>
       <CommitComposer
         isMobile={isMobile}
+        projectId={projectId}
         projectPath={projectPath}
         selectedFileCount={selectedFiles.size}
+        selectedFilePaths={Array.from(selectedFiles)}
         isHidden={hasExpandedFiles}
         onCommit={commitSelectedFiles}
         onRequestConfirmation={onRequestConfirmation}
@@ -238,6 +242,7 @@ export default function ChangesView({
               <div className="px-3 py-2 text-xs italic text-muted-foreground">{t('git:changes.noStagedFiles')}</div>
             ) : (
               <FileChangeList
+                projectId={projectId}
                 gitStatus={gitStatus}
                 gitDiff={gitDiff}
                 expandedFiles={expandedFiles}
@@ -275,6 +280,7 @@ export default function ChangesView({
               <div className="px-3 py-2 text-xs italic text-muted-foreground">{t('git:changes.allStaged')}</div>
             ) : (
               <FileChangeList
+                projectId={projectId}
                 gitStatus={gitStatus}
                 gitDiff={gitDiff}
                 expandedFiles={expandedFiles}

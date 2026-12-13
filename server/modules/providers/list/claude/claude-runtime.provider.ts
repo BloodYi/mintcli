@@ -1261,8 +1261,15 @@ async function queryClaudeSDK(
     };
 
     const mcpServers = await loadMcpConfig(options.cwd);
-    if (mcpServers) {
-      sdkOptions.mcpServers = mcpServers;
+    const extraMcpServers =
+      options.extraMcpServers && typeof options.extraMcpServers === 'object'
+        ? (options.extraMcpServers as AnyRecord)
+        : null;
+    if (mcpServers || extraMcpServers) {
+      sdkOptions.mcpServers = {
+        ...(mcpServers ?? {}),
+        ...(extraMcpServers ?? {}),
+      };
     }
 
     // Every turn uses streaming input so stdin stays open past the turn's
@@ -1301,6 +1308,10 @@ async function queryClaudeSDK(
       const requiresInteraction = TOOLS_REQUIRING_INTERACTION.has(toolName);
 
       if (!requiresInteraction) {
+        if (options.orchestratorAutoAllow === true && toolName.startsWith('mcp__mintcli_orchestrator__')) {
+          return { behavior: 'allow', updatedInput: input };
+        }
+
         if (sdkOptions.permissionMode === 'bypassPermissions' || bypassUnderRoot) {
           return { behavior: 'allow', updatedInput: input };
         }

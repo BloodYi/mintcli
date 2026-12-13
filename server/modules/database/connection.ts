@@ -35,7 +35,7 @@ const __dirname = path.dirname(__filename);
  */
 function resolveDatabasePath(): string {
     // process.env.DATABASE_PATH is set by load-env-vars.js to either the .env value or a default(~/.mintcli/auth.db) in the user's home directory. 
-    return process.env.DATABASE_PATH || resolveLegacyDatabasePath();
+    return process.env.DATABASE_PATH || (process.env.NODE_TEST_CONTEXT ? ':memory:' : resolveLegacyDatabasePath());
 }
 
 /**
@@ -136,8 +136,10 @@ export function getConnection(): Database.Database {
 
   const dbPath = resolveDatabasePath();
 
-  ensureDatabaseDirectory(dbPath);
-  migrateLegacyDatabase(dbPath);
+  if (dbPath !== ':memory:') {
+    ensureDatabaseDirectory(dbPath);
+    migrateLegacyDatabase(dbPath);
+  }
 
   instance = new Database(dbPath);
   instance.pragma('journal_mode = WAL');
@@ -147,7 +149,7 @@ export function getConnection(): Database.Database {
   // app_config must exist immediately — the auth middleware reads
   // the JWT secret at module-load time, before initializeDatabase() runs.
   instance.exec(APP_CONFIG_TABLE_SCHEMA_SQL);
-  tightenDatabaseFilePermissions(dbPath);
+  if (dbPath !== ':memory:') tightenDatabaseFilePermissions(dbPath);
 
   return instance;
 }

@@ -12,7 +12,7 @@ import { codexConnectionsRoutes } from './modules/codex-connections/index.js';
 import { agentConnectionsRoutes } from './modules/agent-connections/index.js';
 import { egressRoutes } from './modules/egress/index.js';
 import { tokenMonitorRoutes, tokenMonitorService } from './modules/token-monitor/index.js';
-import { githubRoutes } from './modules/github/index.js';
+import { githubRoutes, prWatchService } from './modules/github/index.js';
 import { antigravityRoutes } from './modules/antigravity/index.js';
 
 import { AppError, findApplicationRoot, getAppDataDir, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
@@ -27,7 +27,7 @@ import { getConnectableHost } from '../shared/networkHosts.js';
 
 import { accessRoutes } from './modules/access-routes/index.js';
 
-import { createGitModule } from './modules/git/index.js';
+import { createGitModule, turnCheckpointsService } from './modules/git/index.js';
 import {
     authenticateToken,
     authenticateWebSocket,
@@ -52,15 +52,30 @@ import providerRoutes from './modules/providers/provider.routes.js';
 import { voiceRoutes } from './modules/voice/index.js';
 import {
     closeScheduledMessageDispatcher,
+    goalLoopService,
+    idleCompactionService,
     initializeScheduledMessageDispatcher,
     scheduledMessagesRoutes,
 } from './modules/scheduled-messages/index.js';
+import { textGenerationRoutes } from './modules/text-generation/index.js';
+import { projectConfigRoutes } from './modules/project-config/index.js';
+import { handoffRoutes } from './modules/handoff/index.js';
+import { visualToolsRoutes } from './modules/visual-tools/index.js';
+import { secretRequestsService, secretsRoutes } from './modules/secrets/index.js';
+import { acpRoutes } from './modules/acp/index.js';
+import { externalMcpRoutes, externalMcpService } from './modules/external-mcp/index.js';
+import { guestLinksOwnerRoutes, guestPublicRoutes } from './modules/guest-links/index.js';
 import browserUseRoutes from './modules/browser-use/browser-use.routes.js';
 import { assetsRoutes } from './modules/assets/index.js';
 import { fileTreeRoutes } from './modules/file-tree/index.js';
 import { worktreesRoutes } from './modules/worktrees/index.js';
 import browserUseMcpRoutes from './modules/browser-use/browser-use-mcp.routes.js';
 import { browserUseService } from './modules/browser-use/browser-use.service.js';
+import {
+    orchestratorMcpRoutes,
+    orchestratorRoutes,
+    orchestratorService,
+} from './modules/orchestrator/index.js';
 import { closeConnection, initializeDatabase, sessionsDb } from './modules/database/index.js';
 import { configureWebPush } from './modules/notifications/index.js';
 
@@ -116,6 +131,58 @@ chatRunRegistry.setRetentionGuard((sessionId) => providerRuntimeService.hasBackg
 chatRunRegistry.setCompletionHandler(async sessionId => {
     const row = sessionsDb.getSessionById(sessionId);
     if (row) await tokenMonitorService.checkpoint([row]);
+});
+
+chatRunRegistry.setTurnHooks({
+    onPrepareRun: ({ sessionId, provider, userId, permissionMode, projectPath, connectionId }) =>
+        orchestratorService.prepareRunForSession({
+            sessionId,
+            provider,
+            userId,
+            permissionMode,
+            projectPath,
+            connectionId,
+        }),
+    onTurnStart: async ({ sessionId, provider, userId, command, projectPath, isApiConnection }) => {
+        if (provider === 'claude') {
+            idleCompactionService.recordTurnStart(sessionId, {
+                userId,
+                command,
+                isApiKey: isApiConnection,
+            });
+        }
+        return turnCheckpointsService.captureTurnStart(sessionId, projectPath);
+    },
+    onTokenBudget: ({ sessionId, provider, tokenBudget }) => {
+        if (provider === 'claude') {
+            idleCompactionService.recordTokenBudget(sessionId, tokenBudget);
+        }
+    },
+    onTurnEnd: async ({ sessionId, provider, startToken, aborted }) => {
+        const finishedRun = chatRunRegistry.getRun(sessionId);
+        if (provider === 'claude') {
+            idleCompactionService.recordTurnCompleted(sessionId);
+        }
+        await turnCheckpointsService.captureTurnEnd(startToken as Parameters<typeof turnCheckpointsService.captureTurnEnd>[0]);
+        if (!aborted && finishedRun && chatRunRegistry.getRun(sessionId) === finishedRun) {
+            await goalLoopService.onTurnCompleted(sessionId);
+        }
+        externalMcpService.emitWebhookEvent('turn_completed', { sessionId, provider });
+    },
+    onAbortSession: async (sessionId) => {
+        await orchestratorService.cancelChildrenForParent(sessionId, 'Parent session stopped.');
+    },
+    onPermissionEvent: (event) => {
+        orchestratorService.handlePermissionEvent(event);
+        if (event.kind === 'permission_request') {
+            externalMcpService.emitWebhookEvent('permission_requested', {
+                sessionId: event.sessionId,
+                provider: event.provider,
+                requestId: event.requestId,
+                toolName: event.toolName,
+            });
+        }
+    },
 });
 
 const configuredCorsOrigins = (process.env.CORS_ORIGINS || '')
@@ -263,12 +330,32 @@ app.use('/api/plugins', authenticateToken, pluginsRoutes);
 // Browser MCP bridge API (local token protected)
 app.use('/api/browser-use-mcp', browserUseMcpRoutes);
 
+// Cross-provider subagent orchestrator MCP bridge (ephemeral per-session token protected)
+app.use('/api/orchestrator-mcp', orchestratorMcpRoutes);
+
+// Cross-provider subagent orchestrator UI API (protected)
+app.use('/api/orchestrator', authenticateToken, orchestratorRoutes);
+
 // Browser API Routes (protected)
 app.use('/api/browser-use', authenticateToken, browserUseRoutes);
 
 // Unified provider MCP routes (protected)
 app.use('/api/providers', authenticateToken, providerRoutes);
 app.use('/api/scheduled-messages', authenticateToken, scheduledMessagesRoutes);
+app.use('/api/text-generation', authenticateToken, textGenerationRoutes);
+app.use('/api/project-config', authenticateToken, projectConfigRoutes);
+app.use('/api/handoff', authenticateToken, handoffRoutes);
+app.use('/api/visual-tools', authenticateToken, visualToolsRoutes);
+app.use('/api/secrets', authenticateToken, secretsRoutes);
+app.use('/api/acp', authenticateToken, acpRoutes);
+
+// Guest Links: public unauthenticated viewer/proposal endpoints & owner management endpoints
+app.use('/api/guest', guestPublicRoutes);
+app.use('/api/guest-links', authenticateToken, guestLinksOwnerRoutes);
+
+// External MCP Server & Host CLI (`mintcli thread`) API (accepts API key or JWT)
+app.use('/api/external-mcp', externalMcpRoutes);
+app.use('/mcp', externalMcpRoutes);
 
 // Agent API Routes (uses API key authentication)
 app.use('/api/agent', agentRoutes);
@@ -460,6 +547,9 @@ async function startServer() {
             // Sends anything that came due while the server was not running,
             // then keeps polling.
             initializeScheduledMessageDispatcher(providerRuntimeService);
+            orchestratorService.recoverStaleTasks();
+            prWatchService.startPoller();
+            secretRequestsService.startCleanupTimer();
 
             // Start server-side plugin processes for enabled plugins
             startEnabledPluginServers().catch(err => {
@@ -480,6 +570,8 @@ async function startServer() {
             forceExitTimer.unref();
 
             closeScheduledMessageDispatcher();
+            prWatchService.stopPoller();
+            secretRequestsService.stopCleanupTimer();
             try {
                 await closeSessionsWatcher();
             } catch (err) {

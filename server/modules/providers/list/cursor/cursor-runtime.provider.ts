@@ -158,10 +158,13 @@ async function spawnCursor(command, options = {}, ws, context) {
         console.log('Retrying Cursor CLI with --trust after workspace trust prompt');
       }
 
+      const extraEnv = options.extraEnv && typeof options.extraEnv === 'object'
+        ? (options.extraEnv as Record<string, string>)
+        : undefined;
       const cursorProcess = spawnFunction('cursor-agent', args, {
         cwd: workingDir,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: egressEnvironment('cursor') // Inherit all environment variables
+        env: { ...egressEnvironment('cursor'), ...(extraEnv ?? {}) } // Inherit all environment variables
       });
 
       activeCursorProcesses.set(processKey, cursorProcess);

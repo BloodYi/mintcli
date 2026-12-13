@@ -6,3 +6,21 @@ export {
   initializeScheduledMessageDispatcher,
   closeScheduledMessageDispatcher,
 } from './services/scheduled-message-dispatcher.service.js';
+
+export {
+  idleCompactionService,
+  evaluateIdleCompaction,
+} from './services/idle-compaction.service.js';
+
+export {
+  usageLimitRecoveryService,
+  parseUsageLimitReset,
+  validateRecoveryResetTime,
+} from './services/usage-limit-recovery.service.js';
+
+export {
+  goalLoopService,
+  parseGoalSlashCommand,
+  type SessionGoalRecord,
+  type SessionGoalStatus,
+} from './services/goal-loop.service.js';

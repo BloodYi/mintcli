@@ -2,6 +2,7 @@ import { notifyRunFailed } from '@/modules/notifications/index.js';
 import { getConnection, sessionsDb, scheduledMessagesDb, sessionDraftsDb } from '@/modules/database/index.js';
 import type { QueuedSessionMessageRecord, ScheduledMessageRow } from '@/modules/database/index.js';
 import { announceScheduledMessagesChanged } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
+import { idleCompactionService } from '@/modules/scheduled-messages/services/idle-compaction.service.js';
 import { chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import { readQueuedChatMessage } from '@/shared/utils.js';
@@ -245,7 +246,11 @@ export function initializeScheduledMessageDispatcher(runtime: ProviderRuntimeGat
 
   scheduledMessagesDb.recoverInterrupted();
   const poll = () => {
-    for (const dispatch of [dispatchDueScheduledMessages, dispatchQueuedMessages]) {
+    for (const dispatch of [
+      dispatchDueScheduledMessages,
+      dispatchQueuedMessages,
+      (rt: ProviderRuntimeGateway) => idleCompactionService.dispatchDueIdleCompactions(rt),
+    ]) {
       void dispatch(runtime).catch((error: unknown) => console.error('[ScheduledMessages]', error));
     }
   };

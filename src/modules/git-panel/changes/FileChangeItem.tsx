@@ -6,6 +6,7 @@ import { getStatusBadgeClass, getStatusLabelKey } from '@/modules/git-panel/util
 import GitDiffViewer from '@/modules/git-panel/GitDiffViewer';
 
 type FileChangeItemProps = {
+  projectId?: string;
   filePath: string;
   status: FileStatusCode;
   isMobile: boolean;
@@ -22,6 +23,7 @@ type FileChangeItemProps = {
 
 /** Rendered by FileChangeList for one changed file, with its status badge, row actions and expandable diff. */
 export default function FileChangeItem({
+  projectId,
   filePath,
   status,
   isMobile,
@@ -124,7 +126,7 @@ export default function FileChangeItem({
         </div>
 
         <div className="max-h-96 overflow-y-auto">
-          {diff && <GitDiffViewer diff={diff} isMobile={isMobile} wrapText={wrapText} />}
+          {diff && <GitDiffViewer diff={diff} isMobile={isMobile} wrapText={wrapText} filePath={filePath} projectId={projectId} />}
         </div>
       </div>
     </div>

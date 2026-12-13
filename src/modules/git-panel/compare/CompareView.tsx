@@ -186,6 +186,7 @@ export default function CompareView({
             {files.map((file) => (
               <CompareFileItem
                 key={file.path}
+                projectId={projectId}
                 file={file}
                 isMobile={isMobile}
                 isExpanded={expandedFiles.has(file.path)}

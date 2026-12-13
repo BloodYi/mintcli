@@ -1,11 +1,12 @@
-import { CheckSquare, Plus, Trash2 } from 'lucide-react';
+import { CheckSquare, ChevronDown, ChevronRight, GitBranch, Network, Plus, Trash2 } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
-import { Button } from '@/shared/ui';
+import { Button, LLMProviderLogo } from '@/shared/ui';
 import { cn } from '@/shared/utils';
 import type { LLMProvider, Project, ProjectSession, SessionWithProvider, SidebarSessionSelection } from '@/shared/types';
 import SidebarSessionItem from '@/modules/sidebar/SidebarSessionItem';
 import { useCompactSidebar } from '@/modules/sidebar/hooks/useCompactSidebar';
+import { useDelegatedSessionTree } from '@/modules/sidebar/hooks/useDelegatedSessionTree';
 import { usePinnedSessions } from '@/modules/sidebar/hooks/usePinnedSessions';
 
 type SidebarProjectSessionsProps = {
@@ -94,7 +95,14 @@ export default function SidebarProjectSessions({
 }: SidebarProjectSessionsProps) {
   const isCompact = useCompactSidebar();
   const pins = usePinnedSessions();
+  const { childrenByParent, parentByChild, expandedParents, toggleParentExpanded } = useDelegatedSessionTree();
   const orderedSessions = [...sessions].sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)));
+  const sessionById = new Map(orderedSessions.map((item) => [item.id, item]));
+  // Hide child rows at top level only when their parent is already visible in this project list.
+  const topLevelSessions = orderedSessions.filter((session) => {
+    const parentRel = parentByChild.get(session.id);
+    return !parentRel || !sessionById.has(parentRel.parentSessionId);
+  });
 
   if (!isExpanded) {
     return null;
@@ -221,32 +229,126 @@ export default function SidebarProjectSessions({
         </div>
       ) : (
         <>
-          {orderedSessions.map((session) => (
-            <SidebarSessionItem
-              key={session.id}
-              project={project}
-              session={session}
-              selectedSession={selectedSession}
-              isProcessing={isSessionRunning(session)}
-              hasBackgroundWork={backgroundSessionIds.has(session.id)}
-              needsAttention={attentionSessionIds.has(session.id)}
-              currentTime={currentTime}
-              onRenameDraftChange={onRenameDraftChange}
-              isEditing={session.id === sessionRenameId}
-              renameDraft={session.id === sessionRenameId ? sessionRenameDraft : ''}
-              onStartEditingSession={onStartEditingSession}
-              onCancelEditingSession={onCancelEditingSession}
-              onSaveEditingSession={onSaveEditingSession}
-              onProjectSelect={onProjectSelect}
-              onSessionSelect={onSessionSelect}
-              onDeleteSession={onDeleteSession}
-              onForkSession={onForkSession}
-              isSelecting={isSelecting}
-              isChecked={checkedSessionIds.has(session.id)}
-              onToggleSessionSelected={onToggleSessionSelected}
-              t={t}
-            />
-          ))}
+          {topLevelSessions.map((session) => {
+            const children = childrenByParent.get(session.id) ?? [];
+            const hasRunningChild = children.some((child) => child.status === 'running' || child.status === 'queued');
+            const isChildSelected = children.some((child) => child.childSessionId === selectedSession?.id);
+            const isTreeExpanded = expandedParents.has(session.id) || isChildSelected;
+            return (
+              <div key={session.id}>
+                <SidebarSessionItem
+                  project={project}
+                  session={session}
+                  selectedSession={selectedSession}
+                  isProcessing={isSessionRunning(session)}
+                  hasBackgroundWork={backgroundSessionIds.has(session.id)}
+                  needsAttention={attentionSessionIds.has(session.id)}
+                  currentTime={currentTime}
+                  onRenameDraftChange={onRenameDraftChange}
+                  isEditing={session.id === sessionRenameId}
+                  renameDraft={session.id === sessionRenameId ? sessionRenameDraft : ''}
+                  onStartEditingSession={onStartEditingSession}
+                  onCancelEditingSession={onCancelEditingSession}
+                  onSaveEditingSession={onSaveEditingSession}
+                  onProjectSelect={onProjectSelect}
+                  onSessionSelect={onSessionSelect}
+                  onDeleteSession={onDeleteSession}
+                  onForkSession={onForkSession}
+                  isSelecting={isSelecting}
+                  isChecked={checkedSessionIds.has(session.id)}
+                  onToggleSessionSelected={onToggleSessionSelected}
+                  t={t}
+                />
+                {children.length > 0 && (
+                  <div className="ml-4 border-l border-border/70 pl-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleParentExpanded(session.id)}
+                      className="flex w-full items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                    >
+                      {isTreeExpanded ? (
+                        <ChevronDown className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3 w-3 shrink-0" />
+                      )}
+                      <Network className="h-2.5 w-2.5 shrink-0 text-indigo-500" />
+                      <span>{children.length} 个子代理会话</span>
+                      {hasRunningChild && (
+                        <span className="ml-auto h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500" />
+                      )}
+                    </button>
+                    {isTreeExpanded && (
+                      <div className="mt-0.5 space-y-0.5">
+                        {children.map((childRel) => {
+                          const childSession = sessionById.get(childRel.childSessionId);
+                          if (childSession) {
+                            return (
+                              <SidebarSessionItem
+                                key={childSession.id}
+                                project={project}
+                                session={childSession}
+                                selectedSession={selectedSession}
+                                isProcessing={isSessionRunning(childSession)}
+                                hasBackgroundWork={backgroundSessionIds.has(childSession.id)}
+                                needsAttention={attentionSessionIds.has(childSession.id)}
+                                currentTime={currentTime}
+                                onRenameDraftChange={onRenameDraftChange}
+                                isEditing={childSession.id === sessionRenameId}
+                                renameDraft={childSession.id === sessionRenameId ? sessionRenameDraft : ''}
+                                onStartEditingSession={onStartEditingSession}
+                                onCancelEditingSession={onCancelEditingSession}
+                                onSaveEditingSession={onSaveEditingSession}
+                                onProjectSelect={onProjectSelect}
+                                onSessionSelect={onSessionSelect}
+                                onDeleteSession={onDeleteSession}
+                                onForkSession={onForkSession}
+                                isSelecting={isSelecting}
+                                isChecked={checkedSessionIds.has(childSession.id)}
+                                onToggleSessionSelected={onToggleSessionSelected}
+                                t={t}
+                              />
+                            );
+                          }
+                          const isChildActive = selectedSession?.id === childRel.childSessionId;
+                          return (
+                            <button
+                              key={childRel.taskId}
+                              type="button"
+                              onClick={() =>
+                                onSessionSelect(
+                                  {
+                                    id: childRel.childSessionId,
+                                    summary: childRel.title,
+                                    __provider: childRel.provider,
+                                  },
+                                  String(project.name ?? project.projectId),
+                                )
+                              }
+                              className={cn(
+                                'flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11px] transition-colors',
+                                isChildActive
+                                  ? 'bg-primary/10 text-foreground'
+                                  : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                              )}
+                            >
+                              <LLMProviderLogo provider={childRel.provider} className="h-3 w-3 shrink-0" />
+                              <span className="min-w-0 flex-1 truncate">{childRel.title}</span>
+                              {childRel.branchName && (
+                                <GitBranch className="h-2.5 w-2.5 shrink-0 text-emerald-500" />
+                              )}
+                              {(childRel.status === 'running' || childRel.status === 'queued') && (
+                                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-indigo-500" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
 
           {hasMoreSessions && (
             <Button

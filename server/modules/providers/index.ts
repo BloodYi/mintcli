@@ -19,3 +19,6 @@ export { closeSessionsWatcher } from './services/sessions-watcher.service.js';
 
 // providerAuthService: used by Agent Connections to inspect the native Cursor and OpenCode identities.
 export { providerAuthService } from './services/provider-auth.service.js';
+
+// providerCapabilitiesService: used by Orchestrator to inspect permission modes and effort capabilities per provider.
+export { providerCapabilitiesService } from './services/provider-capabilities.service.js';

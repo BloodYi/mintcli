@@ -487,6 +487,34 @@ const runtime: IProviderRuntime = {
       const nativeAttachments = await uploadNativeAttachments(attachments);
       const user = { id: randomUUID(), role: 'user', content: command, attachments };
       if (api?.protocol === 'chat_completions') relay = await startApiRelay('antigravity', { ...api, model: options.model || api.model });
+      const extraMcpPayload = (() => {
+        const raw = options.extraMcpServers;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+        const acp: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }> = [];
+        const claude: Record<string, { type: 'stdio'; command: string; args: string[]; env: Record<string, string> }> = {};
+        const allowedTools: string[] = [];
+        for (const [name, def] of Object.entries(raw as Record<string, AnyRecord>)) {
+          if (!def || typeof def !== 'object' || typeof def.command !== 'string' || !def.command.trim()) continue;
+          const args = Array.isArray(def.args) ? def.args.map(String) : [];
+          const envMap: Record<string, string> = {};
+          if (def.env && typeof def.env === 'object') {
+            for (const [k, v] of Object.entries(def.env as Record<string, unknown>)) {
+              if (v !== undefined && v !== null) envMap[k] = String(v);
+            }
+          }
+          acp.push({
+            name,
+            command: def.command,
+            args,
+            env: Object.entries(envMap).map(([k, v]) => ({ name: k, value: v })),
+          });
+          claude[name] = { type: 'stdio', command: def.command, args, env: envMap };
+          if (options.orchestratorAutoAllow === true && name === 'mintcli_orchestrator') {
+            allowedTools.push(`mcp__${name}__*`);
+          }
+        }
+        return acp.length > 0 ? { acp, claude, allowed_tools: allowedTools } : undefined;
+      })();
       const payload = {
         messages: [{ ...user, attachments: nativeAttachments }], message_snapshot: [...history.messages, user], conversation_id: cid,
         history_revision: cid ? history.revision : undefined,
@@ -496,6 +524,7 @@ const runtime: IProviderRuntime = {
         ...(options.useArmor === true || options.armor === true ? { use_armor: true } : {}),
         ...(options.useTransam === true || options.transam === true ? { use_transam: true } : {}),
         ...(options.useAgyFast === true || options.agyFast === true ? { use_agy_fast: true } : {}),
+        ...(extraMcpPayload ? { extra_mcp_servers: extraMcpPayload } : {}),
         ...(api ? { api_connection: { base_url: relay?.baseUrl || api.baseUrl!.replace(/\/v1(?:beta)?$/, ''), api_key: relay?.apiKey || api.apiKey,
           proxy_port: relay ? 0 : Number(api.env.MINTCLI_SELECTED_EGRESS_PORT || 0), chat_compat: Boolean(relay) } } : {}),
       };

@@ -55,5 +55,9 @@ export function createCliApplication(): CliApplication {
       const { startBrowserUseMcp } = await import('../browser-use/index.js');
       await startBrowserUseMcp();
     },
+    startOrchestratorMcp: async () => {
+      const { startOrchestratorMcp } = await import('../orchestrator/index.js');
+      await startOrchestratorMcp();
+    },
   });
 }

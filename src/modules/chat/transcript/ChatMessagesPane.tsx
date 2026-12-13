@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { MessageSquareDashed } from 'lucide-react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 
 import type { BackgroundTaskSummary,
@@ -89,6 +90,8 @@ type ChatMessagesPaneProps = {
   onRecallMessage?: (message: ChatMessage) => void;
   /** Fetches the whole transcript for an export, which otherwise only sees the loaded page. */
   onLoadFullTranscript?: () => Promise<ChatMessage[]>;
+  /** Opens the ephemeral side-chat drawer pre-filled with a user-highlighted text quote. */
+  onAskInSideChat?: (quotedText: string) => void;
 };
 
 /**
@@ -153,6 +156,7 @@ function ChatMessagesPane({
   onForkFromMessage,
   onRecallMessage,
   onLoadFullTranscript,
+  onAskInSideChat,
   onFileOpen,
   onShowSettings,
   onGrantToolPermission,
@@ -213,18 +217,85 @@ function ChatMessagesPane({
     />
   );
 
+  const [selectionQuote, setSelectionQuote] = useState<{ text: string; top: number; left: number } | null>(null);
+
+  useEffect(() => {
+    if (!onAskInSideChat) {
+      setSelectionQuote(null);
+      return;
+    }
+
+    const updateSelection = () => {
+      const container = scrollContainerRef.current;
+      const sel = window.getSelection();
+      if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setSelectionQuote(null);
+        return;
+      }
+      const text = sel.toString().trim();
+      if (text.length < 4 || text.length > 4000) {
+        setSelectionQuote(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (!container.contains(range.commonAncestorContainer)) {
+        setSelectionQuote(null);
+        return;
+      }
+      const rect = range.getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) {
+        setSelectionQuote(null);
+        return;
+      }
+      const top = Math.max(12, rect.top - 38);
+      const left = Math.min(window.innerWidth - 130, Math.max(16, rect.left + rect.width / 2 - 56));
+      setSelectionQuote({ text, top, left });
+    };
+
+    const clearOnScroll = () => setSelectionQuote(null);
+    document.addEventListener('mouseup', updateSelection);
+    document.addEventListener('keyup', updateSelection);
+    window.addEventListener('scroll', clearOnScroll, true);
+    return () => {
+      document.removeEventListener('mouseup', updateSelection);
+      document.removeEventListener('keyup', updateSelection);
+      window.removeEventListener('scroll', clearOnScroll, true);
+    };
+  }, [onAskInSideChat, scrollContainerRef]);
+
   return (
     <div
       ref={scrollContainerRef}
       onWheel={onWheel}
       onTouchMove={onTouchMove}
       className={`chat-messages-pane relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${
-        isMobile ? 'pt-[calc(3.75rem+env(safe-area-inset-top))]' : 'pt-3 sm:pt-4'
+        isMobile ? 'pt-[calc(3.75rem+env(safe-area-inset-top))]' : 'pt-3'
       } ${
         hasActivityIndicator ? 'pb-12 sm:pb-14' : 'pb-3 sm:pb-4'
       }`}
     >
       {chatMessages.length > 0 && isMobile && mobileExportSlot && createPortal(exportMenuNode, mobileExportSlot)}
+      {selectionQuote && onAskInSideChat && createPortal(
+        <button
+          type="button"
+          onMouseDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onClick={() => {
+            const quote = selectionQuote.text;
+            setSelectionQuote(null);
+            window.getSelection()?.removeAllRanges();
+            onAskInSideChat(quote);
+          }}
+          style={{ top: selectionQuote.top, left: selectionQuote.left }}
+          className="fixed z-50 inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-popover px-3 py-1.5 text-xs font-medium text-popover-foreground shadow-lg transition-colors hover:bg-primary hover:text-primary-foreground"
+        >
+          <MessageSquareDashed className="h-3.5 w-3.5" />
+          <span>侧聊追问</span>
+        </button>,
+        document.body,
+      )}
       {chatMessages.length > 0 && (
         <div
           className={

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Check, Edit2, GitBranch, MoreHorizontal, Pin, PinOff, Trash2, X } from 'lucide-react';
+import { BellOff, Check, CheckCircle2, Edit2, GitBranch, MoreHorizontal, Pin, PinOff, Trash2, X } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { ActionMenu } from '@/shared/ui';
@@ -9,6 +9,7 @@ import { useSessionForkingProviders } from '@/shared/hooks/useProviderCapabiliti
 import { useProviderSessionIdCopy } from '@/modules/sidebar/hooks/useProviderSessionIdCopy';
 import { PROVIDER_LABELS } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import { useSessionPin } from '@/modules/sidebar/hooks/usePinnedSessions';
+import { useSessionLifecycle } from '@/modules/sidebar/hooks/useSessionLifecycle';
 
 type SessionOptionsProps = {
   sessionId: string;
@@ -65,6 +66,9 @@ export default function SessionOptions({
 }: SessionOptionsProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const pin = useSessionPin(sessionId);
+  const lifecycle = useSessionLifecycle();
+  const settled = lifecycle.isSettled(sessionId);
+  const snoozed = lifecycle.isSnoozed(sessionId);
   const providerLabel = PROVIDER_LABELS[provider];
   const { copyState, copyLabel, setOptionsOpen, handleCopyAction, isCopyPending, CopyStateIcon } =
     useProviderSessionIdCopy(sessionId, providerLabel);
@@ -194,6 +198,21 @@ export default function SessionOptions({
               icon: GitBranch,
               onSelect: onFork,
             }] : []),
+            {
+              key: 'settle',
+              label: settled ? '移回进行中 (Active)' : '标记已收尾 (Settled)',
+              icon: CheckCircle2,
+              onSelect: () => lifecycle.setSettled(sessionId, !settled, `已将「${sessionName}」移至已收尾`),
+            },
+            {
+              key: 'snooze',
+              label: snoozed ? '取消静默 (Unsnooze)' : '静默 1 小时 (Snooze)',
+              icon: BellOff,
+              onSelect: () => {
+                if (snoozed) lifecycle.unsnooze(sessionId);
+                else lifecycle.snooze(sessionId, 60 * 60 * 1000, `已将「${sessionName}」静默 1 小时`);
+              },
+            },
             ...(canDelete && !isProcessing ? [{
               key: 'delete',
               label: 'Archive or delete session',

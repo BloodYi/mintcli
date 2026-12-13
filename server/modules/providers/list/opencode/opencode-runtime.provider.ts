@@ -289,10 +289,13 @@ async function spawnOpenCode(command, options = {}, ws, context) {
         args.push(flattenPromptForWindowsShell(promptWithAttachments));
       }
 
+      const extraEnv = options.extraEnv && typeof options.extraEnv === 'object'
+        ? (options.extraEnv as Record<string, string>)
+        : undefined;
       opencodeProcess = spawnFunction('opencode', args, {
         cwd: workingDir,
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...egressEnvironment('opencode'), ...permissionOptions.env },
+        env: { ...egressEnvironment('opencode'), ...permissionOptions.env, ...(extraEnv ?? {}) },
       });
 
       activeOpenCodeProcesses.set(processKey, opencodeProcess);

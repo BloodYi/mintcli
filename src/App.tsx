@@ -8,6 +8,7 @@ import { TaskMasterProvider,TasksSettingsProvider } from '@/modules/task-master'
 import { WebSocketProvider } from '@/shared/context/WebSocketContext';
 import { PluginsProvider } from '@/modules/plugins';
 import { ProjectWorkspaceRoute } from '@/modules/project-workspace';
+import { GuestSessionView } from '@/modules/chat';
 import { i18n } from '@/modules/i18n';
 
 const DEPLOYMENT_ASSET_DIRECTORIES = new Set(['assets', 'static', 'icons', 'images']);
@@ -118,15 +119,23 @@ export default function App() {
             <PluginsProvider>
               <TasksSettingsProvider>
                 <TaskMasterProvider>
-                <ProtectedRoute>
                   <Router basename={routerBasename}>
                     <Routes>
-                      <Route path="/" element={<ProjectWorkspaceRoute />} />
-                      <Route path="/session/:sessionId" element={<ProjectWorkspaceRoute />} />
-                      <Route path="/antigravity" element={<Navigate to="/" replace />} />
+                      <Route path="/guest/:token" element={<GuestSessionView />} />
+                      <Route
+                        path="/*"
+                        element={(
+                          <ProtectedRoute>
+                            <Routes>
+                              <Route path="/" element={<ProjectWorkspaceRoute />} />
+                              <Route path="/session/:sessionId" element={<ProjectWorkspaceRoute />} />
+                              <Route path="/antigravity" element={<Navigate to="/" replace />} />
+                            </Routes>
+                          </ProtectedRoute>
+                        )}
+                      />
                     </Routes>
                   </Router>
-                </ProtectedRoute>
                 </TaskMasterProvider>
               </TasksSettingsProvider>
             </PluginsProvider>

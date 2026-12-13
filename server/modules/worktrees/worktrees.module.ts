@@ -1,6 +1,7 @@
 import { access } from 'node:fs/promises';
 
 import { projectsDb } from '@/modules/database/index.js';
+import { projectConfigService } from '@/modules/project-config/index.js';
 import {
   createProject,
   deleteOrArchiveProject,
@@ -74,7 +75,7 @@ const open: WorktreeServices['open'] = (input) => openWorktreeAsProject(input, {
  * This is the module's composition root: it is the only location that combines
  * concrete adapters with the independently testable workflow functions.
  */
-const worktreeServices: WorktreeServices = {
+export const worktreeServices: WorktreeServices = {
   resolveProjectPath(projectId) {
     const projectPath = worktreeProjects.getProjectPathById(projectId);
     if (!projectPath) {
@@ -91,11 +92,27 @@ const worktreeServices: WorktreeServices = {
     getProjectByPath: worktreeProjects.getProjectByPath,
   }),
   create,
-  createAndOpen: (input) => createAndOpenWorktree(input, {
-    createWorktree: create,
-    openWorktree: open,
-    removeWorktree: remove,
-  }),
+  createAndOpen: async (input) => {
+    const result = await createAndOpenWorktree(input, {
+      createWorktree: create,
+      openWorktree: open,
+      removeWorktree: remove,
+    });
+    // Best-effort project setup hook from `.mintcli.json` or `t3.json`.
+    void projectConfigService
+      .runWorktreeSetup({
+        sourceProjectPath: input.projectPath,
+        worktreePath: result.worktreePath,
+        branch: result.branch,
+      })
+      .catch((error) => {
+        console.warn(
+          '[Worktrees] Project setup script failed:',
+          error instanceof Error ? error.message : error,
+        );
+      });
+    return result;
+  },
   open,
   merge: (input) => mergeWorktree(input, {
     runGit: runGitCommand,

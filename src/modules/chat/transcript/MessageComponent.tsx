@@ -21,6 +21,11 @@ import MessageModelLabel from '@/modules/chat/transcript/MessageModelLabel';
 import MessageSpeakControl from '@/modules/chat/transcript/MessageSpeakControl';
 import { useIsExportingTranscript } from '@/modules/chat/context/TranscriptRenderContext';
 import { MemoryCitations } from '@/modules/chat/transcript/MemoryCitations';
+import UsageLimitRecoveryBar from '@/modules/chat/transcript/UsageLimitRecoveryBar';
+import { detectUsageLimitError } from '@/modules/chat/utils/usageLimitRecovery';
+import { DelegatedTaskCard, isDelegatedTaskToolName } from '@/modules/chat/orchestrator/DelegatedTaskCard';
+import HtmlRenderFrame, { isHtmlRenderToolName } from '@/modules/chat/visual/HtmlRenderFrame';
+import McpAppFrame, { extractMcpAppPayload } from '@/modules/chat/visual/McpAppFrame';
 
 type MessageComponentProps = {
   message: ChatMessage;
@@ -67,6 +72,15 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
       (prevMessage.type === 'error'));
   const messageRef = useRef<HTMLDivElement | null>(null);
   const userCopyContent = String(message.content || '');
+  const usageLimitDetection = useMemo(() => {
+    if (message.type !== 'error' && message.type !== 'assistant') {
+      return { isUsageLimit: false, resetAt: null };
+    }
+    if (message.type === 'assistant' && !/Claude AI usage limit reached/i.test(String(message.content || ''))) {
+      return { isUsageLimit: false, resetAt: null };
+    }
+    return detectUsageLimitError(String(message.content || ''));
+  }, [message.content, message.type]);
   const formattedMessageContent = useMemo(
     () => {
       const content = formatUsageLimitText(String(message.content || ''));
@@ -325,6 +339,20 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   selectedProject={selectedProject}
                 />
               </div>
+            ) : message.isToolUse && isDelegatedTaskToolName(message.toolName) ? (
+              <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">
+                <DelegatedTaskCard
+                  toolInput={message.toolInput}
+                  toolResult={message.toolResult}
+                />
+              </div>
+            ) : message.isToolUse && isHtmlRenderToolName(message.toolName) ? (
+              <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">
+                <HtmlRenderFrame
+                  toolInput={message.toolInput}
+                  toolResult={message.toolResult}
+                />
+              </div>
             ) : message.isToolUse ? (
               <>
                 <div className="flex flex-col">
@@ -357,6 +385,10 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 )}
 
                 {/* Tool Result Section — Bash renders its output inside the command row above. */}
+                {(() => {
+                  const mcpApp = extractMcpAppPayload(message.toolResult);
+                  return mcpApp ? <McpAppFrame payload={mcpApp} /> : null;
+                })()}
                 {message.toolResult && message.toolName !== 'Bash' && !shouldHideToolResult(message.toolName || 'UnknownTool', message.toolResult) && (
                   message.toolResult.isError ? (
                     // Error results — collapsed red row that expands to the content
@@ -497,6 +529,21 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 plain reply or on the plan card it turned that reply into. */}
             {Array.isArray(message.memoryCitations) && message.memoryCitations.length > 0 && (
               <MemoryCitations citations={message.memoryCitations} />
+            )}
+
+            {!isExporting && usageLimitDetection.isUsageLimit && (
+              <UsageLimitRecoveryBar
+                sessionId={transcriptSessionId}
+                detectedResetAt={usageLimitDetection.resetAt}
+                failedAtMs={
+                  message.timestamp instanceof Date
+                    ? message.timestamp.getTime()
+                    : typeof message.timestamp === 'number'
+                      ? message.timestamp
+                      : undefined
+                }
+                runKey={message.id ? String(message.id) : undefined}
+              />
             )}
 
             {(shouldShowAssistantCopyControl || !isGrouped) && (

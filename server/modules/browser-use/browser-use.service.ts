@@ -41,10 +41,11 @@ type BrowserUseSession = {
     width: number;
     height: number;
   } | null;
+  controlMode?: 'agent' | 'user';
   cursor: {
     x: number;
     y: number;
-    actor: 'agent';
+    actor: 'agent' | 'user';
   } | null;
 };
 
@@ -524,6 +525,7 @@ export const browserUseService = {
       message: null,
       profileName,
       viewport: { width: 1440, height: 900 },
+      controlMode: 'agent',
       cursor: null,
     };
 
@@ -590,6 +592,9 @@ export const browserUseService = {
     const session = sessions.get(sessionId);
     if (!session || session.ownerId !== AGENT_OWNER_ID) {
       throw new Error('Browser session not found.');
+    }
+    if (session.controlMode === 'user') {
+      throw new Error('Browser session is currently controlled by the user (Take Control active). Wait until the user releases control.');
     }
     return session;
   },
@@ -784,6 +789,229 @@ export const browserUseService = {
         url: page.url(),
         active: page === (updatedHandle?.page || handle.page),
       })),
+    };
+  },
+
+  async setControlMode(sessionId: string, mode: 'agent' | 'user') {
+    const session = sessions.get(sessionId);
+    if (!session || session.ownerId !== AGENT_OWNER_ID) {
+      throw new Error('Browser session not found.');
+    }
+    session.controlMode = mode === 'user' ? 'user' : 'agent';
+    session.lastAction = mode === 'user' ? 'user_take_control' : 'user_release_control';
+    session.updatedAt = new Date().toISOString();
+    const handle = handles.get(sessionId);
+    if (handle?.page && session.status === 'ready') {
+      await captureSession(session, handle.page).catch(() => undefined);
+    }
+    return publicSession(session);
+  },
+
+  async userInteract(
+    sessionId: string,
+    input: {
+      action: 'click' | 'dblclick' | 'type' | 'press' | 'scroll' | 'navigate' | 'back' | 'forward' | 'reload';
+      normX?: number;
+      normY?: number;
+      x?: number;
+      y?: number;
+      text?: string;
+      key?: string;
+      deltaY?: number;
+      url?: string;
+    },
+  ) {
+    const session = sessions.get(sessionId);
+    if (!session || session.ownerId !== AGENT_OWNER_ID) {
+      throw new Error('Browser session not found.');
+    }
+    const handle = handles.get(sessionId);
+    if (!handle?.page || session.status !== 'ready') {
+      throw new Error('Browser runtime handle is not available.');
+    }
+
+    const viewport = handle.page.viewportSize?.() || session.viewport || { width: 1440, height: 900 };
+    const resolveCoords = () => {
+      if (typeof input.x === 'number' && typeof input.y === 'number') {
+        return {
+          x: Math.max(0, Math.min(viewport.width, Math.round(input.x))),
+          y: Math.max(0, Math.min(viewport.height, Math.round(input.y))),
+        };
+      }
+      const nx = typeof input.normX === 'number' ? Math.max(0, Math.min(1, input.normX)) : 0.5;
+      const ny = typeof input.normY === 'number' ? Math.max(0, Math.min(1, input.normY)) : 0.5;
+      return {
+        x: Math.round(nx * viewport.width),
+        y: Math.round(ny * viewport.height),
+      };
+    };
+
+    session.controlMode = 'user';
+
+    switch (input.action) {
+      case 'click': {
+        const pt = resolveCoords();
+        await handle.page.mouse.click(pt.x, pt.y);
+        session.cursor = { ...pt, actor: 'user' };
+        session.lastAction = `user_click:${pt.x},${pt.y}`;
+        break;
+      }
+      case 'dblclick': {
+        const pt = resolveCoords();
+        await handle.page.mouse.dblclick(pt.x, pt.y);
+        session.cursor = { ...pt, actor: 'user' };
+        session.lastAction = `user_dblclick:${pt.x},${pt.y}`;
+        break;
+      }
+      case 'type': {
+        if (input.text) {
+          await handle.page.keyboard.type(input.text);
+        }
+        session.lastAction = 'user_type';
+        break;
+      }
+      case 'press': {
+        if (input.key) {
+          await handle.page.keyboard.press(input.key);
+        }
+        session.lastAction = `user_press:${input.key || ''}`;
+        break;
+      }
+      case 'scroll': {
+        const deltaY = typeof input.deltaY === 'number' ? input.deltaY : 400;
+        await handle.page.mouse.wheel(0, deltaY);
+        session.lastAction = `user_scroll:${deltaY}`;
+        break;
+      }
+      case 'navigate': {
+        if (input.url) {
+          const url = normalizeUrl(input.url);
+          await handle.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          session.lastAction = `user_navigate:${url}`;
+        }
+        break;
+      }
+      case 'back':
+        await handle.page.goBack({ timeout: 10_000 }).catch(() => undefined);
+        session.lastAction = 'user_back';
+        break;
+      case 'forward':
+        await handle.page.goForward({ timeout: 10_000 }).catch(() => undefined);
+        session.lastAction = 'user_forward';
+        break;
+      case 'reload':
+        await handle.page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => undefined);
+        session.lastAction = 'user_reload';
+        break;
+    }
+
+    await captureSession(session, handle.page);
+    return publicSession(session);
+  },
+
+  async pickElementOrRegion(
+    sessionId: string,
+    input: {
+      normX?: number;
+      normY?: number;
+      rect?: { normX: number; normY: number; normWidth: number; normHeight: number };
+    },
+  ) {
+    const session = sessions.get(sessionId);
+    if (!session || session.ownerId !== AGENT_OWNER_ID) {
+      throw new Error('Browser session not found.');
+    }
+    const handle = handles.get(sessionId);
+    if (!handle?.page || session.status !== 'ready') {
+      throw new Error('Browser runtime handle is not available.');
+    }
+    const viewport = handle.page.viewportSize?.() || session.viewport || { width: 1440, height: 900 };
+    const centerNormX = input.rect
+      ? input.rect.normX + input.rect.normWidth / 2
+      : (typeof input.normX === 'number' ? input.normX : 0.5);
+    const centerNormY = input.rect
+      ? input.rect.normY + input.rect.normHeight / 2
+      : (typeof input.normY === 'number' ? input.normY : 0.5);
+    const px = Math.round(Math.max(0, Math.min(1, centerNormX)) * viewport.width);
+    const py = Math.round(Math.max(0, Math.min(1, centerNormY)) * viewport.height);
+
+    const elementInfo = await handle.page.evaluate(({ x, y }: { x: number; y: number }) => {
+      const g = globalThis as any;
+      const doc = g.document;
+      const cssEscape = (val: string) =>
+        g.CSS && typeof g.CSS.escape === 'function' ? String(g.CSS.escape(val)) : val.replace(/[^\w-]/g, '\\$&');
+      const el = doc?.elementFromPoint?.(x, y);
+      if (!el) return null;
+      const buildSelector = (node: any): string => {
+        if (node.id) return `#${cssEscape(node.id)}`;
+        const parts: string[] = [];
+        let cur: any = node;
+        for (let depth = 0; cur && depth < 4; depth += 1) {
+          let part = String(cur.tagName || 'div').toLowerCase();
+          if (cur.id) {
+            parts.unshift(`#${cssEscape(cur.id)}`);
+            break;
+          }
+          const cls = typeof cur.className === 'string'
+            ? cur.className.trim().split(/\s+/).filter(Boolean).slice(0, 2)
+            : [];
+          if (cls.length > 0) {
+            part += `.${cls.map((c: string) => cssEscape(c)).join('.')}`;
+          }
+          parts.unshift(part);
+          cur = cur.parentElement;
+        }
+        return parts.join(' > ');
+      };
+      const rect = el.getBoundingClientRect();
+      return {
+        tagName: String(el.tagName || '').toLowerCase(),
+        id: el.id || null,
+        className: typeof el.className === 'string' ? el.className.slice(0, 160) : null,
+        role: el.getAttribute?.('role') ?? null,
+        ariaLabel: el.getAttribute?.('aria-label') ?? null,
+        selector: buildSelector(el),
+        text: String(el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 200),
+        boundingBox: {
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        },
+      };
+    }, { x: px, y: py }).catch(() => null);
+
+    let clip: { x: number; y: number; width: number; height: number } | undefined;
+    if (input.rect && input.rect.normWidth > 0.01 && input.rect.normHeight > 0.01) {
+      const rx = Math.max(0, Math.floor(input.rect.normX * viewport.width));
+      const ry = Math.max(0, Math.floor(input.rect.normY * viewport.height));
+      const rw = Math.max(20, Math.min(viewport.width - rx, Math.ceil(input.rect.normWidth * viewport.width)));
+      const rh = Math.max(20, Math.min(viewport.height - ry, Math.ceil(input.rect.normHeight * viewport.height)));
+      clip = { x: rx, y: ry, width: rw, height: rh };
+    } else if (elementInfo?.boundingBox && elementInfo.boundingBox.width >= 10 && elementInfo.boundingBox.height >= 10) {
+      const pad = 16;
+      const rx = Math.max(0, elementInfo.boundingBox.x - pad);
+      const ry = Math.max(0, elementInfo.boundingBox.y - pad);
+      const rw = Math.min(viewport.width - rx, elementInfo.boundingBox.width + pad * 2);
+      const rh = Math.min(viewport.height - ry, elementInfo.boundingBox.height + pad * 2);
+      if (rw >= 20 && rh >= 20) {
+        clip = { x: rx, y: ry, width: rw, height: rh };
+      }
+    }
+
+    const buf = await handle.page
+      .screenshot({ type: 'jpeg', quality: 80, ...(clip ? { clip } : { fullPage: false }) })
+      .catch(() => null);
+    const screenshotDataUrl = buf ? `data:image/jpeg;base64,${Buffer.from(buf).toString('base64')}` : session.screenshotDataUrl;
+
+    return {
+      sessionId,
+      url: handle.page.url() || session.url,
+      title: await handle.page.title().catch(() => session.title),
+      point: { x: px, y: py },
+      clip: clip ?? null,
+      element: elementInfo,
+      screenshotDataUrl,
     };
   },
 

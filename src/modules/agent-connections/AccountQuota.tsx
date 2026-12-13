@@ -27,16 +27,41 @@ export function AccountQuota({
   embedded = false,
   floating = false,
   showUtilities = !embedded,
+  compactOnOverlay = false,
+  reserveRightSlot = true,
 }: {
   id?: string;
   embedded?: boolean;
   /** Desktop chat: a card floating over the transcript's top-right corner instead of a full-width bar. */
   floating?: boolean;
   showUtilities?: boolean;
+  /** Desktop chat: automatically folds the floating card into its pill while a side drawer narrows the pane. */
+  compactOnOverlay?: boolean;
+  /** Desktop chat: leaves room on the right for the transcript's sticky export button (and scrollbar). */
+  reserveRightSlot?: boolean;
 }) {
   // Keep the user’s compact quota preference across refreshes and account switches.
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('account-quota-collapsed') === 'true'; } catch { return false; } });
+  // Temporary compact fold while a side drawer is open so the expanded card does not cover the narrowed transcript.
+  const [prevCompactOnOverlay, setPrevCompactOnOverlay] = useState(compactOnOverlay);
+  const [autoCollapsed, setAutoCollapsed] = useState(() => Boolean(compactOnOverlay));
+  if (prevCompactOnOverlay !== compactOnOverlay) {
+    setPrevCompactOnOverlay(compactOnOverlay);
+    setAutoCollapsed(Boolean(compactOnOverlay));
+  }
   const toggleCollapsed = () => setCollapsed(value => { const next = !value; try { localStorage.setItem('account-quota-collapsed', String(next)); } catch { /* Storage may be disabled. */ } return next; });
+  const isFloatingCollapsed = collapsed || autoCollapsed;
+  const toggleFloatingCollapsed = () => {
+    if (isFloatingCollapsed) {
+      setAutoCollapsed(false);
+      setCollapsed(false);
+      try { localStorage.setItem('account-quota-collapsed', 'false'); } catch { /* Storage may be disabled. */ }
+    } else {
+      setAutoCollapsed(false);
+      setCollapsed(true);
+      try { localStorage.setItem('account-quota-collapsed', 'true'); } catch { /* Storage may be disabled. */ }
+    }
+  };
   // Every snapshot carries the identity it was measured for.
   const [quota, setQuota] = useState<Quota | null>(null);
   // Manual refresh asks the native CLI; ordinary refresh can use its recent snapshot.
@@ -67,9 +92,11 @@ export function AccountQuota({
   const windowLabel = (window: QuotaWindowData) => window.bucket + (window.minutes ? ` · ${window.minutes >= 1440 ? window.minutes / 1440 + ' 天' : window.minutes / 60 + ' 小时'}` : '');
   if (floating) {
     const refresh = () => setRevision(value => value + 1);
-    // right-14 / mt-3 park the card just left of the transcript's sticky export button (h-8, 1rem inset) and level with it.
-    const shell = 'absolute right-14 top-full z-30 mt-3 border border-border/70 bg-background/90 text-xs shadow-[0_14px_36px_-16px_rgba(0,0,0,0.32)] backdrop-blur-md';
-    if (collapsed) {
+    // Park the floating card inside the transcript column: right-[4.25rem] clears both the sticky export button (h-8, 1rem inset) and classic desktop scrollbars; right-4 aligns flush when empty.
+    const rightOffset = reserveRightSlot ? 'right-[4.25rem]' : 'right-4';
+    const maxWidth = reserveRightSlot ? 'max-w-[calc(100%-5.25rem)]' : 'max-w-[calc(100%-2rem)]';
+    const shell = `absolute ${rightOffset} top-full z-20 mt-3 ${maxWidth} border border-border/70 bg-background/92 text-xs shadow-[0_14px_36px_-16px_rgba(0,0,0,0.32)] backdrop-blur-md transition-[right] duration-150`;
+    if (isFloatingCollapsed) {
       // One entry per agy group (its tightest window) keeps the pill short; other providers show every window.
       const pills = groups.size
         ? [...groups].map(([name, windows]) => {
@@ -83,22 +110,24 @@ export function AccountQuota({
         aria-label="展开账号额度"
         aria-busy={busy}
         title={current?.checkedAt ? `剩余额度 · 更新于 ${new Date(current.checkedAt).toLocaleTimeString()}` : '剩余额度'}
-        onClick={toggleCollapsed}
-        className={`${shell} flex h-8 items-center gap-3 rounded-full pl-3 pr-1.5 font-semibold transition-colors hover:bg-background`}
+        onClick={toggleFloatingCollapsed}
+        className={`${shell} flex h-8 items-center gap-2 overflow-hidden rounded-full pl-3 pr-1.5 font-semibold transition-colors hover:bg-background`}
       >
-        {pills.length ? pills.map(pill => {
-          const tone = quotaTone(pill.percent);
-          return <span key={pill.key} className="flex items-center gap-1.5">
-            <span className="text-[10.5px] font-medium text-muted-foreground">{pill.label}</span>
-            <span className={`tabular-nums ${tone.text}`}>{pill.percent === null ? '—' : `${pill.percent}%`}</span>
-            <span aria-hidden="true" className="h-1 w-8 overflow-hidden rounded-full bg-muted"><span className={`block h-full rounded-full ${tone.fill}`} style={{ width: pill.percent === null ? '100%' : `${pill.percent}%` }} /></span>
-          </span>;
-        }) : <span className="font-medium text-muted-foreground">剩余额度</span>}
-        <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 text-muted-foreground" />
+        <span className="scrollbar-hide flex min-w-0 items-center gap-2.5 overflow-x-auto whitespace-nowrap">
+          {pills.length ? pills.map(pill => {
+            const tone = quotaTone(pill.percent);
+            return <span key={pill.key} className="flex shrink-0 items-center gap-1.5">
+              <span className="text-[10.5px] font-medium text-muted-foreground">{pill.label}</span>
+              <span className={`tabular-nums ${tone.text}`}>{pill.percent === null ? '—' : `${pill.percent}%`}</span>
+              <span aria-hidden="true" className="h-1 w-7 overflow-hidden rounded-full bg-muted"><span className={`block h-full rounded-full ${tone.fill}`} style={{ width: pill.percent === null ? '100%' : `${pill.percent}%` }} /></span>
+            </span>;
+          }) : <span className="font-medium text-muted-foreground">剩余额度</span>}
+        </span>
+        <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       </button>;
     }
     const hasActions = showUtilities || Boolean(id?.startsWith('codex:') || id?.startsWith('claude:'));
-    return <section aria-label="当前账号额度" aria-busy={busy} className={`${shell} w-64 rounded-2xl px-3 pb-2.5 pt-2`}>
+    return <section aria-label="当前账号额度" aria-busy={busy} className={`${shell} max-h-[min(70vh,calc(100vh-11rem))] w-64 overflow-y-auto overscroll-contain rounded-2xl px-3 pb-2.5 pt-2`}>
       <div className="flex items-center gap-1.5">
         <strong className="shrink-0 text-[13px] font-semibold text-foreground">剩余额度</strong>
         {current?.planType && <span className="min-w-0 truncate rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">{current.planType}</span>}
@@ -107,7 +136,7 @@ export function AccountQuota({
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground disabled:opacity-50">
           <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
         </button>
-        <button type="button" aria-expanded aria-label="收起账号额度" title="收起" onClick={toggleCollapsed}
+        <button type="button" aria-expanded aria-label="收起账号额度" title="收起" onClick={toggleFloatingCollapsed}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground">
           <ChevronUp aria-hidden="true" className="h-4 w-4" />
         </button>

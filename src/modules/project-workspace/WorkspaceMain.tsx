@@ -259,6 +259,7 @@ function WorkspaceMain({
                 isMobile={isMobile}
                 mobileAccountSlot={isMobile ? mobileAccountSlot : null}
                 desktopAccountSlot={isMobile ? null : desktopAccountSlot}
+                isEditorDocked={!isMobile && Boolean(editingFile) && !editorExpanded}
                 mobileToolsSlot={isMobile ? mobileToolsSlot : null}
                 mobileExportSlot={isMobile ? mobileExportSlot : null}
                 onCloseMobileAccount={isMobile ? handleCloseMobileAccount : undefined}
@@ -314,6 +315,7 @@ function WorkspaceMain({
             <div className="h-full overflow-hidden">
               <GitPanel
                 selectedProject={selectedProject}
+                selectedSession={selectedSession}
                 isMobile={isMobile}
                 onFileOpen={handleFileOpen}
                 onProjectSelect={onProjectSelect}
@@ -327,7 +329,11 @@ function WorkspaceMain({
 
           {shouldShowBrowserTab && activeTab === 'browser' && (
             <div className="h-full overflow-hidden">
-              <BrowserUsePanel isVisible={activeTab === 'browser'} onShowSettings={onShowSettings} />
+              <BrowserUsePanel
+                isVisible={activeTab === 'browser'}
+                projectId={selectedProject?.projectId}
+                onShowSettings={onShowSettings}
+              />
             </div>
           )}
 

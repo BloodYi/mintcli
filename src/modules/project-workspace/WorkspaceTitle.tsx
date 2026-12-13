@@ -1,10 +1,20 @@
+import { lazy, Suspense, useState } from 'react';
+import { ArrowRightLeft, Loader2, Share2, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { api } from '@/shared/api';
 import { LLMProviderLogo } from '@/shared/ui';
-import type { AppTab, Project, ProjectSession } from '@/shared/types';
+import type { AppTab, LLMProvider, Project, ProjectSession } from '@/shared/types';
 import { usePlugins } from '@/modules/plugins';
 import { getSessionTitle } from '@/shared/utils';
 import { useSessionTitleRename } from '@/modules/project-workspace/hooks/useSessionTitleRename';
+
+const LazyProviderHandoffModal = lazy(() =>
+  import('@/modules/chat').then((m) => ({ default: m.ProviderHandoffModal })),
+);
+const LazyGuestShareModal = lazy(() =>
+  import('@/modules/chat').then((m) => ({ default: m.GuestShareModal })),
+);
 
 type WorkspaceTitleProps = {
   activeTab: AppTab;
@@ -56,6 +66,9 @@ export default function WorkspaceTitle({
 }: WorkspaceTitleProps) {
   const { t } = useTranslation();
   const { plugins } = usePlugins();
+  const [generatingTitle, setGeneratingTitle] = useState(false);
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
 
   const pluginDisplayName = activeTab.startsWith('plugin:')
     ? plugins.find((p) => p.name === activeTab.replace('plugin:', ''))?.displayName
@@ -108,15 +121,92 @@ export default function WorkspaceTitle({
                 className="w-full max-w-md rounded border border-border bg-background px-1.5 py-0.5 text-sm font-semibold leading-tight text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
               />
             ) : (
-              <h2
-                title={t('mainContent.renameSessionHint', { title: sessionTitle })}
-                onDoubleClick={startRenaming}
-                className={compact
-                  ? 'cursor-text truncate text-[13px] font-semibold leading-tight text-foreground'
-                  : 'cursor-text truncate text-sm font-semibold leading-tight text-foreground'}
-              >
-                {sessionTitle}
-              </h2>
+              <div className="flex min-w-0 items-center gap-1">
+                <h2
+                  title={t('mainContent.renameSessionHint', { title: sessionTitle })}
+                  onDoubleClick={startRenaming}
+                  className={compact
+                    ? 'cursor-text truncate text-[13px] font-semibold leading-tight text-foreground'
+                    : 'cursor-text truncate text-sm font-semibold leading-tight text-foreground'}
+                >
+                  {sessionTitle}
+                </h2>
+                {!compact && selectedSession?.id && (
+                  <button
+                    type="button"
+                    disabled={generatingTitle}
+                    onClick={async () => {
+                      if (!selectedSession?.id || generatingTitle) return;
+                      setGeneratingTitle(true);
+                      try {
+                        const res = await api.textGeneration.generateSessionTitle({
+                          sessionId: selectedSession.id,
+                          apply: true,
+                        });
+                        if (res.ok) {
+                          const data = (await res.json()) as { title?: string };
+                          if (data.title) {
+                            await onRenameSession(selectedSession.id, data.title);
+                          }
+                        }
+                      } catch {
+                        // Silently ignore when lightweight text model is not configured.
+                      } finally {
+                        setGeneratingTitle(false);
+                      }
+                    }}
+                    title="使用轻量文本模型自动重生成会话标题"
+                    aria-label="自动生成会话标题"
+                    className="shrink-0 rounded p-0.5 text-muted-foreground/60 transition-colors hover:bg-muted hover:text-primary disabled:opacity-40"
+                  >
+                    {generatingTitle ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                  </button>
+                )}
+                {!compact && selectedSession?.id && (
+                  <button
+                    type="button"
+                    onClick={() => setHandoffOpen(true)}
+                    title="会中切换引擎交接（Portable Context Handoff）"
+                    aria-label="切换引擎交接"
+                    className="shrink-0 rounded p-0.5 text-muted-foreground/60 transition-colors hover:bg-muted hover:text-primary"
+                  >
+                    <ArrowRightLeft className="h-3 w-3" />
+                  </button>
+                )}
+                {!compact && selectedSession?.id && (
+                  <button
+                    type="button"
+                    onClick={() => setShareOpen(true)}
+                    title="生成 24h 访客临时围观链接（Guest Link）"
+                    aria-label="分享访客链接"
+                    className="shrink-0 rounded p-0.5 text-muted-foreground/60 transition-colors hover:bg-muted hover:text-primary"
+                  >
+                    <Share2 className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            )}
+            {selectedSession?.id && handoffOpen && (
+              <Suspense fallback={null}>
+                <LazyProviderHandoffModal
+                  isOpen={handoffOpen}
+                  sourceSessionId={selectedSession.id}
+                  sourceProvider={(selectedSession.__provider || 'claude') as LLMProvider}
+                  onClose={() => setHandoffOpen(false)}
+                  onHandoffComplete={(targetSessionId) => {
+                    window.location.assign(`/session/${encodeURIComponent(targetSessionId)}`);
+                  }}
+                />
+              </Suspense>
+            )}
+            {selectedSession?.id && shareOpen && (
+              <Suspense fallback={null}>
+                <LazyGuestShareModal
+                  isOpen={shareOpen}
+                  sessionId={selectedSession.id}
+                  onClose={() => setShareOpen(false)}
+                />
+              </Suspense>
             )}
             {!compact && (
               <div className="truncate text-[11px] leading-tight text-muted-foreground">{selectedProject.displayName}</div>

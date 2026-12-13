@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  ArrowLeft,
+  ArrowRight,
   Bot,
   Clock3,
+  Crosshair,
   Download,
   Expand,
   ExternalLink,
+  Hand,
   Loader2,
+  MessageSquarePlus,
   MonitorPlay,
+  PictureInPicture2,
   RefreshCw,
+  RotateCw,
+  Send,
   Settings,
   Square,
   Trash2,
@@ -18,8 +26,10 @@ import {
 import { cn } from '@/shared/utils';
 import { Badge, Button } from '@/shared/ui';
 import { api, readApiJson, ApiRequestError } from '@/shared/api';
+import { addReviewComment } from '@/shared/reviewComments';
 import type { SettingsMainTab } from '@/shared/types';
 import BrowserSessionSpeech from '@/modules/browser-use/BrowserSessionSpeech';
+import { openFloatingBrowserPreview } from '@/modules/browser-use/floatingPreviewStore';
 
 type BrowserUseStatus = {
   enabled: boolean;
@@ -47,15 +57,33 @@ type BrowserUseSession = {
     width: number;
     height: number;
   } | null;
+  controlMode?: 'agent' | 'user';
   cursor: {
     x: number;
     y: number;
-    actor: 'agent';
+    actor: 'agent' | 'user';
   } | null;
+};
+
+type PickedElementResult = {
+  url: string | null;
+  title: string | null;
+  point: { x: number; y: number };
+  element: {
+    tagName: string;
+    id: string | null;
+    className: string | null;
+    role: string | null;
+    ariaLabel: string | null;
+    selector: string;
+    text: string;
+  } | null;
+  screenshotDataUrl: string | null;
 };
 
 type BrowserUsePanelProps = {
   isVisible: boolean;
+  projectId?: string;
   onShowSettings?: (tab?: SettingsMainTab) => void;
 };
 
@@ -145,7 +173,7 @@ const PROMPT_KEYS = ['browserUse.prompt1', 'browserUse.prompt2'];
 const SESSION_REFRESH_INTERVAL_MS = 4000;
 
 /** Used by the project-workspace module to render the Browser tab's session list and live preview. */
-export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUsePanelProps) {
+export default function BrowserUsePanel({ isVisible, projectId, onShowSettings }: BrowserUsePanelProps) {
   const { t } = useTranslation('settings');
   const [status, setStatus] = useState<BrowserUseStatus | null>(null);
   const [sessions, setSessions] = useState<BrowserUseSession[]>([]);
@@ -155,6 +183,13 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
   const [isInstalling, setIsInstalling] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pickerMode, setPickerMode] = useState(false);
+  const [navUrlDraft, setNavUrlDraft] = useState('');
+  const [typeDraft, setTypeDraft] = useState('');
+  const [dragBox, setDragBox] = useState<{ startX: number; startY: number; curX: number; curY: number } | null>(null);
+  const [pickedResult, setPickedResult] = useState<PickedElementResult | null>(null);
+  const [annotationNote, setAnnotationNote] = useState('');
+  const [annotationToast, setAnnotationToast] = useState<string | null>(null);
   const refreshRequestRef = useRef<AbortController | null>(null);
 
   const selectedSession = useMemo(
@@ -212,18 +247,124 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
     }
   }, [t]);
 
+  const isUserControl = selectedSession?.controlMode === 'user';
+
   useEffect(() => {
     if (!isVisible) return;
     void refresh();
     const interval = window.setInterval(() => {
       if (document.visibilityState !== 'hidden') void refresh(false);
-    }, SESSION_REFRESH_INTERVAL_MS);
+    }, isUserControl ? 1000 : SESSION_REFRESH_INTERVAL_MS);
     return () => {
       window.clearInterval(interval);
       refreshRequestRef.current?.abort();
       refreshRequestRef.current = null;
     };
-  }, [isVisible, refresh]);
+  }, [isVisible, isUserControl, refresh]);
+
+  const applyUpdatedSession = (updated?: BrowserUseSession) => {
+    if (!updated) return;
+    setSessions((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+  };
+
+  const toggleTakeControl = () => runAction(async () => {
+    if (!selectedSession) return;
+    const nextMode = selectedSession.controlMode === 'user' ? 'agent' : 'user';
+    const response = await api.browserUse.setControl(selectedSession.id, nextMode);
+    const json = await readApiJson<{ data: { session: BrowserUseSession } }>(response);
+    applyUpdatedSession(json.data.session);
+    if (nextMode === 'user') setPickerMode(false);
+  });
+
+  const sendInteraction = async (payload: Record<string, unknown>) => {
+    if (!selectedSession || selectedSession.status !== 'ready') return;
+    setIsBusy(true);
+    try {
+      const response = await api.browserUse.interact(selectedSession.id, payload);
+      const json = await readApiJson<{ data: { session: BrowserUseSession } }>(response);
+      applyUpdatedSession(json.data.session);
+    } catch (err) {
+      setError(localizeApiError(err, 'browserUse.actionFailed', t));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleSurfaceMouseDown = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!pickerMode) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const normX = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const normY = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+    setDragBox({ startX: normX, startY: normY, curX: normX, curY: normY });
+  };
+
+  const handleSurfaceMouseMove = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!pickerMode || !dragBox) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const normX = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const normY = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+    setDragBox((prev) => (prev ? { ...prev, curX: normX, curY: normY } : null));
+  };
+
+  const handleSurfaceMouseUp = async (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!selectedSession || selectedSession.status !== 'ready') return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const normX = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const normY = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+
+    if (pickerMode && dragBox) {
+      const box = dragBox;
+      setDragBox(null);
+      const x = Math.min(box.startX, normX);
+      const y = Math.min(box.startY, normY);
+      const w = Math.abs(normX - box.startX);
+      const h = Math.abs(normY - box.startY);
+      setIsBusy(true);
+      try {
+        const res = await api.browserUse.pickElement(
+          selectedSession.id,
+          w > 0.02 && h > 0.02
+            ? { rect: { normX: x, normY: y, normWidth: w, normHeight: h } }
+            : { normX, normY },
+        );
+        const json = await readApiJson<{ data: PickedElementResult }>(res);
+        setPickedResult(json.data);
+      } catch (err) {
+        setError(localizeApiError(err, 'browserUse.actionFailed', t));
+      } finally {
+        setIsBusy(false);
+      }
+      return;
+    }
+
+    if (isUserControl) {
+      await sendInteraction({ action: 'click', normX, normY });
+    }
+  };
+
+  const handleInjectAnnotation = () => {
+    if (!pickedResult) return;
+    const el = pickedResult.element;
+    const descriptor = el
+      ? `<${el.tagName}> selector="${el.selector}"${el.text ? ` text="${el.text.slice(0, 100)}"` : ''}`
+      : `Region at (${pickedResult.point.x}, ${pickedResult.point.y})`;
+    addReviewComment({
+      projectId: projectId || 'default',
+      source: 'file',
+      filePath: pickedResult.url || 'browser://page',
+      rangeLabel: el ? el.selector : `(${pickedResult.point.x},${pickedResult.point.y})`,
+      startLine: 1,
+      endLine: 1,
+      excerpt: `URL: ${pickedResult.url || ''}\nTitle: ${pickedResult.title || ''}\nDOM: ${descriptor}`,
+      fenceLanguage: 'text',
+      comment: annotationNote.trim() || `请检查浏览器页面中的这个 UI 元素：${descriptor}`,
+    });
+    setAnnotationNote('');
+    setPickedResult(null);
+    setPickerMode(false);
+    setAnnotationToast('已将页面元素与标注注入聊天输入框');
+    window.setTimeout(() => setAnnotationToast(null), 3000);
+  };
 
   const runAction = useCallback(async (action: () => Promise<void>) => {
     setIsBusy(true);
@@ -352,14 +493,105 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
   );
 
   const renderBrowserSurface = (fullscreen = false) => (
-    <div className={cn('flex flex-1 items-center justify-center bg-neutral-950', fullscreen ? 'min-h-[80vh]' : 'min-h-[420px]')}>
+    <div className={cn('flex flex-1 flex-col items-center justify-center bg-neutral-950', fullscreen ? 'min-h-[80vh]' : 'min-h-[420px]')}>
+      {isUserControl && selectedSession?.status === 'ready' && (
+        <div className="flex w-full flex-wrap items-center gap-1.5 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs">
+          <span className="font-semibold text-amber-400">人工接管中（Agent 已暂停）</span>
+          <button type="button" onClick={() => void sendInteraction({ action: 'back' })} className="rounded border border-white/15 p-1 text-white/80 hover:bg-white/10" title="后退">
+            <ArrowLeft className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" onClick={() => void sendInteraction({ action: 'forward' })} className="rounded border border-white/15 p-1 text-white/80 hover:bg-white/10" title="前进">
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+          <button type="button" onClick={() => void sendInteraction({ action: 'reload' })} className="rounded border border-white/15 p-1 text-white/80 hover:bg-white/10" title="刷新">
+            <RotateCw className="h-3.5 w-3.5" />
+          </button>
+          <form
+            className="flex min-w-[160px] flex-1 items-center gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (navUrlDraft.trim()) {
+                void sendInteraction({ action: 'navigate', url: navUrlDraft.trim() });
+                setNavUrlDraft('');
+              }
+            }}
+          >
+            <input
+              type="text"
+              value={navUrlDraft}
+              onChange={(e) => setNavUrlDraft(e.target.value)}
+              placeholder={selectedSession.url || '输入 URL 跳转…'}
+              className="h-6 flex-1 rounded border border-white/20 bg-black/50 px-2 text-[11px] text-white placeholder:text-white/40"
+            />
+          </form>
+          <form
+            className="flex items-center gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (typeDraft) {
+                void sendInteraction({ action: 'type', text: typeDraft });
+                setTypeDraft('');
+              }
+            }}
+          >
+            <input
+              type="text"
+              value={typeDraft}
+              onChange={(e) => setTypeDraft(e.target.value)}
+              placeholder="输入文本发送按键…"
+              className="h-6 w-36 rounded border border-white/20 bg-black/50 px-2 text-[11px] text-white placeholder:text-white/40"
+            />
+            <button type="submit" className="rounded bg-white/15 px-1.5 py-1 text-white hover:bg-white/25" title="输入文本">
+              <Send className="h-3 w-3" />
+            </button>
+            <button type="button" onClick={() => void sendInteraction({ action: 'press', key: 'Enter' })} className="rounded border border-white/20 px-1.5 py-0.5 text-[10px] text-white/80 hover:bg-white/15">
+              Enter
+            </button>
+          </form>
+        </div>
+      )}
+
+      {pickerMode && (
+        <div className="flex w-full items-center justify-between border-b border-indigo-500/30 bg-indigo-500/15 px-3 py-1 text-xs text-indigo-200">
+          <span>元素拾取 / 画框标注模式：点击任意 DOM 元素或拖拽画框选中 UI 区域</span>
+          <button type="button" onClick={() => setPickerMode(false)} className="text-[11px] underline">
+            退出
+          </button>
+        </div>
+      )}
+
       {selectedSession?.screenshotDataUrl ? (
-        <div className="relative inline-block max-h-full">
+        <div
+          className={cn(
+            'relative inline-block max-h-full select-none',
+            pickerMode ? 'cursor-crosshair' : isUserControl ? 'cursor-pointer' : '',
+          )}
+          onMouseDown={handleSurfaceMouseDown}
+          onMouseMove={handleSurfaceMouseMove}
+          onMouseUp={(e) => void handleSurfaceMouseUp(e)}
+          onWheel={(e) => {
+            if (isUserControl) {
+              void sendInteraction({ action: 'scroll', deltaY: Math.round(e.deltaY) });
+            }
+          }}
+        >
           <img
             src={selectedSession.screenshotDataUrl}
             alt={t('browserUse.screenshotAlt')}
+            draggable={false}
             className={fullscreen ? 'block max-h-[80vh] w-auto max-w-full object-contain' : 'block max-h-[72vh] w-auto max-w-full object-contain'}
           />
+          {dragBox && (
+            <div
+              className="pointer-events-none absolute border-2 border-indigo-400 bg-indigo-500/20"
+              style={{
+                left: `${Math.min(dragBox.startX, dragBox.curX) * 100}%`,
+                top: `${Math.min(dragBox.startY, dragBox.curY) * 100}%`,
+                width: `${Math.abs(dragBox.curX - dragBox.startX) * 100}%`,
+                height: `${Math.abs(dragBox.curY - dragBox.startY) * 100}%`,
+              }}
+            />
+          )}
           {cursorStyle && (
             <div
               className="pointer-events-none absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white/90 bg-primary/80 shadow-[0_0_0_6px_hsl(var(--primary)/0.18)]"
@@ -374,6 +606,47 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
           <MonitorPlay className="mx-auto h-9 w-9 text-neutral-500" />
           <div className="mt-3 text-sm font-medium text-neutral-100">{selectedSession?.message || t('browserUse.waitingScreenshot')}</div>
           <p className="mt-1 text-xs text-neutral-400">{t('browserUse.waitingScreenshotHint')}</p>
+        </div>
+      )}
+
+      {pickedResult && (
+        <div className="w-full border-t border-border bg-background p-3 text-xs">
+          <div className="flex flex-wrap items-start gap-3">
+            {pickedResult.screenshotDataUrl && (
+              <img
+                src={pickedResult.screenshotDataUrl}
+                alt="Picked element preview"
+                className="h-16 w-24 rounded border border-border object-cover"
+              />
+            )}
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="font-semibold text-foreground">
+                已拾取元素：{pickedResult.element ? `<${pickedResult.element.tagName}> ${pickedResult.element.selector}` : `(${pickedResult.point.x}, ${pickedResult.point.y})`}
+              </div>
+              {pickedResult.element?.text && (
+                <div className="truncate text-[11px] text-muted-foreground">文本：{pickedResult.element.text}</div>
+              )}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={annotationNote}
+                  onChange={(e) => setAnnotationNote(e.target.value)}
+                  placeholder="写下 UI 批注或修改要求（回车注入到聊天框）…"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleInjectAnnotation();
+                  }}
+                  className="flex-1 rounded-md border border-border bg-background px-2 py-1 text-xs"
+                />
+                <Button type="button" size="sm" onClick={handleInjectAnnotation} className="h-7 gap-1 px-2.5 text-xs">
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  注入到对话
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setPickedResult(null)} className="h-7 px-2 text-xs">
+                  取消
+                </Button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
@@ -428,6 +701,11 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
       {error && (
         <div className="border-b border-destructive/20 bg-destructive/10 px-4 py-2 text-sm text-destructive">
           {error}
+        </div>
+      )}
+      {annotationToast && (
+        <div className="border-b border-emerald-500/20 bg-emerald-500/10 px-4 py-1.5 text-xs text-emerald-700 dark:text-emerald-300">
+          {annotationToast}
         </div>
       )}
 
@@ -490,6 +768,39 @@ export default function BrowserUsePanel({ isVisible, onShowSettings }: BrowserUs
                   <div className="hidden text-xs text-muted-foreground md:block">
                     {formatAction(selectedSession?.lastAction || null, t)}
                   </div>
+                  <Button
+                    variant={isUserControl ? 'default' : 'outline'}
+                    size="sm"
+                    className="h-7 gap-1 px-2 text-xs"
+                    onClick={toggleTakeControl}
+                    disabled={isBusy || !selectedSession || selectedSession.status !== 'ready'}
+                    title={isUserControl ? '归还浏览器控制权给 Agent' : '人工接管浏览器（手动登录、过验证码或点击页面）'}
+                  >
+                    <Hand className="h-3.5 w-3.5" />
+                    <span>{isUserControl ? '归还控制权' : '人工接管'}</span>
+                  </Button>
+                  <Button
+                    variant={pickerMode ? 'default' : 'outline'}
+                    size="sm"
+                    className="h-7 gap-1 px-2 text-xs"
+                    onClick={() => setPickerMode((prev) => !prev)}
+                    disabled={isBusy || !selectedSession || selectedSession.status !== 'ready'}
+                    title="点选 DOM 元素或拖拽画框标注 UI 问题并注入对话"
+                  >
+                    <Crosshair className="h-3.5 w-3.5" />
+                    <span>元素标注</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 w-8 p-0"
+                    onClick={() => selectedSession && openFloatingBrowserPreview(selectedSession.id)}
+                    disabled={!selectedSession}
+                    title="画中画悬浮预览（切回对话继续观看）"
+                    aria-label="悬浮预览"
+                  >
+                    <PictureInPicture2 className="h-4 w-4" />
+                  </Button>
                   <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => setIsFullscreen(true)} disabled={!selectedSession?.screenshotDataUrl} title={t('browserUse.fullScreen')} aria-label={t('browserUse.fullScreen')}>
                     <Expand className="h-4 w-4" />
                   </Button>

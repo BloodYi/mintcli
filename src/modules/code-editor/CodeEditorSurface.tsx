@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { EditorView } from '@codemirror/view';
 import { oneDark } from '@codemirror/theme-one-dark';
@@ -7,6 +7,12 @@ import type { Extension } from '@codemirror/state';
 import type { CodeEditorGotoTarget } from '@/shared/types';
 
 import MarkdownPreview from '@/modules/code-editor/markdown/MarkdownPreview';
+
+export type CodeEditorLineSelection = {
+  startLine: number;
+  endLine: number;
+  hasSelection: boolean;
+};
 
 type CodeEditorSurfaceProps = {
   content: string;
@@ -19,6 +25,7 @@ type CodeEditorSurfaceProps = {
   extensions: Extension[];
   // Line to reveal once the document is loaded (`path:line` references).
   gotoTarget?: CodeEditorGotoTarget | null;
+  onSelectionChange?: (selection: CodeEditorLineSelection | null) => void;
 };
 
 /** Rendered by CodeEditor inside the code-editor module to show either the CodeMirror editing surface or the markdown preview. */
@@ -32,7 +39,28 @@ export default function CodeEditorSurface({
   showLineNumbers,
   extensions,
   gotoTarget = null,
+  onSelectionChange,
 }: CodeEditorSurfaceProps) {
+  const onSelectionChangeRef = useRef(onSelectionChange);
+  onSelectionChangeRef.current = onSelectionChange;
+
+  const combinedExtensions = useMemo(() => {
+    const listener = EditorView.updateListener.of((update) => {
+      if (!update.selectionSet && !update.docChanged) return;
+      const cb = onSelectionChangeRef.current;
+      if (!cb) return;
+      const main = update.state.selection.main;
+      const startLine = update.state.doc.lineAt(main.from).number;
+      const endPos = main.to > main.from && update.state.doc.lineAt(main.to).from === main.to ? main.to - 1 : main.to;
+      const endLine = update.state.doc.lineAt(endPos).number;
+      cb({
+        startLine: Math.min(startLine, endLine),
+        endLine: Math.max(startLine, endLine),
+        hasSelection: !main.empty,
+      });
+    });
+    return [...extensions, listener];
+  }, [extensions]);
   // Tracked as state, not a ref: the editor view is created after the first
   // render, and a ref would not re-run the effect once it lands.
   const [view, setView] = useState<EditorView | null>(null);
@@ -72,7 +100,7 @@ export default function CodeEditorSurface({
       onCreateEditor={setView}
       value={content}
       onChange={onChange}
-      extensions={extensions}
+      extensions={combinedExtensions}
       theme={isDarkMode ? oneDark : undefined}
       height="100%"
       style={{

@@ -2,6 +2,7 @@ import { memo } from 'react';
 
 import { AgyApiConnectionProvider } from '@/modules/antigravity';
 import { AnimatedThemeBackdrop, AnimatedThemesProvider } from '@/modules/animated-themes';
+import { FloatingBrowserPreview } from '@/modules/browser-use';
 import ProjectEffects from '@/modules/project-workspace/controllers/ProjectEffects';
 import type { ProjectWorkspaceShellProps } from '@/shared/types';
 import ProjectCommandPalette from '@/modules/project-workspace/ProjectCommandPalette';
@@ -38,6 +39,7 @@ function ProjectWorkspaceShell({
             </div>
 
             <ProjectCommandPalette />
+            <FloatingBrowserPreview />
             {/* Last flex child on purpose: when pinned it docks to the right of the main region. */}
             <ProjectQuickSettingsRegion />
           </div>

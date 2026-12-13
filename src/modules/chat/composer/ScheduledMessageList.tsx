@@ -46,10 +46,17 @@ export function ScheduledMessageList({ scheduledMessages, onCancel }: ScheduledM
               <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             )}
             <div className="min-w-0 flex-1">
-              <p className="text-[11px] text-muted-foreground">
-                {isFailed
-                  ? t('schedule.failed', { reason: message.failureReason ?? '' })
-                  : t('schedule.pending', { when: new Date(message.scheduledFor).toLocaleString() })}
+              <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                {message.options?.kind === 'usage_limit_resume' && (
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                    限额重置自动续跑
+                  </span>
+                )}
+                <span>
+                  {isFailed
+                    ? t('schedule.failed', { reason: message.failureReason ?? '' })
+                    : t('schedule.pending', { when: new Date(message.scheduledFor).toLocaleString() })}
+                </span>
               </p>
               <p className="mt-0.5 truncate text-foreground">{message.content}</p>
             </div>

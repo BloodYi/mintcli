@@ -6,6 +6,7 @@ import { getStatusBadgeClass, getStatusLabelKey } from '@/modules/git-panel/util
 import GitDiffViewer from '@/modules/git-panel/GitDiffViewer';
 
 type CompareFileItemProps = {
+  projectId?: string;
   file: GitBranchDiffFile;
   isMobile: boolean;
   isExpanded: boolean;
@@ -21,6 +22,7 @@ type CompareFileItemProps = {
 
 /** Rendered by CompareView for one file that differs from the compare base, with its status badge and expandable diff. */
 export default function CompareFileItem({
+  projectId,
   file,
   isMobile,
   isExpanded,
@@ -126,7 +128,7 @@ export default function CompareFileItem({
           ) : isRenameOnly ? (
             <div className="p-4 text-center text-sm text-muted-foreground">{t('git:compare.renameOnly')}</div>
           ) : (
-            <GitDiffViewer diff={diff} isMobile={isMobile} wrapText={wrapText} />
+            <GitDiffViewer diff={diff} isMobile={isMobile} wrapText={wrapText} filePath={file.path} projectId={projectId} />
           )}
         </div>
       </div>

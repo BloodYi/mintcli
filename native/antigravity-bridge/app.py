@@ -1866,6 +1866,33 @@ class ChatRequest(BaseModel):
     use_transam: StrictBool = False
     use_agy_fast: StrictBool = False
     account_id: str | None = None
+    extra_mcp_servers: dict[str, Any] | None = None
+
+
+def _merge_extra_mcp_servers(
+    agy_fast_cfg: dict[str, Any] | None,
+    agy_fast_meta: dict[str, Any] | None,
+    extra_mcp_servers: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None, list[str] | None]:
+    acp_list: list[dict[str, Any]] = []
+    if agy_fast_cfg and agy_fast_meta and isinstance(agy_fast_cfg.get("acp_mcp_servers"), list):
+        acp_list.extend(agy_fast_cfg["acp_mcp_servers"])
+    if isinstance(extra_mcp_servers, dict) and isinstance(extra_mcp_servers.get("acp"), list):
+        acp_list.extend(item for item in extra_mcp_servers["acp"] if isinstance(item, dict))
+
+    claude_map: dict[str, Any] = {}
+    if agy_fast_cfg and agy_fast_meta and isinstance(agy_fast_cfg.get("claude_mcp_servers"), dict):
+        claude_map.update(agy_fast_cfg["claude_mcp_servers"])
+    if isinstance(extra_mcp_servers, dict) and isinstance(extra_mcp_servers.get("claude"), dict):
+        claude_map.update(extra_mcp_servers["claude"])
+
+    allowed_list: list[str] = []
+    if agy_fast_cfg and agy_fast_meta and isinstance(agy_fast_cfg.get("claude_allowed_tools"), list):
+        allowed_list.extend(str(item) for item in agy_fast_cfg["claude_allowed_tools"] if isinstance(item, str))
+    if isinstance(extra_mcp_servers, dict) and isinstance(extra_mcp_servers.get("allowed_tools"), list):
+        allowed_list.extend(str(item) for item in extra_mcp_servers["allowed_tools"] if isinstance(item, str))
+
+    return (acp_list or None), (claude_map or None), (allowed_list or None)
 
 
 def _api_environment(env: dict[str, str], api: ApiConnection) -> dict[str, str]:
@@ -4959,7 +4986,7 @@ async def chat(req: ChatRequest):
                             timeout=0,
                             register_injector=register_injector,
                             use_armor=req.use_armor,
-                            mcp_servers=(agy_fast_cfg["acp_mcp_servers"] if agy_fast_cfg and agy_fast_meta else None),
+                            mcp_servers=_merge_extra_mcp_servers(agy_fast_cfg, agy_fast_meta, req.extra_mcp_servers)[0],
                             agy_fast_info=agy_fast_meta,
                             is_shutting_down=lambda: web_turns.shutting_down,
                         ):
@@ -5042,8 +5069,8 @@ async def chat(req: ChatRequest):
                         register_injector=register_injector,
                         use_armor=req.use_armor,
                         use_agy_fast=bool(agy_fast_meta),
-                        agy_fast_mcp_servers=(agy_fast_cfg["claude_mcp_servers"] if agy_fast_cfg and agy_fast_meta else None),
-                        agy_fast_allowed_tools=(agy_fast_cfg["claude_allowed_tools"] if agy_fast_cfg and agy_fast_meta else None),
+                        agy_fast_mcp_servers=_merge_extra_mcp_servers(agy_fast_cfg, agy_fast_meta, req.extra_mcp_servers)[1],
+                        agy_fast_allowed_tools=_merge_extra_mcp_servers(agy_fast_cfg, agy_fast_meta, req.extra_mcp_servers)[2],
                         is_shutting_down=lambda: web_turns.shutting_down,
                     ):
                         if event.get("event") == "armor_status":
@@ -5147,7 +5174,7 @@ async def chat(req: ChatRequest):
                 register_injector=register_injector,
                 account_id=turn_account_id,
                 use_armor=req.use_armor,
-                mcp_servers=(agy_fast_cfg["acp_mcp_servers"] if agy_fast_cfg and agy_fast_meta else None),
+                mcp_servers=_merge_extra_mcp_servers(agy_fast_cfg, agy_fast_meta, req.extra_mcp_servers)[0],
                 agy_fast_info=agy_fast_meta,
             ):
                 if event.get("event") == "init" and event.get("conversation_id") and agy_fast_meta:
@@ -5338,7 +5365,7 @@ async def openai_chat(req: ChatRequest) -> Response:
                 api_connection=req.api_connection,
                 system_append=compat_system_append,
                 use_armor=req.use_armor,
-                mcp_servers=(agy_fast_cfg["acp_mcp_servers"] if agy_fast_cfg and agy_fast_meta else None),
+                mcp_servers=_merge_extra_mcp_servers(agy_fast_cfg, agy_fast_meta, req.extra_mcp_servers)[0],
                 agy_fast_info=agy_fast_meta,
             ):
                 if ev.get("event") == "init" and ev.get("conversation_id") and agy_fast_meta:

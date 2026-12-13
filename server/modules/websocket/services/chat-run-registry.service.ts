@@ -64,6 +64,58 @@ const sessionLocks = new Set<string>();
 // Installed by the server, so standalone gateways need no monitoring database.
 let onCompleted: ((id: string) => Promise<void>) | undefined;
 
+export type PreparedRunInjection = {
+  extraMcpServers?: Record<string, {
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+  }>;
+  extraEnv?: Record<string, string>;
+  orchestratorAutoAllow?: boolean;
+};
+
+export type ChatTurnLifecycleHooks = {
+  onPrepareRun?: (input: {
+    sessionId: string;
+    provider: LLMProvider;
+    userId: string | number | null;
+    permissionMode?: string;
+    projectPath?: string;
+    connectionId?: string;
+  }) => PreparedRunInjection | null | undefined;
+  onTurnStart?: (input: {
+    sessionId: string;
+    provider: LLMProvider;
+    userId: number | null;
+    command: string;
+    projectPath?: string;
+    isApiConnection?: boolean;
+  }) => Promise<unknown> | unknown;
+  onTokenBudget?: (input: {
+    sessionId: string;
+    provider: LLMProvider;
+    tokenBudget: Record<string, unknown>;
+  }) => void;
+  onTurnEnd?: (input: {
+    sessionId: string;
+    provider: LLMProvider;
+    startToken?: unknown;
+    aborted?: boolean;
+  }) => Promise<void> | void;
+  onAbortSession?: (sessionId: string) => Promise<void> | void;
+  onPermissionEvent?: (input: {
+    sessionId: string;
+    provider: LLMProvider;
+    kind: 'permission_request' | 'permission_resolved' | 'permission_cancelled';
+    requestId: string;
+    toolName?: string;
+    input?: unknown;
+    reason?: string;
+  }) => void;
+};
+
+let turnHooks: ChatTurnLifecycleHooks | undefined;
+
 /**
  * Answers whether a completed run must stay registered a while longer. Set by
  * the composition root to the provider runtimes' background-work check: a
@@ -121,6 +173,39 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     sessionId: run.appSessionId,
     seq: run.lastSeq,
   };
+
+  if (message.kind === 'status' && message.text === 'token_budget' && message.tokenBudget && typeof message.tokenBudget === 'object') {
+    try {
+      turnHooks?.onTokenBudget?.({
+        sessionId: run.appSessionId,
+        provider: run.provider,
+        tokenBudget: message.tokenBudget as Record<string, unknown>,
+      });
+    } catch {
+      // Telemetry hooks must never interrupt live streaming.
+    }
+  }
+
+  if (
+    (message.kind === 'permission_request'
+      || message.kind === 'permission_resolved'
+      || message.kind === 'permission_cancelled')
+    && typeof message.requestId === 'string'
+  ) {
+    try {
+      turnHooks?.onPermissionEvent?.({
+        sessionId: run.appSessionId,
+        provider: run.provider,
+        kind: message.kind,
+        requestId: message.requestId,
+        toolName: typeof message.toolName === 'string' ? message.toolName : undefined,
+        input: message.input,
+        reason: typeof message.reason === 'string' ? message.reason : undefined,
+      });
+    } catch {
+      // Permission notification hooks must never interrupt live streaming.
+    }
+  }
 
   if (message.kind === 'complete') {
     // The provider may report its own id here; the frontend only ever knows
@@ -201,6 +286,15 @@ export const chatRunRegistry = {
   /** The server registers its usage collector once for interactive and detached runs. */
   setCompletionHandler(handler?: (id: string) => Promise<void>): void {
     onCompleted = handler;
+  },
+
+  /** Optional server-installed hooks for turn snapshots and Claude idle compaction. */
+  setTurnHooks(hooks?: ChatTurnLifecycleHooks): void {
+    turnHooks = hooks;
+  },
+
+  getTurnHooks(): ChatTurnLifecycleHooks | undefined {
+    return turnHooks;
   },
 
   /** Installs the check that keeps a completed run registered while its session still has background work. */
