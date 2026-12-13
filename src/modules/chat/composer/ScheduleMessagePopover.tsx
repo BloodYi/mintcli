@@ -14,7 +14,7 @@ import {
 
 type ScheduleMessagePopoverProps = {
   disabled: boolean;
-  onSchedule: (scheduledFor: Date) => void;
+  onSchedule: (scheduledFor: Date, busyPolicy?: string | number) => void;
 };
 
 /** Offsets people actually mean when they say "later". */
@@ -53,8 +53,10 @@ export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessage
   // scheduling means.
   const [customValue, setCustomValue] = useState(() => toLocalInputValue(new Date(Date.now() + 3_600_000)));
 
+  // The chosen policy travels with this message even if it executes after a restart.
+  const [policy, setPolicy] = useState('interrupt');
   const commit = (scheduledFor: Date) => {
-    onSchedule(scheduledFor);
+    onSchedule(scheduledFor, /^\d+$/.test(policy) ? Number(policy) : policy);
     setIsOpen(false);
   };
 
@@ -86,6 +88,13 @@ export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessage
       {isOpen && anchor && createPortal(
         <ComposerMenuSurface anchor={anchor} menuRef={menuRef} ariaLabel={ariaLabel}>
           <ComposerMenuHeading>{t('schedule.heading')}</ComposerMenuHeading>
+          <label className="block p-2 text-xs">会话忙碌时
+            <select className="mt-1 w-full rounded border bg-background p-2" value={policy} onChange={event => setPolicy(event.target.value)}>
+              <option value="interrupt">中断当前任务</option><option value="wait">等待空闲</option>
+              <option value="skip">跳过并记录</option><option value="5">延后 5 分钟</option>
+              <option value="30">延后 30 分钟</option>
+            </select>
+          </label>
           {QUICK_OFFSETS_MINUTES.map((minutes) => (
             <ComposerMenuItem
               key={minutes}

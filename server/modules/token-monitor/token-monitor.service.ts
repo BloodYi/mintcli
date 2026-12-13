@@ -1,19 +1,12 @@
-import { readSessionHistory } from './session-history.service.js';
-import { readAntigravityMonitor } from './antigravity-monitor.service.js';
-import {
-  aggregateGlobalModelUsage,
-  buildSessionModelUsage,
-} from './model-usage.service.js';
-import { readResponseCapture } from './response-capture.service.js';
-import { pricingService } from './pricing.service.js';
 import { open, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { Agent, fetch as directFetch } from 'undici';
 import { createRequire } from 'node:module';
-import { sessionsDb } from '@/modules/database/index.js';
-import { AppError, buildLookupMap, findApplicationRoot, getModuleDirectory, normalizeSessionName } from '@/shared/index.js';
+
+import { Agent, fetch as directFetch } from 'undici';
 
 import { getThinkTranslateMonitorSummary } from '@/modules/antigravity/index.js';
+import { getConnection, sessionsDb } from '@/modules/database/index.js';
+import { AppError, buildLookupMap, findApplicationRoot, getModuleDirectory, normalizeSessionName } from '@/shared/index.js';
 import type {
   AnyRecord as Row,
   MonitorPricing,
@@ -22,6 +15,18 @@ import type {
   MonitorTokens as Tokens,
   ReplyModelEvidence,
 } from '@/shared/index.js';
+
+import { readSessionHistory } from './session-history.service.js';
+import { readAntigravityMonitor } from './antigravity-monitor.service.js';
+import {
+  aggregateGlobalModelUsage,
+  parseMonitorTimestampMs,
+  buildSessionModelUsage,
+} from './model-usage.service.js';
+import { readResponseCapture } from './response-capture.service.js';
+import { pricingService } from './pricing.service.js';
+import { recordUsage, usageSummary } from './lifetime.service.js';
+
 type UsageEvent = { kind: string; timestamp: string; tokens?: Tokens; tools?: string[] };
 const appRoot = findApplicationRoot(getModuleDirectory(import.meta.url));
 const vendorRoot = path.join(appRoot, 'plugins/token-monitor/vendor');
@@ -147,6 +152,31 @@ function sumTokens(events: UsageEvent[]): Tokens {
   return total;
 }
 
+// Account hints refer to the connection requested for a timed run. Never infer historical accounts.
+function dailyUsage(sessionId: string, turns: MonitorTimedUsageEvent[]) {
+  const windows = sessionsDb.accountWindows(sessionId);
+  const buckets = new Map<string, { day: string; account: string; model: string; tokens: Tokens }>();
+  let cursor = 0;
+  for (const turn of [...turns].sort((a,b) => (parseMonitorTimestampMs(a.timestamp) ?? 0) - (parseMonitorTimestampMs(b.timestamp) ?? 0))) {
+    const time = parseMonitorTimestampMs(turn.timestamp);
+    if (!time || time > 8640000000000000) continue;
+    while (cursor < windows.length && windows[cursor].ended < time) cursor++;
+    const active = windows[cursor];
+    const account = active && active.started <= time && (!windows[cursor + 1] || windows[cursor + 1].started > time)
+      ? active.account : '未归属';
+    const day = new Date(time).toISOString().slice(0,10);
+    const model = turn.model || turn.requestedModel || '未知';
+    const key = JSON.stringify([day,account,model]);
+    const entry = buckets.get(key) ?? {day,account,model,tokens: sumTokens([])};
+    for (const name of Object.keys(entry.tokens) as (keyof Tokens)[]) {
+      if (name !== 'cacheWrite1h') entry.tokens[name] = (entry.tokens[name] ?? 0) + (turn.tokens[name] ?? 0);
+    }
+    entry.tokens.cacheWrite1h = (entry.tokens.cacheWrite1h ?? 0) + (turn.tokens.cacheWrite1h ?? 0);
+    buckets.set(key,entry);
+  }
+  return [...buckets.values()];
+}
+
 function untimedFallbackTurns(events: UsageEvent[]): MonitorTimedUsageEvent[] {
   return events
     .filter((event): event is UsageEvent & { tokens: Tokens } => event.kind === 'turn' && Boolean(event.tokens))
@@ -253,87 +283,122 @@ export function createTokenMonitorService(
   // Coalesce release checks across tabs and users; network failure is cached briefly, not reported as up-to-date.
   let releaseCache: { expires: number; value: Row } | null = null;
   let releasePending: Promise<Row> | null = null;
-  const service = {
-    async sessions() {
-      const sessions = (dependencies.listSessions?.() || []).slice();
-      const results: Row[] = [];
-      const titleIndexes = new Map<string, Promise<Map<string, string>>>();
-      // Bound disk/network concurrency; a broken or unreadable conversation must not hide the rest.
-      for (let offset = 0; offset < sessions.length; offset += 3) {
-        results.push(...await Promise.all(sessions.slice(offset, offset + 3).map(async session => {
-          const base = { sessionId: session.session_id, provider: session.provider, title: await historyTitle(session, titleIndexes),
-            projectPath: session.project_path, archived: Boolean(session.isArchived), updatedAt: session.updated_at,
-            configuredModel: session.model || null };
-          try {
-            if (session.provider === 'antigravity') {
-              const snapshot = await readAntigravityMonitor(session);
-              return {
-                ...base,
-                status: snapshot.status,
-                recordedModels: snapshot.recordedModels,
-                reportedModels: snapshot.reportedModels,
-                returnedModel: snapshot.returnedModel,
-                totals: snapshot.totals,
-                totalsScope: snapshot.totalsScope,
-                speed: snapshot.speed,
-                timedOutputTokens: snapshot.timedOutputTokens,
-                timedDurationMs: snapshot.timedDurationMs,
-                modelUsage: snapshot.modelUsage,
-              };
-            }
-            if (!['codex', 'claude'].includes(session.provider)) throw new Error('unavailable');
-            if (!session.jsonl_path) {
-              if (session.provider === 'codex') {
-                const fallback = await readCodexCaptureFallback(session.session_id, base.configuredModel);
-                if (fallback.reportedModels.length > 0) {
-                  return {
-                    ...base,
-                    status: 'ok',
-                    recordedModels: [],
-                    reportedModels: fallback.reportedModels,
-                    returnedModel: fallback.returnedModel,
-                    totals: null,
-                    totalsScope: 'session',
-                    speed: null,
-                    timedOutputTokens: 0,
-                    timedDurationMs: 0,
-                    modelUsage: [],
-                  };
-                }
-              }
-              throw new Error('unavailable');
-            }
-            const history = await readSessionHistory(session.session_id, session.jsonl_path, session.provider);
-            const { usage, cumulative } = parseProjectedHistory(history, session.provider);
-            const totals = cumulative || (usage.length ? sumTokens(usage) : null);
-            const turns = history.timedTurns.length ? history.timedTurns : untimedFallbackTurns(usage);
-            if (session.provider === 'claude' && totals) {
-              totals.reasoning = turns.reduce((sum, turn) => sum + (turn.reasoningTokens ?? 0), 0);
-            }
-            const attribution = buildSessionModelUsage({
-              totals,
-              turns,
-              recordedModels: history.recordedModels,
-              reportedModels: history.reportedModels,
-              configuredModel: base.configuredModel,
-            });
+  async function collect(sessions: Row[], projectPath?: string, accounting = false) {
+    const results: Row[] = [];
+    const titleIndexes = new Map<string, Promise<Map<string, string>>>();
+    // Bound disk/network concurrency; a broken or unreadable conversation must not hide the rest.
+    for (let offset = 0; offset < sessions.length; offset += 3) {
+      results.push(...await Promise.all(sessions.slice(offset, offset + 3).map(async session => {
+        const base = { sessionId: session.session_id, provider: session.provider, title: accounting ? '' : await historyTitle(session, titleIndexes),
+          projectPath: session.project_path, archived: Boolean(session.isArchived), updatedAt: session.updated_at,
+          configuredModel: session.model || null };
+        try {
+          if (accounting && session.provider === 'opencode') {
+            const { providerTokenUsageService } = await import('@/modules/providers/index.js');
+            const usage = await providerTokenUsageService.getSessionTokenUsage(session.session_id);
+            // The provider exposes a total but insufficient cache/model attribution for billing.
+            return { ...base, status: 'ok', totals: { total: usage.used }, modelUsage: [] };
+          }
+          if (session.provider === 'antigravity') {
+            const snapshot = await readAntigravityMonitor(session);
             return {
               ...base,
-              status: 'ok',
-              recordedModels: history.recordedModels,
-              reportedModels: history.reportedModels,
-              totals,
-              totalsScope: 'session',
-              speed: attribution.speed,
-              timedOutputTokens: attribution.timedOutputTokens,
-              timedDurationMs: attribution.timedDurationMs,
-              modelUsage: attribution.modelUsage,
+              status: snapshot.status,
+              recordedModels: snapshot.recordedModels,
+              reportedModels: snapshot.reportedModels,
+              returnedModel: snapshot.returnedModel,
+              totals: snapshot.totals,
+              totalsScope: snapshot.totalsScope,
+              speed: snapshot.speed,
+              timedOutputTokens: snapshot.timedOutputTokens,
+              timedDurationMs: snapshot.timedDurationMs,
+              modelUsage: snapshot.modelUsage,
             };
-          } catch {
-            return { ...base, status: 'unavailable', recordedModels: [], reportedModels: [], totals: null, totalsScope: 'unavailable', speed: null, timedOutputTokens: 0, timedDurationMs: 0, modelUsage: [] };
           }
-        })));
-      }
+          if (!['codex', 'claude'].includes(session.provider)) throw new Error('unavailable');
+          if (!session.jsonl_path) {
+            if (!accounting && session.provider === 'codex') {
+              const fallback = await readCodexCaptureFallback(session.session_id, base.configuredModel);
+              if (fallback.reportedModels.length > 0) {
+                return {
+                  ...base,
+                  status: 'ok',
+                  recordedModels: [],
+                  reportedModels: fallback.reportedModels,
+                  returnedModel: fallback.returnedModel,
+                  totals: null,
+                  totalsScope: 'session',
+                  speed: null,
+                  timedOutputTokens: 0,
+                  timedDurationMs: 0,
+                  modelUsage: [],
+                };
+              }
+            }
+            throw new Error('unavailable');
+          }
+          const history = await readSessionHistory(session.session_id, session.jsonl_path, session.provider);
+          const { usage, cumulative } = parseProjectedHistory(history, session.provider);
+          const totals = cumulative || (usage.length ? sumTokens(usage) : null);
+          const turns = history.timedTurns.length ? history.timedTurns : untimedFallbackTurns(usage);
+          if (session.provider === 'claude' && totals) {
+            totals.reasoning = turns.reduce((sum, turn) => sum + (turn.reasoningTokens ?? 0), 0);
+          }
+          const attribution = buildSessionModelUsage({
+            totals,
+            turns,
+            recordedModels: history.recordedModels,
+            reportedModels: history.reportedModels,
+            configuredModel: base.configuredModel,
+          });
+          return {
+            ...base,
+            status: 'ok',
+            recordedModels: history.recordedModels,
+            reportedModels: history.reportedModels,
+            totals,
+            totalsScope: 'session',
+            ...(projectPath ? { daily: dailyUsage(session.session_id, turns) } : {}),
+            speed: attribution.speed,
+            timedOutputTokens: attribution.timedOutputTokens,
+            timedDurationMs: attribution.timedDurationMs,
+            modelUsage: attribution.modelUsage,
+          };
+        } catch {
+          return { ...base, status: 'unavailable', recordedModels: [], reportedModels: [], totals: null, totalsScope: 'unavailable', speed: null, timedOutputTokens: 0, timedDurationMs: 0, modelUsage: [] };
+        }
+      })));
+    }
+    return results;
+  }
+
+  async function checkpoint(sessions: Row[]) {
+    if (!sessions.length) return 0;
+    const db = getConnection();
+    const rows = await collect(sessions, undefined, true);
+    if (!rows.some(row => row.totals?.total > 0)) return rows.filter(row => !row.totals).length;
+    const pricing = await dependencies.readPricing?.(pricedModelNames(rows)).catch(() => undefined);
+    // Never reopen the database or cross into a different installation after shutdown.
+    if (!db.open) return sessions.length;
+    // A transcript re-indexed after removal may have a different app id.
+    recordUsage(rows.map((row, i) => ({ ...row, sessionId: sessions[i].provider_session_id || row.sessionId })), pricing);
+    return rows.filter(row => !row.totals).length;
+  }
+
+  // Background backfill and simultaneous dashboard requests share one bounded scan.
+  let pending: Promise<number> | undefined;
+  const service = {
+    checkpoint,
+    async lifetime() {
+      const db = getConnection();
+      pending ??= checkpoint(dependencies.listSessions?.() ?? []).finally(() => { pending = undefined; });
+      const missing = await pending;
+      if (!db.open) throw new Error('Usage database closed');
+      return { ...usageSummary(), missing, checkedAt: Date.now() };
+    },
+    async sessions(projectPath?: string) {
+      const sessions = (dependencies.listSessions?.() || []).filter(row => !projectPath || row.project_path === projectPath);
+      const results = await collect(sessions, projectPath);
       const { models, summary } = aggregateGlobalModelUsage(results);
       const thinkTranslate = await dependencies.readThinkTranslate?.().catch(() => undefined);
       return withPricing({

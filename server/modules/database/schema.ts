@@ -317,6 +317,15 @@ CREATE INDEX IF NOT EXISTS idx_session_ids_lookup ON sessions(session_id);
 -- NOTE: This index is created in migrations after sessions is rebuilt to include project_path.
 -- Creating it here can fail on upgraded installs where the legacy sessions table has no project_path.
 
+-- Deliberately independent of sessions and projects so deletion retains usage only.
+CREATE TABLE IF NOT EXISTS monitor_lifetime_usage (
+    identity_hash TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    tokens INTEGER NOT NULL,
+    usd REAL NOT NULL,
+    unpriced INTEGER NOT NULL
+);
+
 ${LAST_SCANNED_AT_SQL}
 
 ${APP_CONFIG_TABLE_SCHEMA_SQL}

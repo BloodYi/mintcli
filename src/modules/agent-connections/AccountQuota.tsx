@@ -52,7 +52,7 @@ export function AccountQuota({
       catch (error) { if (!cancelled) setQuota({ connectionId: id, status: 'unavailable', windows: [], reason: error instanceof Error ? error.message : '额度读取失败' }); }
       finally { inflight = false; if (!cancelled) setBusy(false); }
     };
-    void refresh(revision > 0); const timer = setInterval(() => void refresh(false), 60000);
+    void refresh(revision > 0); const timer = setInterval(() => { if (!document.hidden) void refresh(false); }, 60000);
     return () => { cancelled = true; clearInterval(timer); };
   }, [id, revision]);
   const current = quota?.connectionId === id ? quota : null;

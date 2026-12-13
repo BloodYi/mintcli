@@ -11,7 +11,7 @@ import cors from 'cors';
 import { codexConnectionsRoutes } from './modules/codex-connections/index.js';
 import { agentConnectionsRoutes } from './modules/agent-connections/index.js';
 import { egressRoutes } from './modules/egress/index.js';
-import { tokenMonitorRoutes } from './modules/token-monitor/index.js';
+import { tokenMonitorRoutes, tokenMonitorService } from './modules/token-monitor/index.js';
 import { githubRoutes } from './modules/github/index.js';
 import { antigravityRoutes } from './modules/antigravity/index.js';
 
@@ -112,6 +112,11 @@ const agentRoutes = createAgentModule({
 // A completed run stays subscribable while its session's background work
 // (agents, workflows, backgrounded commands) is still reporting through it.
 chatRunRegistry.setRetentionGuard((sessionId) => providerRuntimeService.hasBackgroundWork(sessionId));
+
+chatRunRegistry.setCompletionHandler(async sessionId => {
+    const row = sessionsDb.getSessionById(sessionId);
+    if (row) await tokenMonitorService.checkpoint([row]);
+});
 
 const configuredCorsOrigins = (process.env.CORS_ORIGINS || '')
     .split(',')
@@ -414,6 +419,8 @@ async function startServer() {
     try {
         // Initialize authentication database
         await initializeDatabase();
+        // Include existing and archived conversations even if nobody opens the dashboard.
+        void tokenMonitorService.lifetime().catch(error => console.warn('[Usage] Backfill failed', error));
 
         // Configure Web Push (VAPID keys)
         configureWebPush();

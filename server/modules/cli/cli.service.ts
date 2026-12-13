@@ -9,6 +9,8 @@ import type {
 } from '@/shared/types.js';
 import { terminalTextStyles } from '@/shared/utils.js';
 
+import { diagnostics, copyWorkspaceDatabase } from './maintenance.service.js';
+
 type CliServiceDependencies = {
   applicationRoot: string;
   defaultDatabasePath: string;
@@ -26,6 +28,7 @@ type ParsedCliArguments = {
   options: {
     serverPort?: string;
     databasePath?: string;
+    file?: string;
   };
   remainingArguments: string[];
 };
@@ -39,7 +42,9 @@ function parseCliArguments(argumentsList: string[]): ParsedCliArguments {
 
   for (let argumentIndex = 0; argumentIndex < argumentsList.length; argumentIndex += 1) {
     const argument = argumentsList[argumentIndex];
-    if (argument === '--port' || argument === '-p') {
+    if (argument === '--file') {
+      parsedArguments.options.file = argumentsList[++argumentIndex];
+    } else if (argument === '--port' || argument === '-p') {
       parsedArguments.options.serverPort = argumentsList[++argumentIndex];
     } else if (argument.startsWith('--port=')) {
       parsedArguments.options.serverPort = argument.slice('--port='.length);
@@ -118,6 +123,9 @@ Usage:
 Commands:
   start            Start the mintcli server (default)
   browser-use-mcp  Run Browser MCP stdio server
+  doctor           Check runtime, SQLite, disk and provider executables
+  backup --file PATH   Snapshot the workspace database to a new file
+  restore --file PATH --database-path NEW_PATH   Restore to a new database
   status           Show configuration and data locations
   help             Show this help information
   version          Show version information
@@ -173,6 +181,21 @@ export function createCliService(dependencies: CliServiceDependencies): CliAppli
         case 'browser-use-mcp':
           await dependencies.startBrowserUseMcp();
           return 0;
+        case 'doctor': {
+          const checks = diagnostics(dependencies.environment.DATABASE_PATH || dependencies.defaultDatabasePath);
+          for (const check of checks) dependencies.output.log((check.ok ? '[OK] ' : '[WARN] ') + check.name);
+          return checks.slice(0, 3).every(check => check.ok) ? 0 : 1;
+        }
+        case 'backup':
+        case 'restore': {
+          const file = parsedArguments.options.file;
+          const restore = parsedArguments.command === 'restore';
+          if (!file || (restore && !parsedArguments.options.databasePath)) throw new Error('Specify --file and a new --database-path for restore');
+          const database = dependencies.environment.DATABASE_PATH || dependencies.defaultDatabasePath;
+          await copyWorkspaceDatabase(restore ? file : database, restore ? database : file);
+          dependencies.output.log('Database snapshot verified and copied. Protect this file as a secret.');
+          return 0;
+        }
         case 'status':
         case 'info':
           showStatus(dependencies);

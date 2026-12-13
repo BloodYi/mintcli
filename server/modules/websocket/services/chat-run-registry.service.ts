@@ -61,6 +61,9 @@ const runs = new Map<string, ChatRun>();
 // Handoffs block sends without pretending to be an interruptible model run.
 const sessionLocks = new Set<string>();
 
+// Installed by the server, so standalone gateways need no monitoring database.
+let onCompleted: ((id: string) => Promise<void>) | undefined;
+
 /**
  * Answers whether a completed run must stay registered a while longer. Set by
  * the composition root to the provider runtimes' background-work check: a
@@ -125,6 +128,8 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     outbound.actualSessionId = run.appSessionId;
     run.status = 'completed';
     run.completedAt = Date.now();
+    // The duplicate-complete guard above also applies to the usage checkpoint.
+    void onCompleted?.(run.appSessionId).catch(error => console.warn('[Usage] Checkpoint failed', error));
     evictRunLater(run);
   }
 
@@ -193,6 +198,11 @@ export const chatRunRegistry = {
       sessionLocks.delete(appSessionId);
     };
   },
+  /** The server registers its usage collector once for interactive and detached runs. */
+  setCompletionHandler(handler?: (id: string) => Promise<void>): void {
+    onCompleted = handler;
+  },
+
   /** Installs the check that keeps a completed run registered while its session still has background work. */
   setRetentionGuard(guard: (appSessionId: string) => boolean): void {
     retainCompletedRun = guard;

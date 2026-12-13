@@ -84,6 +84,8 @@ let preferences: PreferenceRecord = {};
 let pendingServerWrites: PreferenceRecord = {};
 let serverWriteTimer: ReturnType<typeof setTimeout> | null = null;
 let hasHydrated = false;
+// Only the latest read for the current sign-in may replace the mirror.
+let latestRead = 0;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -283,16 +285,15 @@ function readLegacyCodeEditorSettings(): unknown {
  * settings an existing install already had survive the move.
  */
 export async function hydrateUserPreferences(): Promise<void> {
-  let serverPreferences: PreferenceRecord = {};
+  const request = ++latestRead;
+  let serverPreferences: PreferenceRecord;
 
   try {
     const response = await api.user.preferences();
-    if (response.ok) {
-      const payload = (await response.json()) as { preferences?: unknown };
-      if (isRecord(payload.preferences)) {
-        serverPreferences = payload.preferences as PreferenceRecord;
-      }
-    }
+    if (!response.ok) return;
+    const payload = (await response.json()) as { preferences?: unknown };
+    if (request !== latestRead || !isRecord(payload?.preferences)) return;
+    serverPreferences = payload.preferences as PreferenceRecord;
   } catch (error) {
     // Keep whatever the mirror holds; an offline load must still render the
     // user's own theme and language rather than snapping back to defaults.
@@ -344,6 +345,7 @@ export function hasHydratedUserPreferences(): boolean {
  * this device does not start out looking at the previous user's settings.
  */
 export function resetUserPreferences(): void {
+  latestRead++;
   preferences = {};
   pendingServerWrites = {};
   hasHydrated = false;

@@ -24,7 +24,8 @@ router.post('/:id/select', asyncHandler(async (req, res) => {
   }
   res.json(await agentConnectionsService.select(String(req.params.id), sessionId?.trim()));
 }));
-router.get('/:id/quota', asyncHandler(async (req, res) => { res.json(await agentConnectionsService.quota(String(req.params.id), req.query.force === 'true')); }));
+router.get('/:id/quota', asyncHandler(async (req, res) => { res.json(await agentConnectionsService.quota(String(req.params.id), req.query.force === 'true',
+    (req as typeof req & {user?: {id?: number}}).user?.id)); }));
 router.post('/claude/accounts', asyncHandler(async (req, res) => { res.json(claudeAccounts.save(req.body || {})); }));
 router.delete('/claude/accounts/:id', asyncHandler(async (req, res) => { res.json(claudeAccounts.remove(String(req.params.id))); }));
 router.get('/claude/accounts/:id/login', asyncHandler(async (req, res) => { res.json(claudeAccounts.loginStatus(String(req.params.id))); }));

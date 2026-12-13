@@ -9,6 +9,7 @@ import { AppError, getGitErrorDetails } from '@/shared/utils.js';
 
 // cross-spawn: drop-in spawn with Windows .cmd/PATHEXT resolution.
 import { parseGitLogWithStats, parseGitStatusOutput } from './git-parsing.service.js';
+import { checkpoint } from './checkpoints.service.js';
 import { deleteLocalBranch } from './git-branch.service.js';
 import { getBranchDiffForFile, listBranchDiffFiles } from './git-branch-diff.service.js';
 
@@ -476,6 +477,18 @@ async function resolveRepositoryFilePath(projectPath: string, filePath: string):
 }
 
 // Get Git status for a project; parsing is isolated in git-parsing.service.ts.
+router.post('/checkpoints', async (req, res) => {
+  const { project, action, id } = req.body ?? {};
+  if (typeof project !== 'string' || typeof action !== 'string' || (id !== undefined && typeof id !== 'string')) {
+    return res.status(400).json({ error: '参数无效' });
+  }
+  try {
+    res.json(await checkpoint(await getActualProjectPath(project), action, id));
+  } catch (error) {
+    res.status(409).json({ error: error instanceof Error ? error.message : 'Git 操作失败' });
+  }
+});
+
 router.get('/status', async (req, res) => {
   const project = readQueryString(req.query.project);
 

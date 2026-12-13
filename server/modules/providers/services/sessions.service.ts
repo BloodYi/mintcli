@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { projectsDb, sessionsDb, userPreferencesDb } from '@/modules/database/index.js';
+import { tokenMonitorService } from '@/modules/token-monitor/index.js';
 import { broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { resolveAntigravityTranscriptPath } from '@/modules/providers/list/antigravity/antigravity.provider.js';
@@ -386,6 +387,7 @@ export const sessionsService = {
         return;
       }
       const history = await sessionsService.fetchHistory(sessionId);
+      await tokenMonitorService.checkpoint([session]);
       // Anchors belong to the old engine and cannot be used to rewind the new
       // engine. Everything else, including tools and attachments, stays visible.
       const messages = history.messages.map(message => {
@@ -1061,6 +1063,7 @@ export const sessionsService = {
       };
     }
 
+    await tokenMonitorService.checkpoint([session]);
     let removedFromDisk = false;
     if (options.deletedFromDisk) {
       // Every file the conversation has lived in, not just the one the row

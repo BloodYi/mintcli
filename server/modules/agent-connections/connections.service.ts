@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { notifyWorkspaceReminder } from '@/modules/notifications/index.js';
 import { connectionService } from '@/modules/codex-connections/index.js';
 import { claudeAccounts } from '@/modules/claude-accounts/index.js';
 import { antigravityBridge } from '@/modules/antigravity/index.js';
@@ -76,6 +77,7 @@ async function catalog(force = false) {
 }
 
 /** Used by authenticated routes to keep account selection and quotas outside transport handlers. */
+const warned = new Map<string, number>();
 export const agentConnectionsService = {
   catalog,
   async select(id: string, sessionId?: string) {
@@ -90,7 +92,7 @@ export const agentConnectionsService = {
     else await selectAccount();
     return catalog();
   },
-  async quota(id: string, force: boolean) {
+  async quota(id: string, force: boolean, userId?: number) {
     const { provider, account, api } = parse(id);
     if (provider === 'cursor' || provider === 'opencode') return cliAccounts.quota(provider, force);
     let value: AnyRecord;
@@ -99,6 +101,17 @@ export const agentConnectionsService = {
     else {
       const quota = await nativeJson(await antigravityBridge.quotaForAccount(account, force));
       value = antigravityQuotaSnapshot({ timestamp: quota.timestamp, quotas: quota.quotas });
+    }
+    if (userId && Array.isArray(value.windows)) {
+      const remaining = Math.min(...value.windows.map(w => typeof w.remainingPercent === 'number' ? w.remainingPercent : Infinity));
+      const key = userId + ':' + id;
+      if (remaining > 15 && Number.isFinite(remaining)) warned.delete(key);
+      if (remaining <= 15 && Date.now() - (warned.get(key) ?? 0) >= 6 * 3600000) {
+        try {
+          notifyWorkspaceReminder(userId, provider, null, '账号最低剩余额度 ' + remaining + '%，请查看任务中心', 'quota:' + id);
+          warned.set(key,Date.now());
+        } catch { /* Quota reads must work even when a channel fails. */ }
+      }
     }
     return { ...value, connectionId: id };
   },

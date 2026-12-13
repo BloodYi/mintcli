@@ -13,6 +13,7 @@ import { connectedClients } from '@/modules/websocket/services/websocket-state.s
 import type { AnyRecord, ProviderRuntimeWriter } from '@/shared/types.js';
 
 type GatewayOptions = {
+  deliveryId?: string;
   supportLiveInject?: boolean;
   cleanupDelayMs?: number;
 };
@@ -84,7 +85,7 @@ async function withGateway(
     const send = async (type: string, content?: string) => {
       const listener = socket.listeners('message')[0] as (raw: string) => Promise<void>;
       await listener(JSON.stringify(
-        content === undefined ? { type, sessionId: 's1' } : { type, sessionId: 's1', content },
+        content === undefined ? { type, sessionId: 's1' } : { type, sessionId: 's1', content, deliveryId: options.deliveryId },
       ));
     };
     await check({ send, calls, injected, aborts, frames, finishes });
@@ -209,5 +210,16 @@ test('legacy chat.send-now also starts a turn normally when idle', async () => {
     await send('chat.send-now', 'hello');
     await until(() => calls.length === 1);
     assert.deepEqual(calls, ['hello']);
+  });
+});
+
+test('replayed chat messages acknowledge each delivery but start one turn', async () => {
+  await withGateway({deliveryId:'example-replay-123',supportLiveInject:true}, async ({send, calls, injected, frames}) => {
+    void send('chat.send','once');
+    await until(() => calls.length === 1);
+    await send('chat.send','once');
+    assert.equal(frames.filter(frame => frame.kind === 'chat.received').length,2);
+    assert.deepEqual(injected,[]);
+    assert.deepEqual(calls,['once']);
   });
 });

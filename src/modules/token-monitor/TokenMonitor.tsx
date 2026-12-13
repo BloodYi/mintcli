@@ -287,7 +287,7 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
         if (!cancelled && result.sessionId === inspectedId) { setSnapshot(result); setError(null); }
       } catch (reason) {
         if (!cancelled) setError({ sessionId: inspectedId, message: reason instanceof Error ? reason.message : '监控接口读取失败，请检查接口是否需要更新' });
-      } finally { if (!cancelled) timer = setTimeout(poll, open ? 3000 : 15000); }
+      } finally { if (!cancelled) timer = setTimeout(poll, document.hidden ? 60000 : open ? 3000 : 15000); }
     };
     void poll();
     return () => { cancelled = true; controller.abort(); clearTimeout(timer); };

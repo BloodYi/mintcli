@@ -294,3 +294,21 @@ test('signing out while connected stops reporting a live connection', () => {
   assert.equal(lastStatus(), 'connecting');
   assert.equal(isConnected, false, 'isConnected no longer reports the closed socket as live');
 });
+
+test('reconnect replays only unconfirmed chat sends with stable delivery identifiers', () => {
+  renderProvider();
+  act(() => socket(0).serverOpens());
+  act(() => send({type:'chat.send', sessionId:'session-a', content:'hello'}));
+  const frame = socket(0).sent[0];
+  const {deliveryId} = JSON.parse(frame);
+  assert.ok(deliveryId);
+  act(() => socket(0).serverDrops());
+  act(() => { vi.advanceTimersByTime(3000); });
+  act(() => socket(1).serverOpens());
+  assert.deepEqual(socket(1).sent,[frame]);
+  act(() => socket(1).onmessage?.({data:JSON.stringify({kind:'chat.received',deliveryId})}));
+  act(() => socket(1).serverDrops());
+  act(() => { vi.advanceTimersByTime(3000); });
+  act(() => socket(2).serverOpens());
+  assert.deepEqual(socket(2).sent,[]);
+});

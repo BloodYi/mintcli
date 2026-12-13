@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ChangeEvent,
   ClipboardEvent,
@@ -12,6 +12,7 @@ import type {
 } from 'react';
 import { AlertCircleIcon, CheckCircle2Icon, PaperclipIcon, MessageSquareIcon, RotateCwIcon, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
 
+import { draftSyncStatus, resolveDraftConflict, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import { useComposerRowFit } from '@/modules/chat/hooks/useComposerRowFit';
@@ -92,7 +93,7 @@ type ChatComposerProps = {
   onCancelEditMessage: () => void;
   /** Messages waiting to be sent to this session later. */
   scheduledMessages: ScheduledMessage[];
-  onScheduleMessage: (scheduledFor: Date) => void;
+  onScheduleMessage: (scheduledFor: Date, busyPolicy?: string | number) => void;
   onCancelScheduledMessage: (id: string) => void;
   onEditQueuedDraft: () => void;
   onDeleteQueuedDraft: () => void;
@@ -222,6 +223,7 @@ export default function ChatComposer({
   sendByCtrlEnter,
 }: ChatComposerProps) {
   const { t } = useTranslation('chat');
+  const syncStatus = useSyncExternalStore(subscribeToChatDrafts, draftSyncStatus, () => '');
   const fileDropdownRef = useRef<HTMLDivElement | null>(null);
   const selectedFileRef = useRef<HTMLDivElement | null>(null);
   const footerRef = useRef<HTMLDivElement | null>(null);
@@ -378,6 +380,8 @@ export default function ChatComposer({
         </div>
       )}
 
+      {syncStatus && <button type="button" className="block text-right text-xs text-muted-foreground"
+        onClick={() => void resolveDraftConflict().catch(() => window.alert('暂时无法读取草稿'))}>{syncStatus}</button>}
       <ScheduledMessageList
         scheduledMessages={scheduledMessages}
         onCancel={onCancelScheduledMessage}

@@ -129,7 +129,7 @@ test('saveDraft without a queued message writes only the text and leaves the que
     drafts: {
       ...noDrafts,
       saveDraft: (...args) => saved.push(args),
-      saveDraftText: (...args) => textOnly.push(args),
+      saveDraftText: (...args) => { textOnly.push(args); },
     },
   }));
 

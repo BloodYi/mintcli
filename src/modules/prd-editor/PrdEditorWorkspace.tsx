@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 
 import { cn } from '@/shared/utils';
 import { ensurePrdExtension } from '@/modules/prd-editor/utils/fileName';
 import GenerateTasksModal from '@/modules/prd-editor/modals/GenerateTasksModal';
-import PrdEditorBody from '@/modules/prd-editor/PrdEditorBody';
 import PrdEditorFooter from '@/modules/prd-editor/PrdEditorFooter';
 import PrdEditorHeader from '@/modules/prd-editor/PrdEditorHeader';
+
+const PrdEditorBody = lazy(() => import('@/modules/prd-editor/PrdEditorBody'));
 
 type PrdEditorWorkspaceProps = {
   content: string;
@@ -94,13 +95,13 @@ export default function PrdEditorWorkspace({
         />
 
         <div className="flex-1 overflow-hidden">
-          <PrdEditorBody
+          <Suspense fallback={<div role="status">加载中…</div>}><PrdEditorBody
             content={content}
             onContentChange={onContentChange}
             previewMode={previewMode}
             isDarkMode={isDarkMode}
             wordWrap={wordWrap}
-          />
+          /></Suspense>
         </div>
 
         <PrdEditorFooter content={content} />

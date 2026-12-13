@@ -145,6 +145,19 @@ export const scheduledMessagesService = {
     return scheduledMessagesDb.listForSession(userId, sessionId).map(toScheduledMessage);
   },
 
+  history(userId: number): ScheduledMessage[] {
+    return scheduledMessagesDb.history(userId).map(toScheduledMessage);
+  },
+
+  retry(userId: number, id: string, content?: string): void {
+    if (content !== undefined && (!content.trim() || content.length > MAX_CONTENT_LENGTH)) {
+      throw new AppError('Invalid message', { code: 'INVALID_CONTENT', statusCode: 400 });
+    }
+    const sessionId = scheduledMessagesDb.retry(userId, id, content);
+    if (!sessionId) throw new AppError('Task unavailable', { code: 'NOT_RETRYABLE', statusCode: 409 });
+    announceScheduledMessagesChanged(sessionId);
+  },
+
   listPending(userId: number): ScheduledMessage[] {
     return scheduledMessagesDb.listPendingForUser(userId).map(toScheduledMessage);
   },

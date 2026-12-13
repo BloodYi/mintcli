@@ -546,6 +546,16 @@ export const runMigrations = (db: Database) => {
     db.exec(SESSION_HANDOFFS_TABLE_SCHEMA_SQL);
     ensureProjectsForSessionPaths(db);
     db.exec(SCHEDULED_MESSAGES_TABLE_SCHEMA_SQL);
+    db.exec(`CREATE TABLE IF NOT EXISTS chat_receipts (
+      owner TEXT NOT NULL, message_id TEXT NOT NULL, received_at INTEGER NOT NULL,
+      PRIMARY KEY(owner, message_id)
+    );
+    CREATE TABLE IF NOT EXISTS run_accounts (
+      id INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+      account TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_run_accounts_session ON run_accounts(session_id, started);
+    CREATE INDEX IF NOT EXISTS idx_chat_receipts_time ON chat_receipts(received_at);`);
     db.exec(REVOKED_AUTH_SESSIONS_TABLE_SCHEMA_SQL);
 
     db.exec('CREATE INDEX IF NOT EXISTS idx_session_ids_lookup ON sessions(session_id)');

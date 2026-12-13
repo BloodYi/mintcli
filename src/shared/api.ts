@@ -403,10 +403,12 @@ export const api = {
     sync: () => post('/api/egress/sync', {}),
   },
   tokenMonitor: {
+    lifetime: (signal?: AbortSignal) => get('/api/token-monitor/lifetime', { signal }),
     replyModels: (sessionId: string, signal?: AbortSignal) => get('/api/token-monitor/sessions/' + encodeURIComponent(sessionId) + '/models', { signal }),
     updateTask: (signal?: AbortSignal) => get('/api/token-monitor/update-task', { signal }),
     startUpdate: () => post('/api/token-monitor/update-task', {}),
     sessions: (signal?: AbortSignal) => get('/api/token-monitor/sessions', { signal }),
+    project: (projectPath: string) => get('/api/token-monitor/sessions' + query({ projectPath })),
     snapshot: (sessionId: string, signal?: AbortSignal) => get('/api/token-monitor/sessions/' + encodeURIComponent(sessionId), { signal }),
     updates: (signal?: AbortSignal) => get('/api/token-monitor/updates', { signal }),
   },
@@ -554,6 +556,9 @@ export const api = {
   // owning project — used when a /session/<id> URL isn't in loaded payloads.
   sessionDetails: (sessionId: string) =>
     get(`/api/providers/sessions/${encodeURIComponent(sessionId)}`),
+  diagnostics: () => get('/api/scheduled-messages/diagnostics'),
+  checkpoint: (project: string, action: 'list' | 'save' | 'restore' | 'diff', id?: string) =>
+    post('/api/git/checkpoints', { project, action, id }),
   runningSessions: () => get('/api/providers/sessions/running'),
   recentConversations: ({ limit = 40, offset = 0 }: { limit?: number; offset?: number } = {}) =>
     get(`/api/providers/sessions/recent${query({ limit, offset })}`),
@@ -577,6 +582,8 @@ export const api = {
 
   // Scheduled messages: send a message to a session at a future time.
   scheduledMessages: {
+    history: () => get('/api/scheduled-messages/history'),
+    retry: (id: string, content?: string) => post(`/api/scheduled-messages/${encodeURIComponent(id)}/retry`, { content }),
     list: (sessionId?: string) =>
       get(`/api/scheduled-messages${sessionId ? query({ sessionId }) : ''}`),
     create: (body: { sessionId: string; content: string; scheduledFor: string; options?: unknown }) =>
@@ -827,7 +834,7 @@ export const api = {
     drafts: () => get('/api/user/drafts'),
     // Without `queuedMessage` only the text is written; the stored queued
     // message is left as it is.
-    saveDraft: (scope: string, draft: { text: string; queuedMessage?: unknown }) =>
+    saveDraft: (scope: string, draft: { text: string; expected?: string; queuedMessage?: unknown }) =>
       put('/api/user/drafts', { scope, ...draft }),
     // Appends to the scope's queued message on the server and returns the
     // message that is now queued.

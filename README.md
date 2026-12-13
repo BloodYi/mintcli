@@ -19,6 +19,10 @@ Release polling and in-app application updates are disabled, including the syste
 
 The workspace also provides a file explorer, code editing, Git tools, a terminal, session history, scheduled messages, and a plugin system. Existing Cursor CLI and OpenCode integrations are retained.
 
+## Workspace center
+
+Open the checklist in the workspace header to review tasks, account quotas, project costs, comparisons, prompt templates, Git checkpoints and diagnostics. See [任务中心与数据恢复](docs/workspace-center.zh-CN.md) for scheduling policies, notification settings, usage attribution and database backup or restore commands.
+
 ## Run from source
 
 Use Node.js 22 or newer and npm. Provider CLIs and accounts need their own authorization.

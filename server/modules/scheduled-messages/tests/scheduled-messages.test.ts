@@ -538,3 +538,94 @@ test('a socket that cannot be written to does not stop a claimed message from be
     assert.equal(closedTab.frames.length, 0);
   });
 });
+
+test('a queued turn stays recoverable when its provider is unavailable', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    sessionDraftsDb.saveDraft(userId, SESSION_ID, {
+      text: '',
+      queuedMessage: { content: 'continue later' },
+    });
+    const runtime = createRuntime([]);
+    Object.assign(runtime, { hasRuntime: () => false });
+    await dispatchQueuedMessages(runtime);
+
+    assert.equal(sessionDraftsDb.listQueuedMessages().length, 1);
+  });
+});
+
+test('a second session cannot be marked sent before its turn starts', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    sessionsDb.createAppSession('other', 'claude', tmpdir(), 'Other session');
+    const due = Date.now() - 60_000;
+    for (const [index, sessionId] of [SESSION_ID, 'other'].entries()) {
+      scheduledMessagesService.schedule({
+        userId, sessionId, content: sessionId,
+        scheduledFor: new Date(due + index * 1000).toISOString(),
+      });
+    }
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started: string[] = [];
+    const runtime = createRuntime([]);
+    Object.assign(runtime, {
+      run: async (_provider: string, command: string) => {
+        started.push(command);
+        await gate;
+      },
+    });
+    const pass = dispatchDueScheduledMessages(runtime);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const [other] = scheduledMessagesDb.listForSession(userId, 'other');
+      if (!started.includes('other')) {
+        assert.notEqual(other.status, 'sent');
+      }
+    } finally {
+      release();
+      await pass;
+    }
+  });
+});
+
+test('interrupted tasks require explicit owner retry and preserve options', async () => {
+  await withIsolatedDatabase(async userId => {
+    const row = scheduledMessagesDb.create({ userId, sessionId: SESSION_ID, content:'old', scheduledFor:new Date(), options:{model:'test'}, processing:true });
+    scheduledMessagesDb.recoverInterrupted();
+    assert.equal(scheduledMessagesService.history(userId)[0].status,'failed');
+    assert.throws(() => scheduledMessagesService.retry(userId+1,row.id));
+    scheduledMessagesService.retry(userId,row.id,'new');
+    assert.throws(() => scheduledMessagesService.retry(userId,row.id));
+    const runs: RunCall[] = [];
+    await dispatchDueScheduledMessages(createRuntime(runs));
+    assert.equal(runs[0].command,'new');
+    assert.equal(runs[0].options.model,'test');
+  });
+});
+
+test('busy policies wait, postpone or skip without aborting background work', async () => {
+  await withIsolatedDatabase(async userId => {
+    for (const busyPolicy of ['wait',5,'skip']) {
+      scheduledMessagesDb.create({ userId, sessionId:SESSION_ID, content:'later', scheduledFor:new Date(), options:{busyPolicy} });
+    }
+    const runs: RunCall[] = [];
+    await dispatchDueScheduledMessages(createRuntime(runs,'ok',[],()=>true));
+    assert.equal(runs.length,0);
+    assert.equal(scheduledMessagesService.listPending(userId).length,2);
+    assert.equal(scheduledMessagesService.history(userId).filter(task=>task.status==='failed').length,1);
+  });
+});
+
+test('repeated preflight failure moves the message to recoverable history', async () => {
+  await withIsolatedDatabase(async userId => {
+    sessionDraftsDb.saveDraft(userId,SESSION_ID,{text:'keep',queuedMessage:{content:'recover me'}});
+    const runtime = createRuntime([]);
+    Object.assign(runtime,{hasRuntime:()=>false});
+    for(let i=0;i<4;i++) await dispatchQueuedMessages(runtime);
+    const [row] = scheduledMessagesService.history(userId);
+    assert.equal(row.status,'failed');
+    assert.equal(row.content,'recover me');
+    assert.equal(sessionDraftsDb.getDrafts(userId)[0].text,'keep');
+    assert.equal(sessionDraftsDb.listQueuedMessages().length,0);
+  });
+});

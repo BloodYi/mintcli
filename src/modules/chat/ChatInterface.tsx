@@ -563,14 +563,14 @@ function ChatInterface({
    * Hands the composer's current text to the server to send later, and clears
    * the box as a send would — the message has left the composer either way.
    */
-  const handleScheduleMessage = useCallback(async (scheduledFor: Date) => {
+  const handleScheduleMessage = useCallback(async (scheduledFor: Date, busyPolicy: string | number = 'interrupt') => {
     const content = input.trim();
     if (!content) return;
 
     const scheduled = await scheduleMessage({
       content,
       scheduledFor,
-      options: { model: currentProviderModel, effort: currentProviderEffort, permissionMode,
+      options: { busyPolicy, connectionId: activeConnection?.accountId, model: currentProviderModel, effort: currentProviderEffort, permissionMode,
         ...(supportsFastMode && fastMode !== undefined ? { fastMode } : {}),
         ...(provider === 'antigravity' && effectiveAgyUseClaude ? { useClaudeAgy: true } : {}),
         ...(provider === 'antigravity' && agyArmor ? { useArmor: true } : {}),
@@ -580,7 +580,7 @@ function ChatInterface({
     if (scheduled) {
       setInput('');
     }
-  }, [effectiveAgyUseClaude, agyArmor, agyTransam, agyFast, currentProviderEffort, currentProviderModel, input, permissionMode, provider, scheduleMessage, setInput, supportsFastMode, fastMode]);
+  }, [activeConnection?.accountId, effectiveAgyUseClaude, agyArmor, agyTransam, agyFast, currentProviderEffort, currentProviderModel, input, permissionMode, provider, scheduleMessage, setInput, supportsFastMode, fastMode]);
 
   const permissionContextValue = useMemo(() => ({
     pendingPermissionRequests,

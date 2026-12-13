@@ -28,7 +28,7 @@ type UserDependencies = {
   drafts: {
     getDrafts(userId: number): DraftRecord[];
     saveDraft(userId: number, scope: string, draft: { text: string; queuedMessage: unknown | null }): void;
-    saveDraftText(userId: number, scope: string, text: string): void;
+    saveDraftText(userId: number, scope: string, text: string, expected?: string): void | boolean;
     appendQueuedMessage(
       userId: number,
       scope: string,
@@ -195,7 +195,7 @@ export function createUserService(dependencies: UserDependencies) {
 
     saveDraft(userId: number, scopeInput: unknown, body: unknown) {
       const scope = readDraftScope(scopeInput);
-      const payload = (body ?? {}) as { text?: unknown; queuedMessage?: unknown };
+      const payload = (body ?? {}) as { expected?: unknown; text?: unknown; queuedMessage?: unknown };
       const text = typeof payload.text === 'string' ? payload.text : '';
 
       if (text.length > MAX_DRAFT_TEXT_LENGTH) {
@@ -209,7 +209,13 @@ export function createUserService(dependencies: UserDependencies) {
       // queued message can be stale (already claimed by the dispatcher, or added
       // to from another tab), so a save without one leaves the stored one alone.
       if (payload.queuedMessage === undefined) {
-        dependencies.drafts.saveDraftText(userId, scope, text);
+        const expected = typeof payload.expected === 'string' ? payload.expected : undefined;
+        const saved = expected === undefined
+          ? dependencies.drafts.saveDraftText(userId, scope, text)
+          : dependencies.drafts.saveDraftText(userId, scope, text, expected);
+        if (saved === false) {
+          throw new AppError('另一设备已更新草稿', { code: 'DRAFT_CONFLICT', statusCode: 409 });
+        }
         return { success: true };
       }
 

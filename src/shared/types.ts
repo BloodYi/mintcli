@@ -91,7 +91,7 @@ export type ScheduledMessage = {
   options: Record<string, unknown>;
   /** ISO instant, so the schedule does not move when the user changes time zone. */
   scheduledFor: string;
-  status: 'pending' | 'sent' | 'failed' | 'cancelled';
+  status: 'pending' | 'processing' | 'sent' | 'failed' | 'cancelled';
   /** Why it did not go, when `status` is `failed`. */
   failureReason: string | null;
   createdAt: string;
@@ -2118,6 +2118,10 @@ export type MonitorGlobalSummary = {
 
 /** Indexed conversation summary row returned by `/api/token-monitor/sessions`. */
 export type MonitorHistorySession = {
+  /** UTC day buckets with explicit run account evidence where available. */
+  daily?: {day: string; account: string; model: string; tokens: MonitorTokens}[];
+  projectPath?: string;
+  updatedAt?: string;
   sessionId: string;
   provider: string;
   title: string;

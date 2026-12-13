@@ -248,9 +248,15 @@ export const sessionDraftsDb = {
    * a queued message the dispatcher has already sent, or from replacing one that
    * another tab has added to.
    */
-  saveDraftText(userId: number, scope: string, text: string): void {
+  saveDraftText(userId: number, scope: string, text: string, expected?: string): boolean {
     const db = getConnection();
-    db.transaction(() => {
+    return db.transaction(() => {
+      if (expected !== undefined) {
+        const row = db.prepare('SELECT draft_text FROM session_drafts WHERE user_id=? AND draft_scope=?')
+          .get(userId,scope) as {draft_text: string} | undefined;
+        const remote = row?.draft_text ?? '';
+        if (remote !== expected && remote !== text) return false;
+      }
       db.prepare(
         `INSERT INTO session_drafts (user_id, draft_scope, draft_text, queued_message, updated_at)
          VALUES (?, ?, ?, NULL, CURRENT_TIMESTAMP)
@@ -259,7 +265,8 @@ export const sessionDraftsDb = {
            updated_at = CURRENT_TIMESTAMP`
       ).run(userId, scope, text);
       sessionDraftsDb.deleteEmptyDraft(userId, scope);
-    })();
+      return true;
+    }).immediate();
   },
 
   /**

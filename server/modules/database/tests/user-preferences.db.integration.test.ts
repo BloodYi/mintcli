@@ -302,3 +302,13 @@ test('a claim restored after its emptied row was removed is written back', async
     assert.deepEqual(queuedIn('session-a'), { content: 'A', attachments: [] });
   });
 });
+
+test('draft compare and swap rejects a stale device but accepts a replay', async () => {
+  await withDatabase(() => {
+    assert.equal(sessionDraftsDb.saveDraftText(USER_ID, 'a', 'one', ''), true);
+    assert.equal(sessionDraftsDb.saveDraftText(USER_ID, 'a', 'two', 'one'), true);
+    assert.equal(sessionDraftsDb.saveDraftText(USER_ID, 'a', 'three', 'one'), false);
+    assert.equal(sessionDraftsDb.saveDraftText(USER_ID, 'a', 'two', 'one'), true);
+    assert.equal(sessionDraftsDb.getDrafts(USER_ID)[0].text, 'two');
+  });
+});

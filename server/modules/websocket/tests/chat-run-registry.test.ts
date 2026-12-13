@@ -105,7 +105,10 @@ test('session_created is swallowed and persisted as the provider-id mapping', as
   });
 });
 
-test('complete marks the run finished and duplicate completes are dropped', async () => {
+test('complete marks the run finished and duplicate completes are dropped', async t => {
+  const checkpoints: string[] = [];
+  chatRunRegistry.setCompletionHandler(async id => { checkpoints.push(id); });
+  t.after(() => chatRunRegistry.setCompletionHandler());
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('app-run-3', 'codex', '/workspace/demo');
     const connection = new FakeConnection();
@@ -129,6 +132,7 @@ test('complete marks the run finished and duplicate completes are dropped', asyn
 
     // completeRun is also a no-op once the run already completed.
     chatRunRegistry.completeRun('app-run-3', { exitCode: 1 });
+    assert.deepEqual(checkpoints, ['app-run-3']);
     assert.equal(connection.frames.filter((frame) => frame.kind === 'complete').length, 1);
   });
 });

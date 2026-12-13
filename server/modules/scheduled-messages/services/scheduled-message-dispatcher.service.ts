@@ -1,4 +1,5 @@
-import { scheduledMessagesDb, sessionDraftsDb } from '@/modules/database/index.js';
+import { notifyRunFailed } from '@/modules/notifications/index.js';
+import { getConnection, sessionsDb, scheduledMessagesDb, sessionDraftsDb } from '@/modules/database/index.js';
 import type { QueuedSessionMessageRecord, ScheduledMessageRow } from '@/modules/database/index.js';
 import { announceScheduledMessagesChanged } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
@@ -15,13 +16,16 @@ import { readQueuedChatMessage } from '@/shared/utils.js';
 const POLL_INTERVAL_MS = 30_000;
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
-let dispatchInFlight = false;
+const MAX_SESSIONS = 4;
+const running = new Set<string>();
+// Only retry before a provider run has started. A new queue value starts a fresh allowance.
+const unavailable = new Map<string, { token: string; attempts: number }>();
 
 function readOptions(raw: string): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(raw);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
+      ? (parsed as Record<string, unknown>)
       : {};
   } catch {
     return {};
@@ -31,6 +35,7 @@ function readOptions(raw: string): Record<string, unknown> {
 async function sendClaimedQueuedMessage(
   candidate: QueuedSessionMessageRecord,
   runtime: ProviderRuntimeGateway,
+  onClaim: () => void,
 ): Promise<void> {
   const message = readQueuedChatMessage(candidate.queuedMessage);
   if (!message) {
@@ -38,21 +43,62 @@ async function sendClaimedQueuedMessage(
     return;
   }
 
-  const result = await runDetachedChatTurn(
-    {
-      sessionId: candidate.sessionId,
-      userId: candidate.userId,
-      content: message.content,
-      options: { ...message.options, attachments: message.attachments },
-    },
-    { runtime },
-  );
-
-  // The registry check and run reservation are separate operations. If a run
-  // wins that tiny race, put the turn back so the next poll tries again.
-  if (!result.started && result.error === 'A run was already in progress for this session.') {
-    sessionDraftsDb.restoreQueuedMessage(candidate);
+  const session = sessionsDb.getSessionById(candidate.sessionId);
+  if (!session) return;
+  const key = candidate.userId + ':' + candidate.sessionId;
+  const available = runtime.hasRuntime(session.provider as Parameters<typeof runtime.hasRuntime>[0]);
+  if (!available) {
+    const previous = unavailable.get(key);
+    const attempts = previous?.token === candidate.claimToken ? previous.attempts + 1 : 1;
+    if (attempts <= 3) {
+      unavailable.set(key, { token: candidate.claimToken, attempts });
+      return;
+    }
+  }
+  unavailable.delete(key);
+  const options = { ...message.options, attachments: message.attachments, busyPolicy: 'wait' };
+  const row = getConnection()
+    .transaction(() => {
+      if (!sessionDraftsDb.claimQueuedMessage(candidate)) return null;
+      return scheduledMessagesDb.create({
+        userId: candidate.userId,
+        sessionId: candidate.sessionId,
+        content: message.content,
+        options,
+        scheduledFor: new Date(),
+        processing: true,
+      });
+    })
+    .immediate();
+  if (!row) return;
+  onClaim();
+  if (!available) {
+    recordFailure(row, '引擎暂不可用，已保留消息。恢复后可重试。');
+    sessionDraftsDb.deleteEmptyDraft(candidate.userId, candidate.sessionId);
     return;
+  }
+  try {
+    const result = await runDetachedChatTurn(
+      {
+        sessionId: candidate.sessionId,
+        userId: candidate.userId,
+        content: message.content,
+        options,
+      },
+      { runtime },
+    );
+    if (!result.started) {
+      getConnection().transaction(() => {
+        sessionDraftsDb.restoreQueuedMessage(candidate);
+        scheduledMessagesDb.discardClaim(row.id);
+      })();
+    } else if (result.error) {
+      recordFailure(row, result.error);
+    } else {
+      scheduledMessagesDb.finish(row.id);
+    }
+  } catch (error) {
+    recordFailure(row, String(error));
   }
   sessionDraftsDb.deleteEmptyDraft(candidate.userId, candidate.sessionId);
 }
@@ -73,18 +119,30 @@ function isSessionBusy(sessionId: string, runtime: ProviderRuntimeGateway): bool
 /** Sends every persisted queued turn whose session is currently idle. */
 export async function dispatchQueuedMessages(runtime: ProviderRuntimeGateway): Promise<number> {
   const candidates = sessionDraftsDb.listQueuedMessages();
+  const keys = new Set(candidates.map((candidate) => candidate.userId + ':' + candidate.sessionId));
+  for (const key of unavailable.keys()) if (!keys.has(key)) unavailable.delete(key);
   let claimed = 0;
 
-  await Promise.all(candidates.map(async (candidate) => {
-    if (isSessionBusy(candidate.sessionId, runtime)) {
-      return;
-    }
-    if (!sessionDraftsDb.claimQueuedMessage(candidate)) {
-      return;
-    }
-    claimed += 1;
-    await sendClaimedQueuedMessage(candidate, runtime);
-  }));
+  await Promise.all(
+    candidates.map(async (candidate) => {
+      if (
+        running.size >= MAX_SESSIONS ||
+        running.has(candidate.sessionId) ||
+        isSessionBusy(candidate.sessionId, runtime)
+      ) {
+        return;
+      }
+
+      running.add(candidate.sessionId);
+      try {
+        await sendClaimedQueuedMessage(candidate, runtime, () => {
+          claimed += 1;
+        });
+      } finally {
+        running.delete(candidate.sessionId);
+      }
+    }),
+  );
 
   return claimed;
 }
@@ -92,24 +150,41 @@ export async function dispatchQueuedMessages(runtime: ProviderRuntimeGateway): P
 /** Records why a claimed message did not go, and shows it on its session's banner. */
 function recordFailure(row: ScheduledMessageRow, reason: string): void {
   scheduledMessagesDb.markFailed(row.id, reason);
+  const session = sessionsDb.getSessionById(row.session_id);
+  try {
+    if (session)
+      notifyRunFailed({
+        userId: row.user_id,
+        sessionId: row.session_id,
+        provider: session.provider,
+        error: '后台任务失败，请在任务中心查看',
+        sessionName: null,
+      });
+  } catch {
+    /* The failure record must still reach other open tabs. */
+  }
   announceScheduledMessagesChanged(row.session_id);
 }
 
-async function sendClaimedMessage(
-  row: ScheduledMessageRow,
-  runtime: ProviderRuntimeGateway,
-): Promise<void> {
+async function sendClaimedMessage(row: ScheduledMessageRow, runtime: ProviderRuntimeGateway): Promise<void> {
   try {
+    const { busyPolicy = 'interrupt', ...options } = readOptions(row.options);
+    if (busyPolicy !== 'interrupt' && isSessionBusy(row.session_id, runtime)) {
+      if (busyPolicy === 'skip') recordFailure(row, '会话忙碌，已跳过');
+      else {
+        const minutes = typeof busyPolicy === 'number' ? Math.min(1440, Math.max(1, busyPolicy)) : 0.5;
+        scheduledMessagesDb.postpone(row.id, new Date(Date.now() + minutes * 60_000));
+        announceScheduledMessagesChanged(row.session_id);
+      }
+      return;
+    }
     const result = await runDetachedChatTurn(
       {
         sessionId: row.session_id,
         userId: row.user_id,
         content: row.content,
-        options: readOptions(row.options),
-        // The user picked this time on purpose; a run that happens to be going
-        // is aborted so the scheduled message lands when it was due, instead
-        // of being recorded as "not sent — session was busy".
-        interruptActiveRun: true,
+        options,
+        interruptActiveRun: busyPolicy === 'interrupt',
       },
       { runtime },
     );
@@ -120,6 +195,8 @@ async function sendClaimedMessage(
     // them it did not go.
     if (!result.started || result.error) {
       recordFailure(row, result.error ?? 'The session was unavailable when this was due.');
+    } else {
+      scheduledMessagesDb.finish(row.id);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -136,25 +213,21 @@ export async function dispatchDueScheduledMessages(
   runtime: ProviderRuntimeGateway,
   now: Date = new Date(),
 ): Promise<number> {
-  // Claimed before any of them runs, so a long turn cannot let the next poll
-  // pick the same message up again.
-  const due = scheduledMessagesDb.claimDue(now);
-  if (due.length === 0) {
-    return 0;
-  }
-
-  // The claim already recorded them as sent, so their banners come down now,
-  // as the turns start, rather than once the last turn has finished.
-  for (const sessionId of new Set(due.map((row) => row.session_id))) {
-    announceScheduledMessagesChanged(sessionId);
-  }
-
-  // Sequentially: a session can only have one run at a time, and two due
-  // messages for the same session must not race each other into it.
-  for (const row of due) {
-    await sendClaimedMessage(row, runtime);
-  }
-
+  const due = scheduledMessagesDb.claimDue(now, MAX_SESSIONS - running.size);
+  const sessions = new Set(due.map((row) => row.session_id));
+  await Promise.all(
+    [...sessions].map(async (sessionId) => {
+      running.add(sessionId);
+      try {
+        announceScheduledMessagesChanged(sessionId);
+        for (const row of due.filter((item) => item.session_id === sessionId)) {
+          await sendClaimedMessage(row, runtime);
+        }
+      } finally {
+        running.delete(sessionId);
+      }
+    }),
+  );
   return due.length;
 }
 
@@ -170,22 +243,11 @@ export function initializeScheduledMessageDispatcher(runtime: ProviderRuntimeGat
     return;
   }
 
+  scheduledMessagesDb.recoverInterrupted();
   const poll = () => {
-    // A pass that overruns the interval must not be started again underneath
-    // itself; the claim is transactional but the runs are not.
-    if (dispatchInFlight) {
-      return;
+    for (const dispatch of [dispatchDueScheduledMessages, dispatchQueuedMessages]) {
+      void dispatch(runtime).catch((error: unknown) => console.error('[ScheduledMessages]', error));
     }
-    dispatchInFlight = true;
-    void dispatchDueScheduledMessages(runtime)
-      .then(() => dispatchQueuedMessages(runtime))
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error('[ScheduledMessages] Dispatch pass failed', { error: message });
-      })
-      .finally(() => {
-        dispatchInFlight = false;
-      });
   };
 
   pollTimer = setInterval(poll, POLL_INTERVAL_MS);
@@ -200,5 +262,6 @@ export function closeScheduledMessageDispatcher(): void {
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
+    unavailable.clear();
   }
 }

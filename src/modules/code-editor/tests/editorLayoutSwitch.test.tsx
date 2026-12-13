@@ -105,7 +105,8 @@ const renderSidebar = async (isMobile = false) => {
   containerWidth = 1400;
   toolbarPanels.length = 0;
   const view = render(sidebar(isMobile));
-  const editor = await screen.findByTestId<HTMLTextAreaElement>('editor');
+  // First render now includes loading and transforming the editor's dynamic module graph.
+  const editor = await screen.findByTestId<HTMLTextAreaElement>('editor', {}, {timeout: 4000});
   await waitFor(() => assert.equal(editor.value, 'hello'));
   return { ...view, editor };
 };

@@ -780,3 +780,22 @@ test('consecutive follow-ups submitted while a turn is running are sent directly
   );
   assert.equal(queuedOnServer(), null);
 });
+
+test('a late queue failure cannot restore private text after sign-out', async () => {
+  const { view, errors } = render();
+  refuseQueueing = true;
+  const response = hold();
+  appendGate = response.gate;
+  await act(async () => { view.result.current.setInput('private'); });
+  const { pending } = await startSubmit(view);
+  await waitFor(() => assert.equal(appendRequestCount, 1));
+  await act(async () => {
+    resetChatDrafts();
+    response.release();
+    await pending;
+  });
+
+  assert.equal(readDraftText('session-1'), '');
+  assert.equal(view.result.current.input, '');
+  assert.equal(errors.length, 0);
+});

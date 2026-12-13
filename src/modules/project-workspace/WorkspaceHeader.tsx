@@ -1,5 +1,5 @@
-import { ChevronDown, ChevronLeft, ChevronRight, SlidersHorizontal, SquarePen } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { ListChecks, ChevronDown, ChevronLeft, ChevronRight, SlidersHorizontal, SquarePen } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { AgentConnectionChoice, AppTab, LLMProvider, Project, ProjectSession } from '@/shared/types';
@@ -11,7 +11,10 @@ import WorkspacePluginsMenu from '@/modules/project-workspace/WorkspacePluginsMe
 import WorkspaceTabs from '@/modules/project-workspace/WorkspaceTabs';
 import WorkspaceTitle from '@/modules/project-workspace/WorkspaceTitle';
 
+const WorkspaceCenter = lazy(() => import('@/modules/project-workspace/WorkspaceCenter'));
+
 type WorkspaceHeaderProps = {
+  onNotifications?: () => void;
   activeTab: AppTab;
   setActiveTab: Dispatch<SetStateAction<AppTab>>;
   selectedProject: Project;
@@ -55,10 +58,23 @@ export default function WorkspaceHeader({
   mobileControlsOpen = false,
   onStartNewSession,
   onOpenPlugins,
+  onNotifications,
   onDesktopAccountSlotChange,
   onRenameSession,
 }: WorkspaceHeaderProps) {
   const { t } = useTranslation();
+  // The center only loads on demand, including on mobile.
+  const [center, setCenter] = useState(false);
+  const centerButton = <>
+    <button type="button" aria-label="任务中心" title="任务中心" onClick={() => setCenter(true)}
+      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border bg-background/90 hover:bg-accent">
+      <ListChecks size={17} />
+    </button>
+    {center && <Suspense fallback={<span role="status">…</span>}>
+      <WorkspaceCenter key={selectedProject.projectId} project={selectedProject} session={selectedSession}
+        close={() => setCenter(false)} chat={() => setActiveTab('chat')} notifications={onNotifications} />
+    </Suspense>}
+  </>;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
@@ -150,7 +166,7 @@ export default function WorkspaceHeader({
               aria-label="切换账号与查看额度"
               title={activeAccount ? `${activeAccount.name}${activeAccount.email && activeAccount.email !== activeAccount.name ? ` · ${activeAccount.email}` : ''}` : '账号与额度'}
               className={cn(
-                'pointer-events-auto flex h-9 min-w-0 max-w-[calc(100%-7.5rem)] items-center gap-1.5 rounded-full border px-3 shadow-sm backdrop-blur-md transition-all active:scale-[0.98]',
+                'pointer-events-auto flex h-9 min-w-0 max-w-[calc(100%-10rem)] items-center gap-1.5 rounded-full border px-3 shadow-sm backdrop-blur-md transition-all active:scale-[0.98]',
                 mobileAccountOpen
                   ? 'border-primary/40 bg-primary/10 text-primary'
                   : 'border-border/50 bg-background/80 text-foreground hover:bg-accent/60',
@@ -189,7 +205,7 @@ export default function WorkspaceHeader({
                 }
               }}
               className={cn(
-                'pointer-events-auto flex h-9 min-w-0 max-w-[calc(100%-7.5rem)] items-center gap-1.5 rounded-full border border-border/50 bg-background/80 px-3 shadow-sm backdrop-blur-md transition-all',
+                'pointer-events-auto flex h-9 min-w-0 max-w-[calc(100%-10rem)] items-center gap-1.5 rounded-full border border-border/50 bg-background/80 px-3 shadow-sm backdrop-blur-md transition-all',
                 onOpenMobileControls && 'cursor-pointer active:scale-[0.98] hover:bg-accent/60',
               )}
             >
@@ -215,6 +231,7 @@ export default function WorkspaceHeader({
 
           {/* Right: New Chat + Workspace & Tools Menu trigger */}
           <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
+            {centerButton}
             {onStartNewSession && (
               <button
                 type="button"
@@ -266,6 +283,7 @@ export default function WorkspaceHeader({
             onRenameSession={onRenameSession}
           />
           <WorkspaceConnectionStatus />
+          {centerButton}
           {/* The account switcher only matters beside the conversation, so the slot hides on other tabs. */}
           {onDesktopAccountSlotChange && (
             <div ref={onDesktopAccountSlotChange} className={cn('min-w-0 shrink-[2] items-center', activeTab === 'chat' ? 'flex' : 'hidden')} />

@@ -2,9 +2,6 @@ import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useS
 
 import { useAgyApiConnection, useThinkTranslateConfig } from '@/modules/antigravity';
 import { ChatInterface } from '@/modules/chat';
-import { FileTree } from '@/modules/file-tree';
-import { StandaloneShell } from '@/modules/standalone-shell';
-import { GitPanel } from '@/modules/git-panel';
 import { PluginTabContent } from '@/modules/plugins';
 import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
@@ -20,6 +17,12 @@ import MobileAccountSheet from '@/modules/project-workspace/MobileAccountSheet';
 import MobileWorkspaceSheet from '@/modules/project-workspace/MobileWorkspaceSheet';
 import WorkspaceStateView from '@/modules/project-workspace/WorkspaceStateView';
 import WorkspaceErrorBoundary from '@/modules/project-workspace/WorkspaceErrorBoundary';
+
+const FileTree = React.lazy(async () => ({ default: (await import('@/modules/file-tree')).FileTree }));
+
+const StandaloneShell = React.lazy(async () => ({ default: (await import('@/modules/standalone-shell')).StandaloneShell }));
+
+const GitPanel = React.lazy(async () => ({ default: (await import('@/modules/git-panel')).GitPanel }));
 
 type WorkspaceMainProps = {
   selectedProject: Project | null;
@@ -217,6 +220,7 @@ function WorkspaceMain({
         mobileControlsOpen={isMobileControlsOpen}
         onStartNewSession={isMobile ? handleStartNewSession : undefined}
         onRenameSession={onRenameSession}
+        onNotifications={() => onShowSettings('notifications')}
         onOpenPlugins={handleOpenPlugins}
         onDesktopAccountSlotChange={isMobile ? undefined : setDesktopAccountSlot}
       />
@@ -284,6 +288,7 @@ function WorkspaceMain({
             </WorkspaceErrorBoundary>
           </div>
 
+          <React.Suspense fallback={<div role="status" className="p-4 text-sm">加载工具中…</div>}>
           {activeTab === 'files' && (
             <div className="h-full overflow-hidden">
               <FileTree
@@ -317,6 +322,7 @@ function WorkspaceMain({
             </div>
           )}
 
+          </React.Suspense>
           {shouldShowTasksTab && <TaskMasterPanel isVisible={activeTab === 'tasks'} />}
 
           {shouldShowBrowserTab && activeTab === 'browser' && (

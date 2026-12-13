@@ -127,38 +127,106 @@ function notifyListeners(): void {
   }
 }
 
+const confirmed = new Map<string, string>();
+const conflicts = new Set<string>();
+let hydrated = false;
+const revisions = new Map<string, number>();
+const saving = new Set<string>();
+const retrying = new Set<string>();
+let generation = 0;
+let latestRead = 0;
+
+/** Lets the chat composer discard asynchronous queue results after sign-out. */
+export function draftGeneration(): number {
+  return generation;
+}
+
+/** Used by the composer to display pending changes without exposing their text. */
+export function draftSyncStatus(): string {
+  if (conflicts.size) return '其他设备已修改草稿，点击处理';
+  return retrying.size ? '保存失败，自动重试中' : pendingScopes.size || saving.size ? '同步中…' : '';
+}
+
+// Session storage keeps unsaved local edits across reloads without scheduling another tab's writes.
+let dirtyKey = '';
+function persistPending(): void {
+  if (!dirtyKey) return;
+  try {
+    const dirty = [...new Set([...pendingScopes, ...saving, ...conflicts])];
+    if (!dirty.length) sessionStorage.removeItem(dirtyKey);
+    else sessionStorage.setItem(dirtyKey,JSON.stringify(dirty.map(scope =>
+      [scope, drafts.get(scope)?.text ?? '', confirmed.get(scope) ?? ''])));
+  } catch { /* The in-memory recovery path still works. */ }
+}
+
+/** Composer conflict control compares both copies before the user chooses the one to preserve. */
+export async function resolveDraftConflict(): Promise<void> {
+  const scope = conflicts.values().next().value;
+  if (!scope) return;
+  const epoch = generation;
+  const response = await api.user.drafts();
+  if (!response.ok) return;
+  const data = await response.json() as { drafts: { scope: string; text: string }[] };
+  if (epoch !== generation || !conflicts.has(scope)) return;
+  const remote = data.drafts.find(item => item.scope === scope)?.text ?? '';
+  const local = readDraftText(scope);
+  const choice = window.prompt(['会话 ' + scope, '本机：' + local.slice(0,200), '其他设备：' + remote.slice(0,200),
+    '输入 1 保留本机，2 采用其他设备，3 合并两份。取消则稍后处理。'].join('\n'));
+  if (!choice || !['1','2','3'].includes(choice)) return;
+  confirmed.set(scope,remote);
+  conflicts.delete(scope);
+  setLocalDraft(scope, { text: choice === '1' ? local : choice === '2' ? remote : [remote,local].filter(Boolean).join('\n') });
+  queueServerWrite(scope);
+  notifyListeners();
+}
+
+function scheduleFlush(delay: number): void {
+  if (serverWriteTimer !== null) clearTimeout(serverWriteTimer);
+  serverWriteTimer = setTimeout(flushServerWrites, delay);
+}
+
 function flushServerWrites(): void {
   serverWriteTimer = null;
-  const scopes = [...pendingScopes];
-  pendingScopes.clear();
-
-  for (const scope of scopes) {
-    // Text only: the server keeps the scope's queued message as it is, and
-    // drops the row itself once neither text nor a queued message is left.
-    // Deleting the row from here would also delete a message queued from
-    // another tab that this page has not heard about yet.
+  const epoch = generation;
+  for (const scope of [...pendingScopes]) {
+    if (saving.has(scope) || conflicts.has(scope)) continue;
+    saving.add(scope);
+    pendingScopes.delete(scope);
     const text = drafts.get(scope)?.text ?? '';
-
-    // A save that fails must never surface as an unhandled rejection out of a
-    // timer callback: the mirror already holds the draft, and the next
-    // keystroke re-sends it.
-    try {
-      void api.user.saveDraft(scope, { text }).catch((error: unknown) => {
-        console.error('Failed to save chat draft:', error);
-      });
-    } catch (error) {
-      console.error('Failed to save chat draft:', error);
-    }
+    void (async () => {
+      try {
+        const expected = confirmed.get(scope) ?? (hydrated ? '' : undefined);
+        const response = await api.user.saveDraft(scope, expected === undefined ? { text } : { text, expected });
+        if (epoch !== generation) return;
+        if (response.status === 409) {
+          conflicts.add(scope);
+          retrying.delete(scope);
+          return;
+        }
+        if (!response.ok) throw new Error(String(response.status));
+        confirmed.set(scope,text);
+        retrying.delete(scope);
+      } catch {
+        if (generation !== epoch) return;
+        retrying.add(scope);
+        pendingScopes.add(scope);
+      } finally {
+        if (epoch === generation) {
+          saving.delete(scope);
+          persistPending();
+          if (pendingScopes.has(scope) && serverWriteTimer === null) scheduleFlush(retrying.has(scope) ? 5000 : 100);
+          notifyListeners();
+        }
+      }
+    })();
   }
 }
 
 function queueServerWrite(scope: string): void {
+  revisions.set(scope, (revisions.get(scope) ?? 0) + 1);
   pendingScopes.add(scope);
-
-  if (serverWriteTimer !== null) {
-    clearTimeout(serverWriteTimer);
-  }
-  serverWriteTimer = setTimeout(flushServerWrites, SERVER_WRITE_DEBOUNCE_MS);
+  persistPending();
+  scheduleFlush(SERVER_WRITE_DEBOUNCE_MS);
 }
 
 /** Applies a change to this page's copy of a draft; returns whether anything changed. */
@@ -179,6 +247,7 @@ function setLocalDraft(scope: string, update: Partial<DraftRecord>): boolean {
   drafts = nextDrafts;
 
   writeMirror();
+  if (update.text !== undefined) queueServerWrite(scope);
   notifyListeners();
   return true;
 }
@@ -237,9 +306,7 @@ export function readDraftText(scope: string): string {
 }
 
 export function writeDraftText(scope: string, text: string): void {
-  if (setLocalDraft(scope, { text })) {
-    queueServerWrite(scope);
-  }
+  setLocalDraft(scope, { text });
 }
 
 export function readQueuedMessage(scope: string): StoredQueuedMessage | null {
@@ -262,8 +329,14 @@ export async function appendQueuedMessage(
   scope: string,
   message: StoredQueuedMessage,
 ): Promise<{ queuedMessage: StoredQueuedMessage; appended: boolean }> {
+  const epoch = generation;
+  const checkSession = () => {
+    if (generation !== epoch) throw new DOMException('Draft session ended', 'AbortError');
+  };
   for (;;) {
+    checkSession();
     const result = await sendQueueRequest(scope, async () => {
+      checkSession();
       const revisionAtRequest = queueRevisions.get(scope) ?? 0;
       const response = await api.user.appendQueuedMessage(scope, message);
       const payload = (await response.json().catch(() => null)) as {
@@ -292,6 +365,7 @@ export async function appendQueuedMessage(
       };
     });
 
+    checkSession();
     // The queued message was edited or deleted on this page while the append
     // was in flight. That clear reaches the server after the append, so it
     // removes this message too: queue it again, behind the clear.
@@ -299,6 +373,7 @@ export async function appendQueuedMessage(
       continue;
     }
 
+    checkSession();
     noteQueueChanged(scope);
     setLocalDraft(scope, { queuedMessage: result.queuedMessage });
     return { queuedMessage: result.queuedMessage, appended: result.appended };
@@ -307,11 +382,13 @@ export async function appendQueuedMessage(
 
 /** Removes a scope's queued message (edited back into the composer or deleted). */
 export function clearQueuedMessage(scope: string): void {
+  const epoch = generation;
   noteQueueChanged(scope);
   setLocalDraft(scope, { queuedMessage: null });
   // Sent at once unless an append is still being answered: editing or
   // cancelling must beat the server's next dispatcher poll.
   queueClears.set(scope, sendQueueRequest(scope, async () => {
+    if (epoch !== generation) return false;
     const response = await api.user.clearQueuedMessage(scope);
     return response.ok;
   }).catch((error: unknown) => {
@@ -335,8 +412,27 @@ export function subscribeToChatDrafts(listener: () => void): () => void {
  * user is looking at that composer right now, and replacing its contents with a
  * staler server copy would delete what they are in the middle of writing.
  */
-export async function hydrateChatDrafts(): Promise<void> {
+export async function hydrateChatDrafts(userKey?: string): Promise<void> {
+  if (userKey && !dirtyKey) {
+    dirtyKey = 'mintcli-dirty:' + userKey;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(dirtyKey) || '[]');
+    for (const [scope,text,base] of saved) {
+      if (typeof scope !== 'string' || typeof text !== 'string' || typeof base !== 'string') continue;
+      if (pendingScopes.has(scope)) continue;
+      confirmed.set(scope,base);
+      drafts.set(scope,{ text,queuedMessage: drafts.get(scope)?.queuedMessage ?? null });
+      pendingScopes.add(scope);
+    }
+    if (pendingScopes.size) scheduleFlush(SERVER_WRITE_DEBOUNCE_MS);
+  } catch { /* Storage may be disabled. */ }
+
+    persistPending();
+  }
   let serverDrafts: Array<{ scope?: unknown; text?: unknown; queuedMessage?: unknown }> = [];
+  const request = ++latestRead;
+  const atStart = new Map(revisions);
+  const protectedText = new Set([...pendingScopes, ...saving, ...conflicts]);
   const queueRevisionsAtRequest = new Map(queueRevisions);
 
   try {
@@ -356,6 +452,10 @@ export async function hydrateChatDrafts(): Promise<void> {
     return;
   }
 
+  if (request !== latestRead) return;
+  for (const [scope, version] of revisions) {
+    if (atStart.get(scope) !== version || saving.has(scope) || pendingScopes.has(scope)) protectedText.add(scope);
+  }
   const merged = new Map<string, DraftRecord>();
   for (const draft of serverDrafts) {
     const scope = typeof draft.scope === 'string' ? draft.scope : '';
@@ -377,18 +477,22 @@ export async function hydrateChatDrafts(): Promise<void> {
   // queued message wins even for a scope being typed into, which is how this
   // page learns the dispatcher has sent it. Every other missing scope was
   // deleted remotely and must also disappear from the mirror.
+  hydrated = true;
+  for (const scope of [...confirmed.keys(), ...merged.keys()]) {
+    if (!protectedText.has(scope)) confirmed.set(scope,merged.get(scope)?.text ?? '');
+  }
   const queueChangedDuringRequest = (scope: string) => (
     (queueRevisions.get(scope) ?? 0) !== (queueRevisionsAtRequest.get(scope) ?? 0)
   );
   const locallyChangedScopes = new Set([
-    ...pendingScopes,
+    ...protectedText,
     ...[...queueRevisions.keys()].filter(queueChangedDuringRequest),
   ]);
   for (const scope of locallyChangedScopes) {
     const local = drafts.get(scope) ?? EMPTY_DRAFT;
     const server = merged.get(scope) ?? EMPTY_DRAFT;
     const next: DraftRecord = {
-      text: pendingScopes.has(scope) ? local.text : server.text,
+      text: protectedText.has(scope) ? local.text : server.text,
       queuedMessage: queueChangedDuringRequest(scope) ? local.queuedMessage : server.queuedMessage,
     };
     if (isEmptyDraft(next)) {
@@ -406,7 +510,17 @@ export async function hydrateChatDrafts(): Promise<void> {
 /** Drops every cached draft on sign-out, so the next user sees none of them. */
 export function resetChatDrafts(): void {
   drafts = new Map();
+  generation++;
+  latestRead++;
+  saving.clear();
+  hydrated = false;
+  confirmed.clear();
+  conflicts.clear();
   pendingScopes.clear();
+  persistPending();
+  dirtyKey = '';
+  retrying.clear();
+  revisions.clear();
   queueRevisions.clear();
   queueRequests.clear();
   queueClears.clear();

@@ -1,6 +1,8 @@
 import express from 'express';
 import type { Request, Response } from 'express';
 
+import { diagnostics } from '@/modules/cli/index.js';
+import { getDatabasePath } from '@/modules/database/index.js';
 import { scheduledMessagesService } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
@@ -56,6 +58,20 @@ router.post(
     res.status(201).json(createApiSuccessResponse(result));
   }),
 );
+
+router.get('/diagnostics', asyncHandler(async (_req: Request, res: Response) => {
+  res.json({ checks: diagnostics(getDatabasePath()) });
+}));
+
+router.get('/history', asyncHandler(async (req: Request, res: Response) => {
+  res.json(createApiSuccessResponse(scheduledMessagesService.history(readUserId(req))));
+}));
+
+router.post('/:id/retry', asyncHandler(async (req: Request, res: Response) => {
+  scheduledMessagesService.retry(readUserId(req), readString(req.params.id, 'id'),
+    req.body?.content === undefined ? undefined : readString(req.body.content, 'content'));
+  res.json(createApiSuccessResponse({ retried: true }));
+}));
 
 router.delete(
   '/:id',

@@ -6,13 +6,17 @@ import { tokenMonitorService } from './token-monitor.service.js';
 
 /** Used by the server entrypoint for session monitoring, release checks and user-triggered update tasks. */
 export const tokenMonitorRoutes = Router();
+tokenMonitorRoutes.get('/lifetime', asyncHandler(async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(await tokenMonitorService.lifetime());
+}));
 tokenMonitorRoutes.get('/updates', asyncHandler(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json(await tokenMonitorService.updates());
 }));
-tokenMonitorRoutes.get('/sessions', asyncHandler(async (_req, res) => {
+tokenMonitorRoutes.get('/sessions', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json(await tokenMonitorService.sessions());
+  res.json(await tokenMonitorService.sessions(typeof req.query.projectPath === 'string' ? req.query.projectPath : undefined));
 }));
 tokenMonitorRoutes.get('/sessions/:sessionId', asyncHandler(async (req, res) => {
   const sessionId = req.params.sessionId;

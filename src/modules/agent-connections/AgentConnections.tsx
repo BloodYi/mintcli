@@ -71,6 +71,18 @@ export function AgentConnections({
   const initialProvider = useRef(onProviderChange);
   initialProvider.current = onProviderChange;
   const reload = useCallback(async (force = false) => { const request = ++requestId.current; const result = await readApiJson<AgentConnectionsCatalog>(await api.agentConnections.list(force)); if (request === requestId.current) setCatalog(result); return result; }, []);
+  useEffect(() => {
+    const selected = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      void reload().then(next => {
+        if (next.activeId !== id) return;
+        const item = next.connections.find(entry => entry.id === id);
+        if (item) initialProvider.current(item.provider);
+      }).catch(error => setNotice(String(error)));
+    };
+    window.addEventListener('mintcli-center-selected', selected);
+    return () => window.removeEventListener('mintcli-center-selected', selected);
+  }, [reload]);
   // Spinner for the switcher's manual entitlement re-check; tiers update in the background on the server.
   const [refreshingEntitlements, setRefreshingEntitlements] = useState(false);
   const refreshEntitlements = useCallback(() => {
@@ -85,7 +97,7 @@ export function AgentConnections({
       finally { setRefreshingEntitlements(false); }
     })();
   }, [reload]);
-  useEffect(() => { let alive = true; void reload().then(result => { if (!initialized.current && alive && !sessionId) { const active = result.connections.find(item => item.id === result.activeId); if (active) initialProvider.current(active.provider); } initialized.current = true; }).catch(error => setNotice(error.message)); const timer = setInterval(() => void reload().catch(() => {}), 10000); return () => { alive = false; clearInterval(timer); }; }, [reload, sessionId]);
+  useEffect(() => { let alive = true; void reload().then(result => { if (!initialized.current && alive && !sessionId) { const active = result.connections.find(item => item.id === result.activeId); if (active) initialProvider.current(active.provider); } initialized.current = true; }).catch(error => setNotice(error.message)); const timer = setInterval(() => { if (!document.hidden) void reload().catch(() => {}); }, 30000); return () => { alive = false; clearInterval(timer); }; }, [reload, sessionId]);
   const active = catalog.connections.find(item => item.id === catalog.activeId && item.provider === provider)
     || catalog.connections.find(item => item.provider === provider && item.current)
     || catalog.connections.find(item => item.provider === provider);

@@ -697,6 +697,20 @@ export const sessionsDb = {
   },
 
   /** Used by Token Monitor to browse historical conversations, including archived sessions. */
+  trackAccount(sessionId: string, account: string): number {
+    return Number(getConnection().prepare('INSERT INTO run_accounts(session_id,account,started) VALUES(?,?,?)')
+      .run(sessionId,account,Date.now()).lastInsertRowid);
+  },
+
+  endAccountTracking(id: number): void {
+    getConnection().prepare('UPDATE run_accounts SET ended=? WHERE id=?').run(Date.now(),id);
+  },
+
+  accountWindows(sessionId: string) {
+    return getConnection().prepare('SELECT account,started,ended FROM run_accounts WHERE session_id=? AND ended IS NOT NULL ORDER BY started')
+      .all(sessionId) as {account: string; started: number; ended: number}[];
+  },
+
   getMonitorSessions(): SessionRow[] {
     return normalizeSessionRows(getConnection().prepare(
       `SELECT ${SESSION_ROW_COLUMNS} FROM sessions ORDER BY datetime(COALESCE(updated_at, created_at)) DESC, session_id DESC`

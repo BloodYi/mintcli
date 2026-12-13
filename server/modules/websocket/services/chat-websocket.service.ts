@@ -2,7 +2,8 @@ import path from 'node:path';
 
 import type { WebSocket } from 'ws';
 
-import { sessionsDb } from '@/modules/database/index.js';
+import { notifyWorkspaceReminder } from '@/modules/notifications/index.js';
+import { getConnection, sessionsDb } from '@/modules/database/index.js';
 import { providerModelsService, sessionsService } from '@/modules/providers/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
@@ -511,6 +512,14 @@ async function dispatchRun(
   runLifecycles.set(run, lifecycle);
 
   let failure: string | null = null;
+  const reminder = setTimeout(() => {
+    if (chatRunRegistry.getRun(sessionId) === run && run.status === 'running') {
+      try { notifyWorkspaceReminder(userId,provider,sessionId,'任务已运行 30 分钟，请检查进度', 'long:' + sessionId); }
+      catch { /* Notification failures do not affect the run. */ }
+    }
+  }, 30 * 60_000);
+  reminder.unref?.();
+  let accountRun: number | undefined;
   try {
     // Runs only now that the session is reserved, because an edit rewinds the
     // conversation here and a rewind for a run that was never admitted cannot
@@ -527,6 +536,9 @@ async function dispatchRun(
         if (property === 'send') return (value: unknown) => {
           let outgoing = value;
           const message = value as AnyRecord | null;
+          if (!ws && message?.kind === 'complete' && (message.aborted || Number(message.exitCode) > 0)) {
+            failure = message.aborted ? '任务已中断' : '引擎异常退出';
+          }
           if (prefix && message?.role === 'user' && typeof message.content === 'string' && message.content.startsWith(prefix)) {
             outgoing = { ...message, content: message.content.slice(prefix.length) };
           } else if (message?.kind === 'complete' && !message.aborted && !lifecycle.aborted && lifecycle.followUps.length > 0) {
@@ -538,11 +550,20 @@ async function dispatchRun(
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
+    const account = clientOptions.connectionId;
+    if (typeof account === 'string' && account.length && account.length <= 160) {
+      try { accountRun = sessionsDb.trackAccount(sessionId, account.startsWith('api:') ? account : provider + ':' + account); }
+      catch { /* Analytics cannot prevent delivery. */ }
+    }
     await dependencies.runtime.run(provider, prefix + command, runtimeOptions, writer);
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
     console.error(`[Chat] Provider runtime "${provider}" failed`, { sessionId, error: failure });
   } finally {
+    clearTimeout(reminder);
+    if (accountRun !== undefined) {
+      try { sessionsDb.endAccountTracking(accountRun); } catch { /* Leave ambiguous usage unassigned. */ }
+    }
     // Safety net: a runtime that crashed (or resolved) without emitting its
     // terminal `complete` would otherwise leave the session stuck in
     // "processing" forever on every connected client. Scoped to THIS run —
@@ -940,6 +961,18 @@ export function handleChatConnection(
       const data = parsed as AnyRecord;
       const messageType = typeof data.type === 'string' ? data.type : '';
 
+      // Transport receipt only. Run acceptance and provider errors use the existing chat events.
+      if (['chat.send', 'chat.send-now', 'chat.edit-send'].includes(messageType)
+          && typeof data.deliveryId === 'string' && /^[a-zA-Z0-9-]{12,80}$/.test(data.deliveryId)) {
+        const db = getConnection();
+        db.prepare('DELETE FROM chat_receipts WHERE received_at < ?').run(Date.now() - 7 * 86400000);
+        const first = db.prepare('INSERT OR IGNORE INTO chat_receipts VALUES (?, ?, ?)')
+          .run(String(userId), data.deliveryId, Date.now()).changes;
+        try {
+          ws.send(JSON.stringify({ kind: 'chat.received', deliveryId: data.deliveryId }));
+        } catch { /* The same receipt is returned on reconnect. */ }
+        if (!first) return;
+      }
       switch (messageType) {
         case 'chat.edit-send':
           await handleChatEditSend(ws, userId, data, dependencies);

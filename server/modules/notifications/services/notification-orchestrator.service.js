@@ -247,6 +247,15 @@ function notifyUserIfEnabled({ userId, event }) {
   }
 }
 
+// Delivery still uses the user's existing channel and action-required preferences.
+function notifyWorkspaceReminder(userId, provider, sessionId, message, key) {
+  notifyUserIfEnabled({ userId, event: {
+    provider, sessionId, kind: 'action_required', code: 'agent.notification',
+    severity: 'info', meta: { message }, dedupeKey: userId + ':' + key,
+    createdAt: new Date().toISOString()
+  } });
+}
+
 function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'completed', sessionName = null }) {
   notifyUserIfEnabled({
     userId,
@@ -283,6 +292,7 @@ function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, ses
   });
 }
 
+/** @param {{userId: any, provider: string, sessionId?: string|null, error: unknown, sessionName?: string|null}} input */
 function notifyRunFailed({ userId, provider, sessionId = null, error, sessionName = null }) {
   const errorMessage = normalizeErrorMessage(error);
 
@@ -304,6 +314,7 @@ export {
   buildNotificationPayload,
   createNotificationEvent,
   notifyUserIfEnabled,
+  notifyWorkspaceReminder,
   notifyRunStopped,
   notifyRunFailed,
   notifyBackgroundWorkCompleted

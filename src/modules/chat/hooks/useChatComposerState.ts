@@ -20,6 +20,7 @@ import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions'
 import {
   appendQueuedMessage,
   clearQueuedMessage,
+  draftGeneration,
   hydrateChatDrafts,
   readDraftText,
   readQueuedMessage,
@@ -345,6 +346,14 @@ export function useChatComposerState({
     setInput(value);
     inputValueRef.current = value;
   }, [setInput]);
+  useEffect(() => {
+    const insert = (event: Event) => {
+      const text = (event as CustomEvent<string>).detail;
+      if (typeof text === 'string') setInputFromHistory([inputValueRef.current, text].filter(Boolean).join('\n'));
+    };
+    window.addEventListener('mintcli-insert-template', insert);
+    return () => window.removeEventListener('mintcli-insert-template', insert);
+  }, [setInputFromHistory]);
   const { recordSentMessage, handleHistoryKeyDown } = useInputHistory({
     setInput: setInputFromHistory,
     textareaRef,
@@ -1084,8 +1093,11 @@ export function useChatComposerState({
   // server refuses the message, it goes back into the composer, in front of
   // anything typed since, and the composer says so, rather than showing a card
   // nothing will send.
+  // An old composer may finish uploading after its account has signed out.
+  const composerGeneration = useRef(draftGeneration());
   const queueMessage = useCallback(
     async (durableDraft: QueuedDraft, queuedSessionKey: string | null) => {
+      if (composerGeneration.current !== draftGeneration()) return;
       const queuedFromOpenComposer = !queuedSessionKey || sessionKeyRef.current === queuedSessionKey;
       if (queuedFromOpenComposer) {
         setInput('');
@@ -1115,6 +1127,7 @@ export function useChatComposerState({
             options: durableDraft.options,
             attachments: durableDraft.uploadedAttachments,
           });
+          if (composerGeneration.current !== draftGeneration()) return;
           appendedToEarlierMessage = appended;
           queuedCard = {
             content: queuedMessage.content,
@@ -1123,6 +1136,7 @@ export function useChatComposerState({
             options: queuedMessage.options,
           };
         } catch (error) {
+          if (composerGeneration.current !== draftGeneration()) return;
           const message = error instanceof Error ? error.message : 'Unknown error';
           console.error('Failed to queue message:', error);
           addMessage({
@@ -1372,7 +1386,7 @@ export function useChatComposerState({
       // One message shape for every provider. The backend resolves the
       // provider, project path, and provider-native resume id from the
       // session row; `options` only carries composer-level preferences.
-      sendMessage({
+      const accepted: unknown = sendMessage({
         // Replacing an already-sent message is its own frame: it changes the
         // shape of the conversation, so it gets validated separately and can
         // report why it was refused.
@@ -1385,6 +1399,7 @@ export function useChatComposerState({
           attachments: uploadedAttachments,
         },
       });
+      if (accepted === false) return;
       setEditingAnchorId(null);
 
       // Recorded under the (possibly just-allocated) session id, so the first
@@ -1495,7 +1510,7 @@ export function useChatComposerState({
         });
       }
     };
-    const timer = setInterval(() => void reconcile(), 5_000);
+    const timer = setInterval(() => { if (!document.hidden) void reconcile(); }, 5_000);
     // A hidden tab's timers are throttled (to about once a minute after a few
     // minutes), so its card can be far behind; catch up as soon as it is shown.
     const reconcileWhenShown = () => {

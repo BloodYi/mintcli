@@ -20,6 +20,7 @@ const appendRequests: Array<{ scope: string; queuedMessage: unknown }> = [];
 const clearedScopes: string[] = [];
 let serverDrafts: unknown[] = [];
 let draftsRequestFailed = false;
+let writeStatus = 200;
 // Lets a test hold the drafts response, to land it after a later queue change.
 let draftsResponseGate: Promise<void> | null = null;
 // What the server answers to an append; by default it queues the message alone.
@@ -48,7 +49,7 @@ vi.mock('@/shared/api', async (importOriginal) => ({
       },
       saveDraft: async (scope: string, draft: { text: string; queuedMessage?: unknown }) => {
         savedDrafts.push({ scope, ...draft });
-        return new Response('{}', { status: 200 });
+        return new Response('{}', { status: writeStatus });
       },
       appendQueuedMessage: async (scope: string, queuedMessage: unknown) => {
         appendRequests.push({ scope, queuedMessage });
@@ -77,6 +78,7 @@ beforeEach(() => {
   clearedScopes.length = 0;
   serverDrafts = [];
   draftsRequestFailed = false;
+  writeStatus = 200;
   draftsResponseGate = null;
   appendResponse = null;
   appendResponseGate = null;
@@ -132,7 +134,7 @@ test('clearing a draft saves the empty text and leaves dropping the row to the s
   store.writeDraftText('session-a', '');
   await vi.advanceTimersByTimeAsync(1_500);
 
-  assert.deepEqual(savedDrafts, [{ scope: 'session-a', text: '' }]);
+  assert.deepEqual(savedDrafts, [{ scope: 'session-a', text: '', expected: 'typed' }]);
 });
 
 test('a draft written in one page load is readable synchronously in the next', async () => {
@@ -400,4 +402,96 @@ test('reset clears the drafts so the next user does not see them', async () => {
 
   assert.equal(store.readDraftText('session-a'), '');
   assert.equal(localStorage.getItem('chat-drafts'), null);
+});
+
+test('a stale draft response cannot replace text saved during the request', async () => {
+  const store = await loadStore();
+  serverDrafts = [{ scope: 'session-a', text: 'old' }];
+  let release!: () => void;
+  draftsResponseGate = new Promise<void>((resolve) => { release = resolve; });
+
+  const hydration = store.hydrateChatDrafts();
+  store.writeDraftText('session-a', 'new');
+  await vi.advanceTimersByTimeAsync(1500);
+  assert.deepEqual(savedDrafts, [{ scope: 'session-a', text: 'new' }]);
+  release();
+  await hydration;
+
+  assert.equal(store.readDraftText('session-a'), 'new');
+});
+
+test('a pending edit survives reload for the same signed-in user',async()=>{
+  sessionStorage.clear();
+  const first = await loadStore();
+  await first.hydrateChatDrafts('u');
+  first.writeDraftText('a','offline');
+  vi.clearAllTimers();
+  const second = await loadStore();
+  await second.hydrateChatDrafts('u');
+  assert.equal(second.readDraftText('a'),'offline');
+  await vi.advanceTimersByTimeAsync(1500);
+  assert.equal(savedDrafts.at(-1)?.text,'offline');
+  assert.equal(sessionStorage.getItem('mintcli-dirty:u'),null);
+});
+
+test('a concurrent remote save requires a choice before writing again', async () => {
+  const store = await loadStore();
+  serverDrafts = [{scope:'a',text:'baseline'}];
+  await store.hydrateChatDrafts();
+  writeStatus = 409;
+  store.writeDraftText('a','local');
+  await vi.advanceTimersByTimeAsync(1500);
+  serverDrafts = [{scope:'a',text:'remote'}];
+  await store.hydrateChatDrafts();
+  assert.equal(store.readDraftText('a'),'local');
+  assert.match(store.draftSyncStatus(), /其他设备/);
+  writeStatus = 200;
+  vi.spyOn(window, 'prompt').mockReturnValue('3');
+  await store.resolveDraftConflict();
+  await vi.advanceTimersByTimeAsync(1500);
+  assert.deepEqual(savedDrafts.at(-1),{scope:'a',text:'remote\nlocal',expected:'remote'});
+  assert.equal(store.draftSyncStatus(),'');
+});
+
+test('a failed save retries even when typing stops', async () => {
+  const store = await loadStore();
+  writeStatus = 503;
+  store.writeDraftText('a','not lost');
+  await vi.advanceTimersByTimeAsync(1500);
+  assert.match(store.draftSyncStatus(), /重试/);
+  writeStatus = 200;
+  await vi.advanceTimersByTimeAsync(5000);
+  assert.equal(savedDrafts.length,2);
+  assert.equal(store.draftSyncStatus(),'');
+});
+
+test('signing back in after a pending edit does not replay a blank draft', async () => {
+  const store = await loadStore();
+  serverDrafts = [{ scope: 'a', text: 'saved' }];
+  await store.hydrateChatDrafts('returning');
+  store.writeDraftText('a', 'unfinished');
+  store.resetChatDrafts();
+
+  await store.hydrateChatDrafts('returning');
+  await vi.advanceTimersByTimeAsync(1500);
+  assert.equal(store.readDraftText('a'), 'saved');
+  assert.deepEqual(savedDrafts, []);
+});
+
+test('sign-out cancels queued operations and ignores late append replies', async () => {
+  const store = await loadStore();
+  let release!: () => void;
+  appendResponseGate = new Promise((resolve) => { release = resolve; });
+  const first = store.appendQueuedMessage('a', { content: 'private' });
+  store.clearQueuedMessage('a');
+  const second = store.appendQueuedMessage('a', { content: 'waiting' });
+  store.resetChatDrafts();
+  await store.hydrateChatDrafts('next');
+  release();
+  const results = await Promise.allSettled([first, second]);
+
+  assert.deepEqual(clearedScopes, []);
+  assert.equal(appendRequests.length, 1);
+  assert.equal(store.readQueuedMessage('a'), null);
+  assert.deepEqual(results.map(result => result.status), ['rejected', 'rejected']);
 });

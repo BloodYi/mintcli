@@ -1,3 +1,5 @@
+// Token Monitor reads aggregate OpenCode usage through the provider's native database adapter.
+export { providerTokenUsageService } from './services/provider-token-usage.service.js';
 export { sessionSynchronizerService } from './services/session-synchronizer.service.js';
 export { providerSkillsService } from './services/skills.service.js';
 export { providerMcpService } from './services/mcp.service.js';

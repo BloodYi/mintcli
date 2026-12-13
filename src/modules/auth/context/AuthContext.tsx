@@ -118,7 +118,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       return;
     }
     void hydrateUserPreferences();
-    void hydrateChatDrafts();
+    void hydrateChatDrafts(userKey);
   }, [userKey]);
 
   const checkOnboardingStatus = useCallback(async () => {

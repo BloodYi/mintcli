@@ -75,6 +75,9 @@ const buildWebSocketUrl = (token: string | null) => {
 const useWebSocketProviderState = (): WebSocketContextType => {
   const wsRef = useRef<WebSocket | null>(null);
   const unmountedRef = useRef(false); // Track if component is unmounted
+  // Unacknowledged sends survive socket replacement for this login.
+  const unconfirmed = useRef(new Map<string, string>());
+  const failures = useRef(0);
   const hasConnectedRef = useRef(false); // Track if we've ever connected (to detect reconnects)
   /**
    * Listener registry for the subscribe API. A ref (not state) because the
@@ -148,14 +151,18 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       wsRef.current = websocket;
 
       websocket.onopen = () => {
+        failures.current = 0;
         setConnectionStatus('connected');
         // What was sent during the handshake or the outage goes out before the
         // reconnect signal below, whose listeners re-subscribe and re-check
         // session state: those checks then already see the queued sends.
         try {
+          for (const payload of unconfirmed.current.values()) websocket.send(payload);
           flushOutbox(websocket);
         } catch (error) {
           console.error('Error sending queued WebSocket messages:', error);
+          websocket.close();
+          return;
         }
         if (hasConnectedRef.current) {
           // This is a reconnect — signal so components can catch up on missed messages
@@ -167,6 +174,11 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       websocket.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data) as ServerEvent;
+          const receipt = data as { kind?: string; deliveryId?: string };
+          if (receipt.kind === 'chat.received' && receipt.deliveryId) {
+            unconfirmed.current.delete(receipt.deliveryId);
+            return;
+          }
           dispatch(data);
         } catch (error) {
           console.error('Error parsing WebSocket message:', error);
@@ -187,7 +199,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
         reconnectTimeoutRef.current = setTimeout(() => {
           if (unmountedRef.current) return; // Prevent reconnection if unmounted
           connect();
-        }, 3000);
+        }, Math.min(30000, 3000 * 2 ** Math.max(0, failures.current++ - 1)));
       };
 
       websocket.onerror = (error) => {
@@ -212,6 +224,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     if (!IS_PLATFORM && (isAuthLoading || !user || !hasToken)) {
       return undefined;
     }
+    const sent = unconfirmed.current;
     acceptsQueuedFramesRef.current = true;
     connect();
 
@@ -220,6 +233,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       // Whatever is still waiting belongs to the session that just ended.
       acceptsQueuedFramesRef.current = false;
       outboxRef.current = [];
+      sent.clear();
+      failures.current = 0;
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
       }
@@ -243,8 +258,22 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   }, [connect, hasToken, isAuthLoading, user]); // reconnect after authentication changes
 
   const sendMessage = useCallback((message: unknown) => {
-    const frame = JSON.stringify(message);
+    const payload = message as { type?: string; sessionId?: string };
     const socket = wsRef.current;
+    if (payload?.sessionId && ['chat.send', 'chat.edit-send', 'chat.send-now'].includes(payload.type ?? '')) {
+      if (!acceptsQueuedFramesRef.current || unconfirmed.current.size >= OUTBOX_LIMIT) {
+        window.alert('消息尚未送达，请保留输入并稍后重试');
+        return false;
+      }
+      const deliveryId = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+      const body = JSON.stringify({ ...payload, deliveryId });
+      unconfirmed.current.set(deliveryId, body);
+      if (socket?.readyState === WebSocket.OPEN) {
+        try { socket.send(body); } catch { socket.close(); }
+      }
+      return true;
+    }
+    const frame = JSON.stringify(message);
     if (socket && socket.readyState === WebSocket.OPEN) {
       try {
         // Anything still queued was sent first, so it goes out first.

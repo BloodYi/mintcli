@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Plus, Terminal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/shared/utils';
-import { Shell } from '@/modules/shell';
 import type { TaskMasterProject } from '@/shared/types';
+
+const Shell = lazy(async () => ({default: (await import('@/modules/shell')).Shell}));
 
 type TaskMasterSetupModalProps = {
   isOpen: boolean;
@@ -57,7 +58,7 @@ export default function TaskMasterSetupModal({ isOpen, project, onClose, onAfter
 
         <div className="flex-1 p-4">
           <div className="h-full overflow-hidden rounded-lg bg-black">
-            <Shell
+            <Suspense fallback={<div role="status">加载中…</div>}><Shell
               selectedProject={project}
               selectedSession={null}
               initialCommand="npx task-master init"
@@ -68,7 +69,7 @@ export default function TaskMasterSetupModal({ isOpen, project, onClose, onAfter
                   setIsTaskMasterComplete(true);
                 }
               }}
-            />
+            /></Suspense>
           </div>
         </div>
 
