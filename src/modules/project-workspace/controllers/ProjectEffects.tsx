@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { writeSelectedProvider } from '@/shared/selectedProvider';
@@ -10,11 +10,39 @@ export default function ProjectEffects({
   navigate,
 }: Pick<ProjectWorkspaceShellProps, 'navigate'>) {
   const {
+    projects,
+    selectedProject,
+    handleProjectSelect,
     openSettings,
     refreshProjectsSilently,
     setActiveTab,
     setSidebarOpen,
   } = useProjectEffectsState();
+  const deepLinkProjectHandledRef = useRef(false);
+
+  // Honor `?project=<projectId>&provider=<provider>` from shareable Prompt Deep Links
+  // before ChatInterface mounts and consumes `?draft=...`.
+  useEffect(() => {
+    if (deepLinkProjectHandledRef.current || typeof window === 'undefined') return;
+    if (projects.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const targetProjectId = params.get('project');
+    const targetProvider = params.get('provider');
+    if (!targetProjectId && !targetProvider) {
+      deepLinkProjectHandledRef.current = true;
+      return;
+    }
+    deepLinkProjectHandledRef.current = true;
+    if (targetProvider) {
+      writeSelectedProvider(targetProvider as LLMProvider);
+    }
+    if (targetProjectId && selectedProject?.projectId !== targetProjectId) {
+      const matched = projects.find((p) => p.projectId === targetProjectId);
+      if (matched) {
+        handleProjectSelect(matched);
+      }
+    }
+  }, [handleProjectSelect, projects, selectedProject?.projectId]);
 
   usePaletteOpsRegister({
     openSettings,

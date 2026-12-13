@@ -32,7 +32,7 @@ export default function ChildApprovalsBanner({
   }
 
   return (
-    <div className="mx-auto mb-3 max-w-[54.25rem] space-y-2">
+    <div className="mx-auto mb-3 max-w-[var(--mint-chat-max-width,54.25rem)] space-y-2">
       {approvals.map((approval) => {
         const isQuestion = approval.isQuestion || approval.toolName === 'AskUserQuestion';
         const hasStructuredQuestions =

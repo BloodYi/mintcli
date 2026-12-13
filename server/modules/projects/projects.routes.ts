@@ -9,12 +9,14 @@ import { createProjectCloneRouter } from '@/modules/projects/project-clone.route
 import { createPendingCloneRequests } from '@/modules/projects/services/project-clone-request.service.js';
 import { startCloneProject } from '@/modules/projects/services/project-clone.service.js';
 import { getProjectTaskMaster } from '@/modules/projects/services/projects-has-taskmaster.service.js';
-import { AppError, asyncHandler, createApiSuccessResponse, getAppDataDir } from '@/shared/utils.js';
+import { AppError, asyncHandler, createApiSuccessResponse, getPrimaryWorkspaceRoot, validateWorkspacePath } from '@/shared/utils.js';
 
 const execFileAsync = promisify(execFile);
 import { getArchivedProjectsWithSessions, getProjectSessionsPage, getProjectsWithSessions } from '@/modules/projects/services/projects-with-sessions-fetch.service.js';
 import { deleteOrArchiveProject, restoreArchivedProject } from '@/modules/projects/services/project-delete.service.js';
 import { applyLegacyStarredProjectIds, toggleProjectStar } from '@/modules/projects/services/project-star.service.js';
+import { projectsDb } from '@/modules/database/index.js';
+import { resolveProjectFavicon } from '@/modules/projects/project-favicon.service.js';
 
 /**
  * How long a posted clone request waits for its progress stream to be opened.
@@ -156,7 +158,7 @@ router.post(
       .replace(/[^a-z0-9一-龥_-]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 40) || 'chat';
-    const scratchRoot = path.join(getAppDataDir(), 'scratch');
+    const scratchRoot = path.join(getPrimaryWorkspaceRoot(), '.mintcli-scratch');
     const dirName = `${datePrefix}-${slug}`;
     let scratchPath = path.join(scratchRoot, dirName);
     let suffix = 1;
@@ -166,10 +168,16 @@ router.post(
     }
     fs.mkdirSync(scratchPath, { recursive: true });
     const displayName = rawName ? `Scratch: ${rawName}` : `Scratch (${dirName})`;
-    const created = await createProject({
-      projectPath: scratchPath,
-      customName: displayName,
-    });
+    let created;
+    try {
+      created = await createProject({
+        projectPath: scratchPath,
+        customName: displayName,
+      });
+    } catch (error) {
+      fs.rmSync(scratchPath, { recursive: true, force: true });
+      throw error;
+    }
     res.status(201).json({
       success: true,
       project: created.project,
@@ -188,7 +196,8 @@ router.post(
   asyncHandler(async (req, res) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
-    const projectPath = typeof body.projectPath === 'string' ? body.projectPath.trim() : '';
+    const requestedPath = typeof body.projectPath === 'string' ? body.projectPath.trim() : '';
+    const projectPath = (projectId ? projectsDb.getProjectPathById(projectId) : null) || requestedPath;
     const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
     if (!projectPath || !fs.existsSync(projectPath)) {
       throw new AppError('Valid projectPath is required to promote scratch workspace.', {
@@ -196,9 +205,17 @@ router.post(
         statusCode: 400,
       });
     }
+    const validation = await validateWorkspacePath(projectPath);
+    if (!validation.valid || !validation.resolvedPath) {
+      throw new AppError(validation.error || 'Scratch workspace path is outside allowed workspace roots.', {
+        code: 'INVALID_SCRATCH_PATH',
+        statusCode: 403,
+      });
+    }
+    const safeProjectPath = validation.resolvedPath;
     let gitInitialized = false;
-    if (!fs.existsSync(path.join(projectPath, '.git'))) {
-      await execFileAsync('git', ['init'], { cwd: projectPath, timeout: 15_000 });
+    if (!fs.existsSync(path.join(safeProjectPath, '.git'))) {
+      await execFileAsync('git', ['init'], { cwd: safeProjectPath, timeout: 15_000 });
       gitInitialized = true;
     }
     if (projectId && displayName) {
@@ -206,7 +223,7 @@ router.post(
     }
     res.json(createApiSuccessResponse({
       projectId,
-      projectPath,
+      projectPath: safeProjectPath,
       displayName: displayName || undefined,
       gitInitialized,
     }));
@@ -240,6 +257,28 @@ router.get(
     const projectId = typeof req.params.projectId === 'string' ? req.params.projectId : '';
     const taskMasterDetails = await getProjectTaskMaster(projectId);
     res.json(taskMasterDetails);
+  }),
+);
+
+router.get(
+  '/:projectId/favicon',
+  asyncHandler(async (req, res) => {
+    const projectId = typeof req.params.projectId === 'string' ? req.params.projectId : '';
+    const projectPath = projectsDb.getProjectPathById(projectId);
+    if (!projectPath) {
+      res.status(204).end();
+      return;
+    }
+    const favicon = resolveProjectFavicon(projectPath);
+    if (!favicon) {
+      res.status(204).end();
+      return;
+    }
+    res.setHeader('Content-Type', favicon.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    res.sendFile(favicon.filePath);
   }),
 );
 

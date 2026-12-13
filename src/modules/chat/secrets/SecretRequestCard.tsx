@@ -102,7 +102,7 @@ export default function SecretRequestCard({ sessionId }: { sessionId: string | n
   };
 
   return (
-    <div className="mx-auto mb-2.5 max-w-[54.25rem] space-y-2">
+    <div className="mx-auto mb-2.5 max-w-[var(--mint-chat-max-width,54.25rem)] space-y-2">
       {requests.map((req) => (
         <div
           key={req.requestId}

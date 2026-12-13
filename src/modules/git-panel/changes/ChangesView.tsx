@@ -1,9 +1,11 @@
-import { GitBranch, GitCommit, RefreshCw } from 'lucide-react';
+import { EyeOff, FolderTree, GitBranch, GitCommit, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { ConfirmationRequest, FileStatusCode, GitDiffMap, GitStatusResponse } from '@/shared/types';
 import { getAllChangedFiles, hasChangedFiles } from '@/modules/git-panel/utils/gitPanelUtils';
+import { isTestFilePath } from '@/modules/git-panel/utils/isTestFile';
+import DiffFileTree from '@/modules/git-panel/DiffFileTree';
 import CommitComposer from '@/modules/git-panel/changes/CommitComposer';
 import FileChangeList from '@/modules/git-panel/changes/FileChangeList';
 import FileStatusLegend from '@/modules/git-panel/changes/FileStatusLegend';
@@ -53,6 +55,8 @@ export default function ChangesView({
   const { t } = useTranslation();
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(new Set());
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
+  const [hideTests, setHideTests] = useState(false);
+  const [showFileTree, setShowFileTree] = useState(false);
   // Stage/unstage calls in flight or queued. While > 0, status refreshes must
   // not overwrite the optimistic selection with a snapshot that predates the
   // later clicks.
@@ -165,6 +169,22 @@ export default function ChangesView({
     () => new Set(changedFiles.filter((f) => !selectedFiles.has(f))),
     [changedFiles, selectedFiles],
   );
+  const testFileCount = useMemo(
+    () => changedFiles.filter((f) => isTestFilePath(f)).length,
+    [changedFiles],
+  );
+  const visibleStagedFiles = useMemo(
+    () => (hideTests ? new Set(Array.from(selectedFiles).filter((f) => !isTestFilePath(f))) : selectedFiles),
+    [hideTests, selectedFiles],
+  );
+  const visibleUnstagedFiles = useMemo(
+    () => (hideTests ? new Set(Array.from(unstagedFiles).filter((f) => !isTestFilePath(f))) : unstagedFiles),
+    [hideTests, unstagedFiles],
+  );
+  const visibleChangedForTree = useMemo(
+    () => (hideTests ? changedFiles.filter((f) => !isTestFilePath(f)) : changedFiles),
+    [changedFiles, hideTests],
+  );
 
   return (
     <>
@@ -220,6 +240,46 @@ export default function ChangesView({
           </div>
         ) : (
           <div className={isMobile ? 'pb-4' : ''}>
+            {/* Diff File Tree & Hide Tests filter strip */}
+            {changedFiles.length > 0 && (
+              <div className="flex flex-wrap items-center justify-end gap-1.5 border-b border-border/50 bg-muted/20 px-3 py-1">
+                <button
+                  type="button"
+                  onClick={() => setShowFileTree((prev) => !prev)}
+                  aria-pressed={showFileTree}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                    showFileTree
+                      ? 'border-primary/40 bg-primary/10 text-primary'
+                      : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <FolderTree className="h-3 w-3" />
+                  <span>文件树</span>
+                </button>
+                {testFileCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setHideTests((prev) => !prev)}
+                    aria-pressed={hideTests}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                      hideTests
+                        ? 'border-primary/40 bg-primary/10 text-primary'
+                        : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <EyeOff className="h-3 w-3" />
+                    <span>{hideTests ? `已隐藏 ${testFileCount} 个测试文件` : `隐藏测试文件 (${testFileCount})`}</span>
+                  </button>
+                )}
+              </div>
+            )}
+            {showFileTree && visibleChangedForTree.length > 0 && (
+              <DiffFileTree
+                entries={visibleChangedForTree.map((path) => ({ path }))}
+                expandedFilePaths={expandedFiles}
+                onSelectFile={toggleFileExpanded}
+              />
+            )}
             {/* STAGED section */}
             <div className="flex items-center justify-between border-b border-border/60 bg-muted/30 px-3 py-1.5">
               <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -249,7 +309,7 @@ export default function ChangesView({
                 selectedFiles={selectedFiles}
                 isMobile={isMobile}
                 wrapText={wrapText}
-                filePaths={selectedFiles}
+                filePaths={visibleStagedFiles}
                 onToggleSelected={toggleFileSelected}
                 onToggleExpanded={toggleFileExpanded}
                 onOpenFile={(filePath) => { void onOpenFile(filePath); }}
@@ -287,7 +347,7 @@ export default function ChangesView({
                 selectedFiles={selectedFiles}
                 isMobile={isMobile}
                 wrapText={wrapText}
-                filePaths={unstagedFiles}
+                filePaths={visibleUnstagedFiles}
                 onToggleSelected={toggleFileSelected}
                 onToggleExpanded={toggleFileExpanded}
                 onOpenFile={(filePath) => { void onOpenFile(filePath); }}

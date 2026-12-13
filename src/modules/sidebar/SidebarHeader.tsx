@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FolderPlus, Plus, RefreshCw, Search, Sparkles, X, PanelLeftClose } from 'lucide-react';
+import { FolderPlus, Layers, Plus, RefreshCw, Search, Sparkles, X, PanelLeftClose } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { AccessRoutesButton } from '@/modules/access-routes';
@@ -7,8 +7,10 @@ import { AccessRoutesButton } from '@/modules/access-routes';
 import { api } from '@/shared/api';
 import { Button, Input } from '@/shared/ui';
 import { MINTCLI_WORDMARK_FONT_FAMILY } from '@/shared/constants';
-import type { SidebarSearchMode } from '@/shared/types';
+import type { Project, SidebarSearchMode } from '@/shared/types';
 import SidebarModeTabs from '@/modules/sidebar/SidebarModeTabs';
+import SavedViewsMenu from '@/modules/sidebar/SavedViewsMenu';
+import TaskFoldersModal from '@/modules/sidebar/TaskFoldersModal';
 
 const MOD_KEY =
   typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl';
@@ -17,6 +19,7 @@ type SidebarHeaderProps = {
   isPWA: boolean;
   isMobile: boolean;
   isLoading: boolean;
+  projects?: Project[];
   projectsCount: number;
   runningSessionsCount: number;
   archivedSessionsCount: number;
@@ -29,6 +32,7 @@ type SidebarHeaderProps = {
   onRefresh: () => void;
   isRefreshing: boolean;
   onCreateProject: () => void;
+  onSelectProject?: (project: Project) => void;
   onCollapseSidebar: () => void;
   t: TFunction;
 };
@@ -53,6 +57,7 @@ export default function SidebarHeader({
   isPWA,
   isMobile,
   isLoading,
+  projects = [],
   projectsCount,
   runningSessionsCount,
   archivedSessionsCount,
@@ -65,10 +70,12 @@ export default function SidebarHeader({
   onRefresh,
   isRefreshing,
   onCreateProject,
+  onSelectProject,
   onCollapseSidebar,
   t,
 }: SidebarHeaderProps) {
   const [creatingScratch, setCreatingScratch] = useState(false);
+  const [showTaskFolders, setShowTaskFolders] = useState(false);
 
   const handleCreateScratch = async () => {
     if (creatingScratch) return;
@@ -132,6 +139,16 @@ export default function SidebarHeader({
               variant="ghost"
               size="sm"
               className="h-7 w-7 rounded-lg p-0 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
+              onClick={() => setShowTaskFolders(true)}
+              title="多仓库联合任务目录（Task Folders）"
+              aria-label="多仓库联合任务目录"
+            >
+              <Layers className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 w-7 rounded-lg p-0 text-muted-foreground hover:bg-accent/80 hover:text-foreground"
               onClick={onCreateProject}
               title={t('tooltips.createProject')}
             >
@@ -187,9 +204,25 @@ export default function SidebarHeader({
                 </kbd>
               )}
             </div>
+            <SavedViewsMenu
+              searchMode={searchMode}
+              searchFilter={searchFilter}
+              onApplyView={(mode, filter) => {
+                onSearchModeChange(mode);
+                onSearchFilterChange(filter);
+              }}
+            />
           </div>
         )}
       </div>
+
+      <TaskFoldersModal
+        open={showTaskFolders}
+        onClose={() => setShowTaskFolders(false)}
+        projects={projects}
+        onRefreshProjects={onRefresh}
+        onSelectProject={onSelectProject}
+      />
 
       {/* Desktop divider */}
       <div className="nav-divider hidden md:block" />

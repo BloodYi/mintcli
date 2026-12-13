@@ -103,6 +103,7 @@ temp/
 
 # AI specific
 .claude/
+.codex/
 .cursor/
 .roo/
 .taskmaster/
@@ -151,6 +152,8 @@ server/**/tests/read-only-roots-fixture-*/
 server/**/tests/file-tree-outside-*/
 
 # Local integration builds and deployment snapshots
+/dist.next/
+/dist.old/
 /dist.*-prior-*/
 /dist-server.*-prior-*/
 *.db-wal
@@ -158,6 +161,12 @@ server/**/tests/file-tree-outside-*/
 *.sqlite-wal
 *.sqlite-shm
 .gh-askpass*
+
+# Runtime scratch, local downloads and updater state
+public/downloads/
+native/antigravity-bridge/scratch/
+native/antigravity-bridge/.march-agent-updater/
+native/antigravity-bridge/data/
 
 # Python runtime cache for the private native bridge
 native/**/__pycache__/

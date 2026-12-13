@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { MessageSquareDashed } from 'lucide-react';
+import { MessageSquareDashed, Quote } from 'lucide-react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 
 import type { BackgroundTaskSummary,
@@ -21,6 +21,10 @@ import ToolGroupContainer from '@/modules/chat/transcript/ToolGroupContainer';
 import LoadAllMessagesOverlay from '@/modules/chat/transcript/LoadAllMessagesOverlay';
 import ChatExportMenu from '@/modules/chat/transcript/ChatExportMenu';
 import { BackgroundTasksStrip } from '@/modules/chat/transcript/BackgroundTasksStrip';
+import ThreadFindBar from '@/modules/chat/transcript/ThreadFindBar';
+import TimelineMinimap from '@/modules/chat/transcript/TimelineMinimap';
+import { addReviewComment } from '@/shared/reviewComments';
+import { useUiAppearance } from '@/shared/hooks/useUiAppearance';
 
 /**
  * How many of the newest rows mount with real content on the first commit,
@@ -217,15 +221,40 @@ function ChatMessagesPane({
     />
   );
 
+  const { settings: uiAppearance } = useUiAppearance();
+  const [isFindOpen, setIsFindOpen] = useState(false);
   const [selectionQuote, setSelectionQuote] = useState<{ text: string; top: number; left: number } | null>(null);
+  const [citationDraftOpen, setCitationDraftOpen] = useState(false);
+  const [citationNote, setCitationNote] = useState('');
 
   useEffect(() => {
-    if (!onAskInSideChat) {
-      setSelectionQuote(null);
-      return;
-    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+        const active = document.activeElement as HTMLElement | null;
+        if (active && (active.closest('.cm-editor') || active.closest('[role="dialog"]') || active.closest('[data-testid="diff-viewer"]'))) {
+          return;
+        }
+        if (chatMessages.length === 0) return;
+        event.preventDefault();
+        setIsFindOpen(true);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [chatMessages.length]);
 
+  const jumpToMessageIndex = useCallback(
+    (index: number) => {
+      const target = chatMessages[index];
+      if (!target) return;
+      revealMessage(target);
+    },
+    [chatMessages, revealMessage],
+  );
+
+  useEffect(() => {
     const updateSelection = () => {
+      if (citationDraftOpen) return;
       const container = scrollContainerRef.current;
       const sel = window.getSelection();
       if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
@@ -247,12 +276,14 @@ function ChatMessagesPane({
         setSelectionQuote(null);
         return;
       }
-      const top = Math.max(12, rect.top - 38);
-      const left = Math.min(window.innerWidth - 130, Math.max(16, rect.left + rect.width / 2 - 56));
+      const top = Math.max(12, rect.top - 42);
+      const left = Math.min(window.innerWidth - 230, Math.max(16, rect.left + rect.width / 2 - 96));
       setSelectionQuote({ text, top, left });
     };
 
-    const clearOnScroll = () => setSelectionQuote(null);
+    const clearOnScroll = () => {
+      if (!citationDraftOpen) setSelectionQuote(null);
+    };
     document.addEventListener('mouseup', updateSelection);
     document.addEventListener('keyup', updateSelection);
     window.addEventListener('scroll', clearOnScroll, true);
@@ -261,7 +292,7 @@ function ChatMessagesPane({
       document.removeEventListener('keyup', updateSelection);
       window.removeEventListener('scroll', clearOnScroll, true);
     };
-  }, [onAskInSideChat, scrollContainerRef]);
+  }, [citationDraftOpen, scrollContainerRef]);
 
   return (
     <div
@@ -275,26 +306,108 @@ function ChatMessagesPane({
       }`}
     >
       {chatMessages.length > 0 && isMobile && mobileExportSlot && createPortal(exportMenuNode, mobileExportSlot)}
-      {selectionQuote && onAskInSideChat && createPortal(
-        <button
-          type="button"
-          onMouseDown={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-          }}
-          onClick={() => {
-            const quote = selectionQuote.text;
-            setSelectionQuote(null);
-            window.getSelection()?.removeAllRanges();
-            onAskInSideChat(quote);
-          }}
+      {selectionQuote && createPortal(
+        <div
           style={{ top: selectionQuote.top, left: selectionQuote.left }}
-          className="fixed z-50 inline-flex items-center gap-1.5 rounded-full border border-primary/40 bg-popover px-3 py-1.5 text-xs font-medium text-popover-foreground shadow-lg transition-colors hover:bg-primary hover:text-primary-foreground"
+          className="fixed z-50 flex flex-col gap-1.5 rounded-2xl border border-primary/35 bg-popover p-1 text-xs text-popover-foreground shadow-xl"
         >
-          <MessageSquareDashed className="h-3.5 w-3.5" />
-          <span>侧聊追问</span>
-        </button>,
+          <div className="flex items-center gap-1">
+            {selectedProject?.projectId && (
+              <button
+                type="button"
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+                onClick={() => setCitationDraftOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium text-popover-foreground transition-colors hover:bg-primary hover:text-primary-foreground"
+              >
+                <Quote className="h-3.5 w-3.5" />
+                <span>引用批注</span>
+              </button>
+            )}
+            {onAskInSideChat && (
+              <button
+                type="button"
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+                onClick={() => {
+                  const quote = selectionQuote.text;
+                  setSelectionQuote(null);
+                  setCitationDraftOpen(false);
+                  setCitationNote('');
+                  window.getSelection()?.removeAllRanges();
+                  onAskInSideChat(quote);
+                }}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium text-popover-foreground transition-colors hover:bg-primary hover:text-primary-foreground"
+              >
+                <MessageSquareDashed className="h-3.5 w-3.5" />
+                <span>侧聊追问</span>
+              </button>
+            )}
+          </div>
+          {citationDraftOpen && selectedProject?.projectId && (
+            <form
+              className="flex items-center gap-1 px-1 pb-1"
+              onSubmit={(event) => {
+                event.preventDefault();
+                addReviewComment({
+                  projectId: selectedProject.projectId,
+                  source: 'assistant',
+                  filePath: 'assistant',
+                  rangeLabel: 'quote',
+                  startLine: 1,
+                  endLine: 1,
+                  excerpt: selectionQuote.text.slice(0, 1200),
+                  fenceLanguage: '',
+                  comment: citationNote.trim() || '请针对此段进一步说明或修正。',
+                });
+                setSelectionQuote(null);
+                setCitationDraftOpen(false);
+                setCitationNote('');
+                window.getSelection()?.removeAllRanges();
+              }}
+            >
+              <input
+                type="text"
+                autoFocus
+                value={citationNote}
+                onChange={(e) => setCitationNote(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setCitationDraftOpen(false);
+                    setSelectionQuote(null);
+                  }
+                }}
+                placeholder="输入对此段的批注意见…"
+                className="w-48 rounded-lg border border-border bg-background px-2 py-1 text-xs focus:border-primary focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground hover:bg-primary/90"
+              >
+                添加
+              </button>
+            </form>
+          )}
+        </div>,
         document.body,
+      )}
+      <ThreadFindBar
+        isOpen={isFindOpen}
+        messages={chatMessages}
+        onClose={() => setIsFindOpen(false)}
+        onJumpToMessageIndex={jumpToMessageIndex}
+        onLoadAllMessages={hasMoreMessages ? loadAllMessages : undefined}
+        hasMoreMessages={hasMoreMessages}
+      />
+      {!isMobile && uiAppearance.showTimelineMinimap && chatMessages.length >= 4 && (
+        <TimelineMinimap
+          messages={chatMessages}
+          onJumpToIndex={jumpToMessageIndex}
+        />
       )}
       {chatMessages.length > 0 && (
         <div
@@ -322,7 +435,7 @@ function ChatMessagesPane({
           )}
         </div>
       )}
-      <div className="mx-auto w-full max-w-[54.25rem] space-y-3 px-4 sm:space-y-4">
+      <div className="chat-transcript-stack mx-auto w-full max-w-[var(--mint-chat-max-width,54.25rem)] space-y-3 px-4 sm:space-y-4">
       {(isLoadingSessionMessages || isProcessing) && chatMessages.length === 0 ? (
         <div className="mt-8 text-center text-gray-500 dark:text-gray-400">
           <div className="flex items-center justify-center space-x-2">

@@ -67,12 +67,14 @@ type PrWatchAndGuideViewProps = {
   projectId: string;
   projectPath: string;
   sessionId: string | null;
+  onOpenCreatePr?: () => void;
 };
 
 export default function PrWatchAndGuideView({
   projectId,
   projectPath,
   sessionId,
+  onOpenCreatePr,
 }: PrWatchAndGuideViewProps) {
   const [prs, setPrs] = useState<PrSummary[]>([]);
   const [watches, setWatches] = useState<PrWatchItem[]>([]);
@@ -192,15 +194,27 @@ export default function PrWatchAndGuideView({
           <GitPullRequest className="h-4 w-4 text-primary" />
           PR 自动看护 (Babysit PR) 与 AI Review Guide
         </div>
-        <button
-          type="button"
-          onClick={() => void refresh()}
-          disabled={loading}
-          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] hover:bg-accent"
-        >
+        <div className="flex items-center gap-1.5">
+          {onOpenCreatePr && (
+            <button
+              type="button"
+              onClick={onOpenCreatePr}
+              className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:bg-primary/90"
+            >
+              <GitPullRequest className="h-3 w-3" />
+              一键创建 PR
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            disabled={loading}
+            className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] hover:bg-accent"
+          >
           <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
           刷新
         </button>
+        </div>
       </div>
 
       {noteToast && (

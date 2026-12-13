@@ -195,6 +195,7 @@ export default function SidebarContent({
         isPWA={isPWA}
         isMobile={isMobile}
         isLoading={isLoading}
+        projects={projects}
         projectsCount={projects.length}
         runningSessionsCount={runningSessionsCount}
         archivedSessionsCount={archivedSessionsCount}
@@ -207,6 +208,7 @@ export default function SidebarContent({
         onRefresh={onRefresh}
         isRefreshing={isRefreshing}
         onCreateProject={onCreateProject}
+        onSelectProject={projectListProps.onProjectSelect}
         onCollapseSidebar={onCollapseSidebar}
         t={t}
       />

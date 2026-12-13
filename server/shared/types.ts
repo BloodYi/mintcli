@@ -1492,6 +1492,28 @@ export type FileTreeServices = {
     projectId: string,
     options?: { respectGitignore: boolean },
   ): Promise<FileTreeNode[]>;
+  searchProjectContent?(
+    projectId: string,
+    options: { query: string; caseSensitive?: boolean; regex?: boolean; glob?: string; maxResults?: number },
+  ): Promise<{
+    query: string;
+    totalMatches: number;
+    truncated: boolean;
+    engine: 'ripgrep' | 'node';
+    matches: Array<{
+      filePath: string;
+      relativePath: string;
+      line: number;
+      column: number;
+      lineText: string;
+      matchText: string;
+    }>;
+  }>;
+  readBinaryPreview?(
+    projectId: string,
+    filePath: string,
+    maxBytes?: number,
+  ): Promise<{ path: string; size: number; previewBytes: number; base64: string; truncated: boolean }>;
   createEntry(input: {
     projectId: string;
     parentPath: string;

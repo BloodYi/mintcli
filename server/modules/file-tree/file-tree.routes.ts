@@ -226,6 +226,30 @@ export function createFileTreeRouter(
     }));
   }, logger));
 
+  router.get('/projects/:projectId/search-content', createRouteHandler(async (request, response) => {
+    if (!services.searchProjectContent) {
+      throw new AppError('Content search is not enabled.', { code: 'SEARCH_UNAVAILABLE', statusCode: 501 });
+    }
+    const query = readRequiredString(request.query.q, 'q', 'Search query is required');
+    const maxResults = typeof request.query.limit === 'string' ? Number.parseInt(request.query.limit, 10) : undefined;
+    response.json(await services.searchProjectContent(readProjectId(request), {
+      query,
+      caseSensitive: request.query.caseSensitive === 'true',
+      regex: request.query.regex === 'true',
+      glob: typeof request.query.glob === 'string' ? request.query.glob : undefined,
+      maxResults: Number.isFinite(maxResults) ? maxResults : undefined,
+    }));
+  }, logger));
+
+  router.get('/projects/:projectId/files/binary-preview', createRouteHandler(async (request, response) => {
+    if (!services.readBinaryPreview) {
+      throw new AppError('Binary preview is not enabled.', { code: 'BINARY_PREVIEW_UNAVAILABLE', statusCode: 501 });
+    }
+    const filePath = readRequiredString(request.query.path, 'path', 'Invalid file path');
+    const maxBytes = typeof request.query.maxBytes === 'string' ? Number.parseInt(request.query.maxBytes, 10) : undefined;
+    response.json(await services.readBinaryPreview(readProjectId(request), filePath, Number.isFinite(maxBytes) ? maxBytes : undefined));
+  }, logger));
+
   router.post('/projects/:projectId/files/create', createRouteHandler(async (request, response) => {
     const body = readBody(request);
     if (!body.name || !body.type) {

@@ -7,6 +7,12 @@ import type { Extension } from '@codemirror/state';
 import type { CodeEditorGotoTarget } from '@/shared/types';
 
 import MarkdownPreview from '@/modules/code-editor/markdown/MarkdownPreview';
+import DelimitedTablePreview from '@/modules/code-editor/previews/DelimitedTablePreview';
+import LargeTextViewer from '@/modules/code-editor/previews/LargeTextViewer';
+import MermaidFilePreview from '@/modules/code-editor/previews/MermaidFilePreview';
+import NotebookPreview from '@/modules/code-editor/previews/NotebookPreview';
+
+export type StructuredPreviewMode = 'table' | 'notebook' | 'mermaid' | null;
 
 export type CodeEditorLineSelection = {
   startLine: number;
@@ -16,9 +22,13 @@ export type CodeEditorLineSelection = {
 
 type CodeEditorSurfaceProps = {
   content: string;
+  fileName?: string;
   onChange: (value: string) => void;
   markdownPreview: boolean;
   isMarkdownFile: boolean;
+  structuredPreviewMode?: StructuredPreviewMode;
+  isLargeTextMode?: boolean;
+  onSwitchToFullEditor?: () => void;
   isDarkMode: boolean;
   fontSize: number;
   showLineNumbers: boolean;
@@ -28,12 +38,16 @@ type CodeEditorSurfaceProps = {
   onSelectionChange?: (selection: CodeEditorLineSelection | null) => void;
 };
 
-/** Rendered by CodeEditor inside the code-editor module to show either the CodeMirror editing surface or the markdown preview. */
+/** Rendered by CodeEditor inside the code-editor module to show either the CodeMirror editing surface or the markdown/structured file preview. */
 export default function CodeEditorSurface({
   content,
+  fileName = '',
   onChange,
   markdownPreview,
   isMarkdownFile,
+  structuredPreviewMode = null,
+  isLargeTextMode = false,
+  onSwitchToFullEditor,
   isDarkMode,
   fontSize,
   showLineNumbers,
@@ -92,6 +106,28 @@ export default function CodeEditorSurface({
           <MarkdownPreview content={content} />
         </div>
       </div>
+    );
+  }
+
+  if (structuredPreviewMode === 'table') {
+    return <DelimitedTablePreview content={content} filename={fileName} />;
+  }
+
+  if (structuredPreviewMode === 'notebook') {
+    return <NotebookPreview content={content} />;
+  }
+
+  if (structuredPreviewMode === 'mermaid') {
+    return <MermaidFilePreview content={content} />;
+  }
+
+  if (isLargeTextMode && onSwitchToFullEditor) {
+    return (
+      <LargeTextViewer
+        content={content}
+        gotoTarget={gotoTarget}
+        onSwitchToFullEditor={onSwitchToFullEditor}
+      />
     );
   }
 

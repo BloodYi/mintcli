@@ -33,10 +33,13 @@ describe('Community skins, DeskCompanion, and unified dashboard pill', () => {
     writeCompanionMode('dynamic');
   });
 
-  it('registers all 6 community skins while preserving existing custom skins', () => {
+  it('registers all 6 community skins and dynamic skins while removing deprecated doki/bewly skins', () => {
     const ids = THEME_SKINS.map((skin) => skin.id);
-    for (const kept of ['bella', 'mygo', 'doki-sakura', 'doki-miku', 'doki-rem', 'bewly-blue']) {
+    for (const kept of ['bella', 'mygo']) {
       expect(ids).toContain(kept);
+    }
+    for (const removed of ['doki-sakura', 'doki-miku', 'doki-rem', 'bewly-blue']) {
+      expect(ids).not.toContain(removed);
     }
     for (const added of [
       'agy-google',

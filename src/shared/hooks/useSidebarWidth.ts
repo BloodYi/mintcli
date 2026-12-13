@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'sidebar-width';
+export const SIDEBAR_WIDTH_CHANGED_EVENT = 'mintcli:sidebar-width-changed';
 export const SIDEBAR_WIDTH_DEFAULT = 288; // the previous fixed md:w-72
 export const SIDEBAR_WIDTH_MIN = 220;
 export const SIDEBAR_WIDTH_MAX = 640;
@@ -42,6 +43,13 @@ export function useSidebarWidth(): {
   // Read after mount so server-side rendering and hydration see the same value.
   useEffect(() => {
     setWidthState(readStoredWidth());
+    const handleExternalChange = () => {
+      setWidthState(readStoredWidth());
+    };
+    window.addEventListener(SIDEBAR_WIDTH_CHANGED_EVENT, handleExternalChange);
+    return () => {
+      window.removeEventListener(SIDEBAR_WIDTH_CHANGED_EVENT, handleExternalChange);
+    };
   }, []);
 
   const setWidth = useCallback((value: number, persist = true) => {
@@ -50,6 +58,7 @@ export function useSidebarWidth(): {
     if (!persist) return;
     try {
       window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(next));
+      window.dispatchEvent(new Event(SIDEBAR_WIDTH_CHANGED_EVENT));
     } catch {
       // Storage unavailable (private mode, quota) — the width just stops persisting.
     }

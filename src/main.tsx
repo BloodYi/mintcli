@@ -1,6 +1,5 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import { scan } from 'react-scan'
 
 import App from '@/App'
 import '@/index.css'
@@ -11,10 +10,12 @@ import '@/modules/i18n'
 
 // React Scan is a render-diagnostics overlay, and an expensive one: measured on
 // this app it roughly halves the dev frame rate, adds ~14 MB of heap and injects
-// a few thousand DOM nodes of its own. It is worth all of that while hunting a
-// render bug and worth none of it the rest of the time, so it is opt-in —
-// `localStorage.setItem('react-scan', 'on')` and reload.
-scan({ enabled: import.meta.env.DEV && localStorage.getItem('react-scan') === 'on' })
+// a few thousand DOM nodes of its own. Load it dynamically only in dev when
+// explicitly enabled (`localStorage.setItem('react-scan', 'on')` and reload) so
+// production builds never bundle it.
+if (import.meta.env.DEV && localStorage.getItem('react-scan') === 'on') {
+  void import('react-scan').then(({ scan }) => scan({ enabled: true }))
+}
 
 // Register service worker for PWA + Web Push support
 if ('serviceWorker' in navigator) {

@@ -36,7 +36,7 @@ type ProjectCommandState = Pick<
 
 type ProjectEffectsState = Pick<
   ProjectsState,
-  'openSettings' | 'refreshProjectsSilently' | 'setActiveTab' | 'setSidebarOpen'
+  'projects' | 'selectedProject' | 'handleProjectSelect' | 'openSettings' | 'refreshProjectsSilently' | 'setActiveTab' | 'setSidebarOpen'
 >;
 
 type ProjectActiveSessionState = {
@@ -129,14 +129,20 @@ export function ProjectsStateProvider({
 
   const effectsState = useMemo<ProjectEffectsState>(
     () => ({
+      projects: state.projects,
+      selectedProject: state.selectedProject,
+      handleProjectSelect: state.handleProjectSelect,
       openSettings: state.openSettings,
       refreshProjectsSilently: state.refreshProjectsSilently,
       setActiveTab: state.setActiveTab,
       setSidebarOpen: state.setSidebarOpen,
     }),
     [
+      state.handleProjectSelect,
       state.openSettings,
+      state.projects,
       state.refreshProjectsSilently,
+      state.selectedProject,
       state.setActiveTab,
       state.setSidebarOpen,
     ],

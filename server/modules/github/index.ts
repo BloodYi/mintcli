@@ -16,3 +16,13 @@ export {
   type PrReviewGuide,
   type PrReviewGuideSection,
 } from './pr-review-guide.service.js';
+export {
+  githubIssuesAndPrService,
+  parseGitHubOwnerRepo,
+  type CreatedPullRequest,
+  type ExternalIssueItem,
+  type ExternalTrackerConfig,
+  type GitHubIssueDetail,
+  type GitHubIssueItem,
+  type PrDraftResult,
+} from './issues-and-pr.service.js';

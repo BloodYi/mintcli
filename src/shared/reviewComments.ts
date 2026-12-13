@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 export type ReviewCommentItem = {
   id: string;
   projectId: string;
-  source: 'diff' | 'file';
+  source: 'diff' | 'file' | 'assistant';
   filePath: string;
   rangeLabel: string;
   startLine: number;
@@ -97,6 +97,15 @@ export function formatReviewCommentsForPrompt(comments: ReadonlyArray<ReviewComm
   if (comments.length === 0) return (userInstruction ?? '').trim();
 
   const sections = comments.map((item, idx) => {
+    if (item.source === 'assistant') {
+      const quoted = item.excerpt
+        .trim()
+        .split('\n')
+        .map((line) => `> ${line}`)
+        .join('\n');
+      const note = item.comment.trim() ? `\nComment: ${item.comment.trim()}` : '';
+      return `### ${idx + 1}. [Assistant Quote]\n${quoted}${note}`;
+    }
     const kindLabel = item.source === 'diff' ? 'Diff Review' : 'File Comment';
     const header = `### ${idx + 1}. [${kindLabel}] \`${item.filePath}\` (${item.rangeLabel})`;
     const excerptBlock = item.excerpt.trim()

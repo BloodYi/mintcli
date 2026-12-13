@@ -24,3 +24,19 @@ export {
   type SessionGoalRecord,
   type SessionGoalStatus,
 } from './services/goal-loop.service.js';
+
+export {
+  restartContinuationService,
+  buildRestartContinuationPrompt,
+  evaluateRestartContinuationCandidate,
+  type RestartContinuationConfig,
+  type InterruptedRunRecord,
+} from './services/restart-continuation.service.js';
+
+export {
+  backgroundCompactionService,
+  extractTokenUsageFromBudget,
+  buildDeterministicCompactionDigest,
+  type BackgroundCompactionConfig,
+  type BackgroundCompactionRecord,
+} from './services/background-compaction.service.js';

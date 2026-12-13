@@ -9,6 +9,8 @@ import type Database from 'better-sqlite3';
 import { getConnection } from '@/modules/database/index.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/index.js';
 
+import { checkSharedCheckoutGuard, isLinkedGitWorktree } from './shared-checkout-guard.service.js';
+
 const execFileAsync = promisify(execFile);
 
 const SNAPSHOT_TIMEOUT_MS = 8_000;
@@ -316,6 +318,23 @@ function broadcastTurnDiffReady(record: TurnCheckpointSummary): void {
   });
 }
 
+export type TurnRollbackSafety = {
+  safe: boolean;
+  level: 'isolated' | 'caution' | 'blocked';
+  isLinkedWorktree: boolean;
+  reasons: string[];
+  activeSessionIds: string[];
+  newerOtherSessionTurns: number;
+};
+
+export type TurnRollbackResult = {
+  rolledBackTurnId: string;
+  restoredFiles: string[];
+  removedFiles: string[];
+  backupTree: string | null;
+  safety: TurnRollbackSafety;
+};
+
 export const turnCheckpointsService = {
   async captureTurnStart(sessionId: string, projectPath: string | undefined): Promise<TurnStartHandle | null> {
     if (!sessionId || !projectPath) return null;
@@ -433,6 +452,185 @@ export const turnCheckpointsService = {
       turn,
       diffs: splitUnifiedDiffByFile(fullDiff),
       fullDiff,
+    };
+  },
+
+  async assessRollbackSafety(repoPath: string, turnId: string): Promise<TurnRollbackSafety | null> {
+    const turn = this.getTurnById(turnId);
+    if (!turn) return null;
+    const repoRoot = (await resolveGitRepoRoot(repoPath)) || turn.projectPath;
+    const [linked, guard] = await Promise.all([
+      isLinkedGitWorktree(repoRoot),
+      checkSharedCheckoutGuard(repoRoot),
+    ]);
+
+    const reasons: string[] = [];
+    if (guard.busy) {
+      reasons.push(
+        `当前工作区有 ${guard.activeSessions.length} 个正在运行的会话（${guard.activeSessions.map((s) => s.title).join(', ')}），回滚可能覆盖运行中的修改。`,
+      );
+    }
+
+    let newerOtherSessionTurns = 0;
+    const db = openDb();
+    if (db) {
+      const row = db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM turn_checkpoints
+           WHERE project_path = ? AND session_id != ? AND created_at > ?`,
+        )
+        .get(repoRoot, turn.sessionId, turn.createdAt) as { count?: number } | undefined;
+      newerOtherSessionTurns = Number(row?.count) || 0;
+    } else {
+      newerOtherSessionTurns = memoryCheckpoints.filter(
+        (item) => item.projectPath === repoRoot && item.sessionId !== turn.sessionId && item.createdAt > turn.createdAt,
+      ).length;
+    }
+
+    if (!linked) {
+      reasons.push('当前位于共享主工作区而非独立 Worktree，回滚会影响同目录下的其它会话。');
+    }
+    if (newerOtherSessionTurns > 0) {
+      reasons.push(`同目录下另有 ${newerOtherSessionTurns} 轮来自其它会话的较新改动。`);
+    }
+
+    const level: TurnRollbackSafety['level'] = guard.busy
+      ? 'blocked'
+      : (!linked || newerOtherSessionTurns > 0)
+        ? 'caution'
+        : 'isolated';
+
+    return {
+      safe: level === 'isolated',
+      level,
+      isLinkedWorktree: linked,
+      reasons,
+      activeSessionIds: guard.activeSessions.map((s) => s.sessionId),
+      newerOtherSessionTurns,
+    };
+  },
+
+  async rollbackTurn(
+    repoPath: string,
+    turnId: string,
+    options?: { files?: string[]; force?: boolean },
+  ): Promise<TurnRollbackResult> {
+    const turn = this.getTurnById(turnId);
+    if (!turn) {
+      throw new Error('Turn checkpoint not found');
+    }
+    const repoRoot = (await resolveGitRepoRoot(repoPath)) || turn.projectPath;
+    const safety = await this.assessRollbackSafety(repoRoot, turnId);
+    if (!safety) {
+      throw new Error('Turn checkpoint not found');
+    }
+    if (safety.level === 'blocked' && !options?.force) {
+      const err = new Error(safety.reasons[0] || 'Checkout is busy with an active run.') as Error & {
+        code?: string;
+        statusCode?: number;
+        safety?: TurnRollbackSafety;
+      };
+      err.code = 'ROLLBACK_BLOCKED_BUSY';
+      err.statusCode = 409;
+      err.safety = safety;
+      throw err;
+    }
+
+    // Snapshot current state before restoring so the rollback itself can be audited or reversed.
+    const backupTree = await captureWorkingTreeSnapshot(repoRoot);
+
+    const requestedSet = Array.isArray(options?.files) && options.files.length > 0
+      ? new Set(options.files.map((item) => item.trim()).filter(Boolean))
+      : null;
+
+    const targetPaths = turn.files
+      .map((entry) => entry.path)
+      .filter((filePath) => !requestedSet || requestedSet.has(filePath));
+
+    const restoredFiles: string[] = [];
+    const removedFiles: string[] = [];
+
+    const realRepoRoot = await fs.realpath(repoRoot);
+    for (const relPath of targetPaths) {
+      const normalizedRel = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
+      const gitRel = normalizedRel.replace(/\\/g, '/').replace(/^\.\//, '');
+      const absPath = path.resolve(repoRoot, normalizedRel);
+      if (!absPath.startsWith(`${repoRoot}${path.sep}`) && absPath !== repoRoot) {
+        continue;
+      }
+
+      // Check whether this path existed in `beforeTree`.
+      const lsBefore = await runGit(repoRoot, ['ls-tree', '-r', '--name-only', turn.beforeTree, '--', gitRel], {
+        timeoutMs: 4_000,
+      }).catch(() => '');
+
+      if (lsBefore.trim()) {
+        // Restore exact blob content from `beforeTree` directly to working tree without mutating HEAD/index.
+        const blob = await execFileAsync('git', ['show', `${turn.beforeTree}:${gitRel}`], {
+          cwd: repoRoot,
+          encoding: 'buffer',
+          maxBuffer: MAX_DIFF_BUFFER,
+          timeout: DIFF_TIMEOUT_MS,
+        });
+        await fs.mkdir(path.dirname(absPath), { recursive: true });
+        const realParent = await fs.realpath(path.dirname(absPath));
+        if (realParent !== realRepoRoot && !realParent.startsWith(`${realRepoRoot}${path.sep}`)) {
+          continue;
+        }
+        const existingStat = await fs.lstat(absPath).catch(() => null);
+        if (existingStat?.isSymbolicLink()) {
+          await fs.unlink(absPath);
+        }
+        await fs.writeFile(absPath, blob.stdout);
+        restoredFiles.push(gitRel);
+      } else {
+        // File was added during this turn; remove it from working tree.
+        const existingStat = await fs.lstat(absPath).catch(() => null);
+        if (existingStat) {
+          const realParent = await fs.realpath(path.dirname(absPath)).catch(() => null);
+          if (realParent && (realParent === realRepoRoot || realParent.startsWith(`${realRepoRoot}${path.sep}`))) {
+            await fs.rm(absPath, { force: true }).catch(() => undefined);
+            removedFiles.push(gitRel);
+          }
+        }
+      }
+    }
+
+    // Record rollback checkpoint when changes occurred so user can see/undo the rollback in Turn Diffs.
+    if (backupTree && (restoredFiles.length > 0 || removedFiles.length > 0)) {
+      const afterRollbackTree = await captureWorkingTreeSnapshot(repoRoot);
+      if (afterRollbackTree && afterRollbackTree !== backupTree) {
+        const numstatOutput = await runGit(repoRoot, ['diff', '--numstat', backupTree, afterRollbackTree], {
+          timeoutMs: DIFF_TIMEOUT_MS,
+        }).catch(() => '');
+        const files = parseGitNumstat(numstatOutput);
+        if (files.length > 0) {
+          const turnIndex = nextTurnIndex(turn.sessionId);
+          await pinTurnTrees(repoRoot, turn.sessionId, turnIndex, backupTree, afterRollbackTree);
+          const rollbackRecord: TurnCheckpointSummary = {
+            id: randomUUID(),
+            sessionId: turn.sessionId,
+            projectPath: repoRoot,
+            turnIndex,
+            beforeTree: backupTree,
+            afterTree: afterRollbackTree,
+            files,
+            totalAdditions: files.reduce((sum, f) => sum + f.additions, 0),
+            totalDeletions: files.reduce((sum, f) => sum + f.deletions, 0),
+            createdAt: new Date().toISOString(),
+          };
+          saveCheckpointRecord(rollbackRecord);
+          broadcastTurnDiffReady(rollbackRecord);
+        }
+      }
+    }
+
+    return {
+      rolledBackTurnId: turn.id,
+      restoredFiles,
+      removedFiles,
+      backupTree,
+      safety,
     };
   },
 

@@ -7,6 +7,7 @@ import { api, readApiJson } from '@/shared/api';
 import { MonitorButton } from '@/modules/token-monitor';
 import { QuotaWindow } from '@/shared/ui/QuotaWindow';
 import { quotaTone } from '@/shared/utils';
+import { useUiAppearance } from '@/shared/hooks/useUiAppearance';
 import { ClaudeResetButton } from '@/modules/agent-connections/ClaudeResetButton';
 type QuotaWindowData = { bucket: string; model?: string; type?: string; minutes?: number | null; remainingPercent: number | null; resetsAt: number | null };
 type Quota = { resetCredits?: CodexResetCredits | null; connectionId: string; status: string; planType?: string; checkedAt?: number; reason?: string; source?: string; dashboardUrl?: string; windows: QuotaWindowData[] };
@@ -40,6 +41,7 @@ export function AccountQuota({
   /** Desktop chat: leaves room on the right for the transcript's sticky export button (and scrollbar). */
   reserveRightSlot?: boolean;
 }) {
+  const { settings: uiAppearance } = useUiAppearance();
   // Keep the user’s compact quota preference across refreshes and account switches.
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('account-quota-collapsed') === 'true'; } catch { return false; } });
   // Temporary compact fold while a side drawer is open so the expanded card does not cover the narrowed transcript.
@@ -49,8 +51,22 @@ export function AccountQuota({
     setPrevCompactOnOverlay(compactOnOverlay);
     setAutoCollapsed(Boolean(compactOnOverlay));
   }
+  const [prevQuotaMode, setPrevQuotaMode] = useState(uiAppearance.quotaWidgetMode);
+  if (prevQuotaMode !== uiAppearance.quotaWidgetMode) {
+    setPrevQuotaMode(uiAppearance.quotaWidgetMode);
+    if (uiAppearance.quotaWidgetMode === 'compact') {
+      setCollapsed(true);
+    } else if (uiAppearance.quotaWidgetMode === 'expanded') {
+      setCollapsed(false);
+      setAutoCollapsed(false);
+    }
+  }
   const toggleCollapsed = () => setCollapsed(value => { const next = !value; try { localStorage.setItem('account-quota-collapsed', String(next)); } catch { /* Storage may be disabled. */ } return next; });
-  const isFloatingCollapsed = collapsed || autoCollapsed;
+  const isFloatingCollapsed = uiAppearance.quotaWidgetMode === 'compact'
+    ? collapsed || autoCollapsed
+    : uiAppearance.quotaWidgetMode === 'expanded'
+      ? collapsed
+      : collapsed || autoCollapsed;
   const toggleFloatingCollapsed = () => {
     if (isFloatingCollapsed) {
       setAutoCollapsed(false);
@@ -91,6 +107,7 @@ export function AccountQuota({
   const order = (type?: string) => type === 'weekly' ? 0 : type === 'five_hour' ? 1 : 2;
   const windowLabel = (window: QuotaWindowData) => window.bucket + (window.minutes ? ` · ${window.minutes >= 1440 ? window.minutes / 1440 + ' 天' : window.minutes / 60 + ' 小时'}` : '');
   if (floating) {
+    if (uiAppearance.quotaWidgetMode === 'hidden') return null;
     const refresh = () => setRevision(value => value + 1);
     // Park the floating card inside the transcript column: right-[4.25rem] clears both the sticky export button (h-8, 1rem inset) and classic desktop scrollbars; right-4 aligns flush when empty.
     const rightOffset = reserveRightSlot ? 'right-[4.25rem]' : 'right-4';

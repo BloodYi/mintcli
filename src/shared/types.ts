@@ -1009,7 +1009,7 @@ export type FileOpenHandler = (filePath: string, diffInfo?: FileDiffInfo) => voi
 
 
 /** Which tab the git panel is showing (changes, compare, history, branches or worktrees), driving both the tab bar and which data its controller loads. */
-export type GitPanelView = 'changes' | 'turns' | 'prs' | 'compare' | 'history' | 'branches' | 'worktrees';
+export type GitPanelView = 'changes' | 'turns' | 'prs' | 'issues' | 'compare' | 'history' | 'branches' | 'worktrees';
 
 /** Single-letter git status of a changed file (M, A, D, R or U), used to pick its label and badge styling; the Changes tab groups only M/A/D/U, while R (renamed) appears in the Compare tab. */
 export type FileStatusCode = 'M' | 'A' | 'D' | 'R' | 'U';
@@ -1444,7 +1444,7 @@ export type AgentContext = {
 };
 
 /** Identifier of a top-level section in the settings dialog; use it whenever a tab is stored, compared or requested so deep links, the sidebar and the command palette all agree on the same set of names. */
-export type SettingsMainTab = 'agents' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about';
+export type SettingsMainTab = 'agents' | 'appearance' | 'ui' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about';
 
 /** The coding-agent integration configured by Settings, including native bridge providers such as agy. */
 export type AgentProvider = LLMProvider;
@@ -1635,10 +1635,6 @@ export type ThemeMode = 'light' | 'dark' | 'system' | ThemeSkin;
 export type ThemeSkin =
   | 'bella'
   | 'mygo'
-  | 'bewly-blue'
-  | 'doki-sakura'
-  | 'doki-miku'
-  | 'doki-rem'
   | 'agy-google'
   | 'agy-claude'
   | 'agy-nebula'

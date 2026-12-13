@@ -185,91 +185,6 @@
     --ring: 330 20% 62%;
   }
 
-  /* Doki Master Theme palettes, MIT (Alex Simons), revision 4467240b4583.
-     Source colors are mapped to MintCLI's semantic color variables. */
-
-  [data-theme-skin="doki-sakura"] {
-    --background: 337.1429 100.0000% 95.8824%;
-    --foreground: 260.0000 4.0000% 14.7059%;
-    --card: 336.3636 100.0000% 93.5294%;
-    --popover: 340.8000 100.0000% 95.0980%;
-    --primary: 7.2000 82.4176% 35.6863%;
-    --primary-foreground: 337.1429 100.0000% 95.8824%;
-    --secondary: 341.1429 100.0000% 93.1373%;
-    --muted: 337.8261 100.0000% 90.9804%;
-    --muted-foreground: 220.0000 9.5238% 24.7059%;
-    --accent: 143.6842 65.5172% 88.6275%;
-    --border: 338.0769 74.2857% 86.2745%;
-    --input: 120.0000 9.4340% 89.6078%;
-    --ring: 7.2000 82.4176% 35.6863%;
-  }
-
-  [data-theme-skin="doki-miku"] {
-    --background: 180.0000 7.8652% 17.4510%;
-    --foreground: 0.0000 0.0000% 73.3333%;
-    --card: 180.0000 7.5472% 20.7843%;
-    --popover: 171.4286 6.9307% 19.8039%;
-    --primary: 182.4742 39.2713% 51.5686%;
-    --primary-foreground: 332.7273 16.4179% 13.1373%;
-    --secondary: 171.4286 6.0870% 22.5490%;
-    --muted: 180.0000 4.7619% 20.5882%;
-    --muted-foreground: var(--foreground);
-    --accent: 175.3846 11.9266% 21.3725%;
-    --border: 185.0000 11.7647% 20.0000%;
-    --input: 180.0000 7.9365% 24.7059%;
-    --ring: 182.4742 39.2713% 51.5686%;
-  }
-
-  [data-theme-skin="doki-rem"] {
-    --background: 231.4286 7.8652% 17.4510%;
-    --foreground: 0.0000 0.0000% 73.3333%;
-    --card: 232.5000 7.5472% 20.7843%;
-    --popover: 232.5000 8.3333% 18.8235%;
-    --primary: 205.1020 75.3846% 74.5098%;
-    --primary-foreground: 332.7273 16.4179% 13.1373%;
-    --secondary: 231.4286 6.0870% 22.5490%;
-    --muted: 228.0000 4.7619% 20.5882%;
-    --muted-foreground: 205.1020 75.3846% 74.5098%;
-    --accent: 207.6923 11.9266% 21.3725%;
-    --border: 205.0000 11.7647% 20.0000%;
-    --input: 210.0000 7.9365% 24.7059%;
-    --ring: 215.7252 63.9024% 59.8039%;
-  }
-
-  /* BewlyBewly's Bilibili Blue, MIT (Hakadao), revision d42143547bf4.
-     The light button color uses the upstream Lb7 shade. */
-  [data-theme-skin="bewly-blue"] {
-    --background: 240 31% 96%;
-    --foreground: 217 19% 10%;
-    --card: 0 0% 100%;
-    --popover: 0 0% 100%;
-    --primary: 195.5728 100% 25.9027%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 240 31% 95%;
-    --muted: 240 31% 95%;
-    --muted-foreground: 215 19% 24%;
-    --accent: 240 31% 95%;
-    --border: 240 13.0942% 88.4612%;
-    --input: 240 13.0942% 88.4612%;
-    --ring: 195 100% 42%;
-  }
-
-  .dark[data-theme-skin="bewly-blue"] {
-    --background: 230 12% 4%;
-    --foreground: 215 19% 98%;
-    --card: 230 12% 10%;
-    --popover: 230 12% 15%;
-    --primary: 195 100% 42%;
-    --primary-foreground: 217 19% 10%;
-    --secondary: 240 14% 13%;
-    --muted: 240 14% 13%;
-    --muted-foreground: 215 19% 82%;
-    --accent: 230 12% 25%;
-    --border: 236.6770 6.2765% 17.0306%;
-    --input: 236.6770 6.2765% 17.0306%;
-    --ring: 195 100% 42%;
-  }
-
   /* Antigravity Community Kit palettes (yuhaojie217/antigravity-community-kit, Light & Dark).
      Mapped cleanly to MintCLI HSL semantic variables for Antigravity, Codex, and Claude Code. */
 
@@ -687,6 +602,28 @@
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
+  }
+
+  /* User-configurable UI Appearance adjustments (Settings -> UI 调整) */
+  html {
+    font-size: var(--mint-ui-font-size, 100%);
+  }
+
+  html[data-reduced-motion="true"] *,
+  html[data-reduced-motion="true"] ::before,
+  html[data-reduced-motion="true"] ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  html[data-ui-density="compact"] .chat-messages-pane .chat-transcript-stack > * + * {
+    margin-top: 0.45rem;
+  }
+
+  html[data-ui-density="spacious"] .chat-messages-pane .chat-transcript-stack > * + * {
+    margin-top: 1.35rem;
   }
 }
 

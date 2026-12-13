@@ -10,6 +10,7 @@ import SessionOptions from '@/modules/sidebar/SessionOptions';
 import { useDelegatedSessionTree } from '@/modules/sidebar/hooks/useDelegatedSessionTree';
 import { usePinnedSessions } from '@/modules/sidebar/hooks/usePinnedSessions';
 import { useSessionLifecycle, type SessionLifecycleBucket } from '@/modules/sidebar/hooks/useSessionLifecycle';
+import { useUiAppearance } from '@/shared/hooks/useUiAppearance';
 
 type SidebarRecentConversationsProps = {
   conversations: RecentConversationListItem[];
@@ -69,7 +70,25 @@ export default function SidebarRecentConversations({
 }: SidebarRecentConversationsProps) {
   const pins = usePinnedSessions();
   const lifecycle = useSessionLifecycle();
+  const { settings: uiAppearance } = useUiAppearance();
   const { childrenByParent, parentByChild, expandedParents, toggleParentExpanded } = useDelegatedSessionTree();
+
+  const advanceToNextPending = (completedSessionId: string) => {
+    if (!uiAppearance.autoAdvanceNextThread) return;
+    if (String(selectedSession?.id ?? '') !== completedSessionId) return;
+    const candidates = topLevelAll.filter(
+      (item) =>
+        item.sessionId !== completedSessionId
+        && !lifecycle.isSettled(item.sessionId)
+        && !lifecycle.isSnoozed(item.sessionId),
+    );
+    const next = candidates.find((item) => sessionActions.attentionSessionIds.has(item.sessionId))
+      ?? candidates.find((item) => !sessionActions.activeSessions.has(item.sessionId))
+      ?? candidates[0];
+    if (next) {
+      onConversationSelect(next.projectId, next.sessionId, next.provider);
+    }
+  };
   const orderedConversations = [...conversations].sort((a, b) => {
     const aWorking = Number(sessionActions.activeSessions.has(a.sessionId));
     const bWorking = Number(sessionActions.activeSessions.has(b.sessionId));
@@ -287,6 +306,7 @@ export default function SidebarRecentConversations({
                 onCancelEditingSession={sessionActions.onCancelEditingSession}
                 onSaveEditingSession={sessionActions.onSaveEditingSession}
                 onDeleteSession={sessionActions.onDeleteSession}
+                onAfterSettleOrSnooze={advanceToNextPending}
                 // The fork path reads only the id, provider and owning project,
                 // which is all a recents row knows about the session.
                 onFork={sessionActions.onForkSession

@@ -909,6 +909,27 @@ export const browserUseService = {
     return publicSession(session);
   },
 
+  async setViewport(
+    sessionId: string,
+    input: { width: number; height: number; deviceLabel?: string },
+  ) {
+    const session = sessions.get(sessionId);
+    if (!session || session.ownerId !== AGENT_OWNER_ID) {
+      throw new Error('Browser session not found.');
+    }
+    const handle = handles.get(sessionId);
+    if (!handle?.page || session.status !== 'ready') {
+      throw new Error('Browser runtime handle is not available.');
+    }
+    const width = Math.min(2560, Math.max(320, Math.round(Number(input.width) || 1440)));
+    const height = Math.min(1800, Math.max(360, Math.round(Number(input.height) || 900)));
+    await handle.page.setViewportSize({ width, height });
+    session.viewport = { width, height };
+    session.lastAction = input.deviceLabel ? `viewport:${input.deviceLabel}` : `viewport:${width}x${height}`;
+    await captureSession(session, handle.page);
+    return publicSession(session);
+  },
+
   async pickElementOrRegion(
     sessionId: string,
     input: {

@@ -8,6 +8,7 @@ import {
   MonitorPlay,
   Palette,
   Plug,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
 
@@ -29,10 +30,6 @@ export const THEME_SKINS = [
   { id: 'agy-everforest', appearance: 'system', label: 'agyEverforest' },
   { id: 'agy-kanagawa', appearance: 'system', label: 'agyKanagawa' },
   { id: 'agy-bauhaus', appearance: 'system', label: 'agyBauhaus' },
-  { id: 'doki-sakura', appearance: 'light', label: 'sakura' },
-  { id: 'doki-miku', appearance: 'dark', label: 'miku' },
-  { id: 'doki-rem', appearance: 'dark', label: 'rem' },
-  { id: 'bewly-blue', appearance: 'system', label: 'bewlyBlue' },
 ] as const satisfies readonly { id: ThemeSkin; appearance: 'light' | 'dark' | 'system'; label: string; animated?: boolean }[];
 
 // ---------------------------
@@ -77,6 +74,7 @@ type SettingsMainTabMeta = {
 export const SETTINGS_MAIN_TABS: SettingsMainTabMeta[] = [
   { id: 'agents', label: 'Agents', keywords: 'agents subagents claude code', icon: Bot },
   { id: 'appearance', label: 'Appearance', keywords: 'appearance theme dark light language', icon: Palette },
+  { id: 'ui', label: 'UI 调整', keywords: 'ui layout density font scale width sidebar quota drawer minimap', icon: SlidersHorizontal },
   { id: 'git', label: 'Git', keywords: 'git github commits', icon: GitBranch },
   { id: 'api', label: 'API Tokens', keywords: 'api tokens auth keys', icon: KeyRound },
   { id: 'tasks', label: 'Tasks', keywords: 'tasks taskmaster', icon: ListChecks },

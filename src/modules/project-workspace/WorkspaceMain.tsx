@@ -17,6 +17,7 @@ import MobileAccountSheet from '@/modules/project-workspace/MobileAccountSheet';
 import MobileWorkspaceSheet from '@/modules/project-workspace/MobileWorkspaceSheet';
 import WorkspaceStateView from '@/modules/project-workspace/WorkspaceStateView';
 import WorkspaceErrorBoundary from '@/modules/project-workspace/WorkspaceErrorBoundary';
+import ProjectContentSearchDialog from '@/modules/project-workspace/ProjectContentSearchDialog';
 
 const FileTree = React.lazy(async () => ({ default: (await import('@/modules/file-tree')).FileTree }));
 
@@ -84,6 +85,7 @@ function WorkspaceMain({
   const [mobileExportSlot, setMobileExportSlot] = useState<HTMLDivElement | null>(null);
   // Header element the chat's desktop account switcher portals into; set by WorkspaceHeader's callback ref.
   const [desktopAccountSlot, setDesktopAccountSlot] = useState<HTMLDivElement | null>(null);
+  const [contentSearchOpen, setContentSearchOpen] = useState(false);
   const isMobileAccountOpen = isMobile && mobileAccountOpen;
   const isMobileControlsOpen = isMobile && mobileControlsOpen;
 
@@ -193,6 +195,26 @@ function WorkspaceMain({
   // rewriting the whole palette registry on every render.
   usePaletteOpsRegister({ openFile, openFileInEditor, openDirectory });
 
+  // Global Cmd/Ctrl+Shift+F shortcut for full-project Ripgrep content search.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'f') {
+        if (!selectedProject) return;
+        event.preventDefault();
+        setContentSearchOpen((prev) => !prev);
+      }
+    };
+    const onCustomOpen = () => {
+      if (selectedProject) setContentSearchOpen(true);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('mintcli:open-content-search', onCustomOpen);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mintcli:open-content-search', onCustomOpen);
+    };
+  }, [selectedProject]);
+
   if (isLoading) {
     return <WorkspaceStateView mode="loading" isMobile={isMobile} onMenuClick={onMenuClick} />;
   }
@@ -222,7 +244,15 @@ function WorkspaceMain({
         onRenameSession={onRenameSession}
         onNotifications={() => onShowSettings('notifications')}
         onOpenPlugins={handleOpenPlugins}
+        onOpenContentSearch={() => setContentSearchOpen(true)}
         onDesktopAccountSlotChange={isMobile ? undefined : setDesktopAccountSlot}
+      />
+
+      <ProjectContentSearchDialog
+        open={contentSearchOpen}
+        onClose={() => setContentSearchOpen(false)}
+        project={selectedProject}
+        onOpenMatch={openFileInEditor}
       />
 
       {isMobile && (

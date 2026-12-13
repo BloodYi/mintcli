@@ -1,10 +1,12 @@
-import { AlertCircle, GitCompare, RefreshCw } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { AlertCircle, EyeOff, FolderTree, GitCompare, RefreshCw } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 
 import type { GitBranchDiffFile, GitStatusResponse } from '@/shared/types';
 import { useBranchCompare } from '@/modules/git-panel/hooks/useBranchCompare';
 import CompareFileItem from '@/modules/git-panel/compare/CompareFileItem';
+import DiffFileTree from '@/modules/git-panel/DiffFileTree';
+import { isTestFilePath } from '@/modules/git-panel/utils/isTestFile';
 
 type CompareViewProps = {
   projectId: string;
@@ -52,7 +54,14 @@ export default function CompareView({
     base,
     files: new Set(),
   });
+  const [hideTests, setHideTests] = useState(false);
+  const [showFileTree, setShowFileTree] = useState(false);
   const expandedFiles = expandedState.base === base ? expandedState.files : NO_EXPANDED_FILES;
+  const hiddenTestCount = useMemo(() => files.filter((f) => isTestFilePath(f.path)).length, [files]);
+  const visibleFiles = useMemo(
+    () => (hideTests ? files.filter((f) => !isTestFilePath(f.path)) : files),
+    [files, hideTests],
+  );
 
   // Picking a base also forgets the rows opened under the previous one; the
   // hook drops their diffs, so restoring them when the user comes back to that
@@ -156,7 +165,44 @@ export default function CompareView({
               {t('git:compare.mergeBase', { sha: shortMergeBase })}
             </span>
           )}
+          <div className="ml-auto flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowFileTree((prev) => !prev)}
+              aria-pressed={showFileTree}
+              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] ${
+                showFileTree ? 'border-primary/40 bg-primary/10 text-primary' : 'border-border bg-background text-muted-foreground'
+              }`}
+            >
+              <FolderTree className="h-3 w-3" />
+              <span>文件树</span>
+            </button>
+            {hiddenTestCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setHideTests((prev) => !prev)}
+                aria-pressed={hideTests}
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] ${
+                  hideTests ? 'border-primary/40 bg-primary/10 text-primary' : 'border-border bg-background text-muted-foreground'
+                }`}
+              >
+                <EyeOff className="h-3 w-3" />
+                <span>{hideTests ? `已隐藏 ${hiddenTestCount} 测试` : '隐藏测试'}</span>
+              </button>
+            )}
+          </div>
         </div>
+      )}
+
+      {showFileTree && visibleFiles.length > 0 && (
+        <DiffFileTree
+          entries={visibleFiles.map((f) => ({ path: f.path, badge: f.status }))}
+          expandedFilePaths={expandedFiles}
+          onSelectFile={(filePath) => {
+            const target = visibleFiles.find((f) => f.path === filePath);
+            if (target) toggleFileExpanded(target);
+          }}
+        />
       )}
 
       <div className="flex-1 overflow-y-auto">
@@ -183,7 +229,7 @@ export default function CompareView({
           </div>
         ) : (
           <div className={isMobile ? 'pb-4' : ''}>
-            {files.map((file) => (
+            {visibleFiles.map((file) => (
               <CompareFileItem
                 key={file.path}
                 projectId={projectId}

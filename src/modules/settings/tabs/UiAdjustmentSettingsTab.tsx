@@ -1,0 +1,265 @@
+import { RotateCcw } from 'lucide-react';
+
+import SettingsCard from '@/modules/settings/SettingsCard';
+import SettingsRow from '@/modules/settings/SettingsRow';
+import SettingsSection from '@/modules/settings/SettingsSection';
+import SettingsToggle from '@/modules/settings/SettingsToggle';
+import {
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  useSidebarWidth,
+} from '@/shared/hooks/useSidebarWidth';
+import {
+  useUiAppearance,
+  type UiChatWidth,
+  type UiCornerRadius,
+  type UiDensity,
+  type UiFontScale,
+  type UiQuotaWidgetMode,
+  type UiRightDrawerWidth,
+} from '@/shared/hooks/useUiAppearance';
+
+function SegmentedChoice<T extends string>({
+  value,
+  options,
+  onChange,
+  ariaLabel,
+}: {
+  value: T;
+  options: readonly { value: T; label: string }[];
+  onChange: (value: T) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <div
+      className="inline-flex flex-wrap rounded-lg border border-border bg-card p-0.5"
+      role="group"
+      aria-label={ariaLabel}
+    >
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+          className="rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-pressed:bg-primary/15 aria-pressed:text-primary"
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Rendered by Settings for the "ui" tab, controlling layout density, width, typography, quota display, and workspace navigation ergonomics. */
+export default function UiAdjustmentSettingsTab() {
+  const { settings, update, reset } = useUiAppearance();
+  const { width: sidebarWidth, setWidth: setSidebarWidth, resetWidth: resetSidebarWidth } = useSidebarWidth();
+
+  const handleResetAll = () => {
+    reset();
+    resetSidebarWidth();
+  };
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/30 px-4 py-3">
+        <div>
+          <h3 className="text-sm font-semibold text-foreground">UI 布局与显示微调</h3>
+          <p className="text-xs text-muted-foreground">
+            所有调整均实时生效并自动同步至当前账号，专为 PC 宽屏与多面板协作优化。
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleResetAll}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          恢复默认 UI
+        </button>
+      </div>
+
+      <SettingsSection title="工作区布局（PC / 宽屏适配）">
+        <SettingsCard divided>
+          <SettingsRow
+            label="对话内容最大宽度"
+            description="控制聊天记录与输入框的居中阅读宽度，宽屏显示器推荐「宽屏」或「铺满」。"
+          >
+            <SegmentedChoice<UiChatWidth>
+              ariaLabel="对话内容最大宽度"
+              value={settings.chatWidth}
+              onChange={(value) => update('chatWidth', value)}
+              options={[
+                { value: 'narrow', label: '窄 (736px)' },
+                { value: 'standard', label: '标准 (868px)' },
+                { value: 'wide', label: '宽屏 (1152px)' },
+                { value: 'full', label: '铺满' },
+              ]}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label={`左侧边栏宽度（${sidebarWidth}px）`}
+            description={`拖动实时调整桌面端项目侧边栏宽度（默认 ${SIDEBAR_WIDTH_DEFAULT}px）。`}
+          >
+            <div className="flex w-full items-center gap-2 sm:w-56">
+              <input
+                type="range"
+                aria-label="左侧边栏宽度"
+                min={SIDEBAR_WIDTH_MIN}
+                max={Math.min(SIDEBAR_WIDTH_MAX, 480)}
+                step={8}
+                value={Math.min(480, sidebarWidth)}
+                onChange={(event) => setSidebarWidth(Number(event.target.value), true)}
+                className="h-1.5 flex-1 cursor-pointer accent-primary"
+              />
+              <button
+                type="button"
+                onClick={resetSidebarWidth}
+                className="shrink-0 rounded-md border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                默认
+              </button>
+            </div>
+          </SettingsRow>
+
+          <SettingsRow
+            label="右侧辅助抽屉宽度"
+            description="控制侧聊窗口与子代理中心在 PC 端展开时的默认宽度。"
+          >
+            <SegmentedChoice<UiRightDrawerWidth>
+              ariaLabel="右侧辅助抽屉宽度"
+              value={settings.rightDrawerWidth}
+              onChange={(value) => update('rightDrawerWidth', value)}
+              options={[
+                { value: 'narrow', label: '紧凑 (320px)' },
+                { value: 'medium', label: '标准 (368px)' },
+                { value: 'wide', label: '宽幅 (480px)' },
+              ]}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label="浮动账号额度卡片"
+            description="选择桌面端对话右上角额度块的默认行为，可彻底收折或隐藏以获得更清爽视野。"
+          >
+            <SegmentedChoice<UiQuotaWidgetMode>
+              ariaLabel="浮动账号额度卡片"
+              value={settings.quotaWidgetMode}
+              onChange={(value) => update('quotaWidgetMode', value)}
+              options={[
+                { value: 'auto', label: '智能折叠' },
+                { value: 'compact', label: '紧凑胶囊' },
+                { value: 'expanded', label: '默认展开' },
+                { value: 'hidden', label: '隐藏浮块' },
+              ]}
+            />
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="排版与视觉密度">
+        <SettingsCard divided>
+          <SettingsRow
+            label="界面字体缩放"
+            description="统一缩放文字、代码块与控件比例，适配高分屏或远距阅读。"
+          >
+            <SegmentedChoice<UiFontScale>
+              ariaLabel="界面字体缩放"
+              value={settings.fontScale}
+              onChange={(value) => update('fontScale', value)}
+              options={[
+                { value: 'sm', label: '92%' },
+                { value: 'md', label: '100%' },
+                { value: 'lg', label: '106%' },
+                { value: 'xl', label: '112%' },
+              ]}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label="界面间距密度"
+            description="调节消息行距与列表紧凑度，一屏查看更多上下文或保留更舒展留白。"
+          >
+            <SegmentedChoice<UiDensity>
+              ariaLabel="界面间距密度"
+              value={settings.density}
+              onChange={(value) => update('density', value)}
+              options={[
+                { value: 'compact', label: '紧凑' },
+                { value: 'comfortable', label: '标准' },
+                { value: 'spacious', label: '宽松' },
+              ]}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label="组件圆角风格"
+            description="统一调整卡片、按钮与输入框的圆角半径。"
+          >
+            <SegmentedChoice<UiCornerRadius>
+              ariaLabel="组件圆角风格"
+              value={settings.cornerRadius}
+              onChange={(value) => update('cornerRadius', value)}
+              options={[
+                { value: 'sharp', label: '利落' },
+                { value: 'default', label: '标准' },
+                { value: 'rounded', label: '圆润' },
+              ]}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label="减少界面动画"
+            description="关闭过渡与弹性动效，提升低功耗设备或远程桌面的响应速度。"
+          >
+            <SettingsToggle
+              checked={settings.reducedMotion}
+              onChange={(value) => update('reducedMotion', value)}
+              ariaLabel="减少界面动画"
+            />
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="对话导航与效率增强">
+        <SettingsCard divided>
+          <SettingsRow
+            label="显示右侧对话时间线 Minimap"
+            description="在桌面端长对话右侧显示缩略节点导航条，悬停预览并一键跳转各轮提问与报错。"
+          >
+            <SettingsToggle
+              checked={settings.showTimelineMinimap}
+              onChange={(value) => update('showTimelineMinimap', value)}
+              ariaLabel="显示右侧对话时间线 Minimap"
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label="下一句智能提示建议"
+            description="回复结束后在空输入框提供上下文相关的快捷后续指令，按 Tab 一键采纳。"
+          >
+            <SettingsToggle
+              checked={settings.enablePromptSuggestions}
+              onChange={(value) => update('enablePromptSuggestions', value)}
+              ariaLabel="下一句智能提示建议"
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label="收尾/归档后自动跳转下一条待处理会话"
+            description="处理完当前会话时自动切到下一条需要审批或已完成待检视的会话。"
+          >
+            <SettingsToggle
+              checked={settings.autoAdvanceNextThread}
+              onChange={(value) => update('autoAdvanceNextThread', value)}
+              ariaLabel="收尾或归档后自动跳转下一条待处理会话"
+            />
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+    </div>
+  );
+}

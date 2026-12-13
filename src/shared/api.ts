@@ -405,6 +405,27 @@ export const api = {
     pollWatch: (watchId: string) => post(`/api/github/watches/${encodeURIComponent(watchId)}/poll`, {}),
     generateReviewGuide: (payload: { projectPath: string; prNumber: number }) =>
       post('/api/github/pr-review-guide', payload),
+    generatePrDraft: (payload: { projectPath: string; baseBranch?: string }) =>
+      post('/api/github/prs/generate-draft', payload),
+    createPr: (payload: {
+      projectPath: string;
+      title: string;
+      body?: string;
+      baseBranch?: string;
+      draft?: boolean;
+      autoPush?: boolean;
+    }) => post('/api/github/prs', payload),
+    listIssues: (params: { projectPath: string; state?: 'open' | 'closed' | 'all'; label?: string; q?: string; limit?: number }) =>
+      get('/api/github/issues' + query(params)),
+    getIssue: (projectPath: string, issueNumber: number) =>
+      get(`/api/github/issues/${encodeURIComponent(String(issueNumber))}` + query({ projectPath })),
+    commentOnIssue: (issueNumber: number, payload: { projectPath: string; body: string }) =>
+      post(`/api/github/issues/${encodeURIComponent(String(issueNumber))}/comments`, payload),
+    getExternalTrackerConfig: () => get('/api/github/issue-trackers/config'),
+    updateExternalTrackerConfig: (patch: Record<string, unknown>) =>
+      put('/api/github/issue-trackers/config', patch),
+    listExternalIssues: (provider: 'linear' | 'jira', q?: string) =>
+      get(`/api/github/issue-trackers/${provider}/issues` + (q ? query({ q }) : '')),
   },
   accessRoutes: {
     status: (signal?: AbortSignal) => get('/api/access-routes', { signal }),
@@ -619,6 +640,23 @@ export const api = {
       put('/api/scheduled-messages/idle-compaction/config', patch),
     idleCompactionHint: (sessionId: string) =>
       get(`/api/scheduled-messages/idle-compaction/session/${encodeURIComponent(sessionId)}`),
+    getRestartContinuationConfig: () => get('/api/scheduled-messages/restart-continuation/config'),
+    updateRestartContinuationConfig: (patch: Record<string, unknown>) =>
+      put('/api/scheduled-messages/restart-continuation/config', patch),
+    restartContinuationHistory: () => get('/api/scheduled-messages/restart-continuation/history'),
+    resumeInterruptedSession: (sessionId: string) =>
+      post(`/api/scheduled-messages/restart-continuation/${encodeURIComponent(sessionId)}/resume`, {}),
+    dismissInterruptedSession: (sessionId: string) =>
+      post(`/api/scheduled-messages/restart-continuation/${encodeURIComponent(sessionId)}/dismiss`, {}),
+    getBackgroundCompactionConfig: () => get('/api/scheduled-messages/background-compaction/config'),
+    updateBackgroundCompactionConfig: (patch: Record<string, unknown>) =>
+      put('/api/scheduled-messages/background-compaction/config', patch),
+    getBackgroundCompaction: (sessionId: string) =>
+      get(`/api/scheduled-messages/background-compaction/session/${encodeURIComponent(sessionId)}`),
+    prepareBackgroundCompaction: (sessionId: string) =>
+      post(`/api/scheduled-messages/background-compaction/session/${encodeURIComponent(sessionId)}/prepare`, {}),
+    applyBackgroundCompaction: (sessionId: string) =>
+      post(`/api/scheduled-messages/background-compaction/session/${encodeURIComponent(sessionId)}/apply`, {}),
   },
 
   // Workspace file tree
@@ -632,6 +670,25 @@ export const api = {
     put(`/api/file-tree/projects/${projectId}/file`, { filePath, content }),
   getFiles: (projectId: string, options: ApiRequestOptions = {}) =>
     get(`/api/file-tree/projects/${projectId}/files${query({ respectGitignore: true })}`, options),
+  searchProjectContent: (
+    projectId: string,
+    params: { q: string; caseSensitive?: boolean; regex?: boolean; glob?: string; limit?: number },
+    options: ApiRequestOptions = {},
+  ) =>
+    get(
+      `/api/file-tree/projects/${encodeURIComponent(projectId)}/search-content${query({
+        q: params.q,
+        caseSensitive: params.caseSensitive ? 'true' : undefined,
+        regex: params.regex ? 'true' : undefined,
+        glob: params.glob || undefined,
+        limit: params.limit,
+      })}`,
+      options,
+    ),
+  readBinaryPreview: (projectId: string, filePath: string, maxBytes = 32768) =>
+    get(`/api/file-tree/projects/${encodeURIComponent(projectId)}/files/binary-preview${query({ path: filePath, maxBytes })}`),
+  projectFavicon: (projectId: string, options: ApiRequestOptions = {}) =>
+    get(`/api/projects/${encodeURIComponent(projectId)}/favicon`, options),
 
   // File operations
   createFile: (
@@ -684,21 +741,21 @@ export const api = {
       { limit }: { limit?: number } = {},
       options: ApiRequestOptions = {},
     ) => get(`/api/git/commits${query({ project: projectId, limit })}`, options),
-    checkout: (projectId: string, branch: string) =>
-      post('/api/git/checkout', { project: projectId, branch }),
-    createBranch: (projectId: string, branch: string) =>
-      post('/api/git/create-branch', { project: projectId, branch }),
+    checkout: (projectId: string, branch: string, force = false) =>
+      post('/api/git/checkout', { project: projectId, branch, force }),
+    createBranch: (projectId: string, branch: string, force = false) =>
+      post('/api/git/create-branch', { project: projectId, branch, force }),
     deleteBranch: (projectId: string, branch: string, force = false) =>
       post('/api/git/delete-branch', { project: projectId, branch, force }),
     fetch: (projectId: string) => post('/api/git/fetch', { project: projectId }),
-    pull: (projectId: string) => post('/api/git/pull', { project: projectId }),
+    pull: (projectId: string, force = false) => post('/api/git/pull', { project: projectId, force }),
     push: (projectId: string) => post('/api/git/push', { project: projectId }),
     publish: (projectId: string, branch: string) =>
       post('/api/git/publish', { project: projectId, branch }),
-    discard: (projectId: string, file: string) =>
-      post('/api/git/discard', { project: projectId, file }),
-    deleteUntracked: (projectId: string, file: string) =>
-      post('/api/git/delete-untracked', { project: projectId, file }),
+    discard: (projectId: string, file: string, force = false) =>
+      post('/api/git/discard', { project: projectId, file, force }),
+    deleteUntracked: (projectId: string, file: string, force = false) =>
+      post('/api/git/delete-untracked', { project: projectId, file, force }),
     stage: (projectId: string, files: string[]) =>
       post('/api/git/stage', { project: projectId, files }),
     unstage: (projectId: string, files: string[]) =>
@@ -707,14 +764,20 @@ export const api = {
       post('/api/git/commit', { project: projectId, message, files }),
     initialCommit: (projectId: string) => post('/api/git/initial-commit', { project: projectId }),
     init: (projectId: string) => post('/api/git/init', { project: projectId }),
-    revertLocalCommit: (projectId: string) =>
-      post('/api/git/revert-local-commit', { project: projectId }),
+    revertLocalCommit: (projectId: string, force = false) =>
+      post('/api/git/revert-local-commit', { project: projectId, force }),
     generateCommitMessage: (projectId: string, files: string[], provider: string) =>
       post('/api/git/generate-commit-message', { project: projectId, files, provider }),
     turnDiffs: (projectId: string, sessionId: string, options: ApiRequestOptions = {}) =>
       get(`/api/git/turn-diffs${query({ project: projectId, sessionId })}`, options),
     turnDiff: (projectId: string, turnId: string, file?: string, options: ApiRequestOptions = {}) =>
       get(`/api/git/turn-diff${query({ project: projectId, turnId, file })}`, options),
+    checkoutGuard: (projectId: string, ignoreSessionId?: string) =>
+      get(`/api/git/checkout-guard${query({ project: projectId, ignoreSessionId })}`),
+    turnRollbackSafety: (projectId: string, turnId: string) =>
+      get(`/api/git/turn-rollback-safety${query({ project: projectId, turnId })}`),
+    turnRollback: (projectId: string, turnId: string, payload?: { files?: string[]; force?: boolean }) =>
+      post('/api/git/turn-rollback', { project: projectId, turnId, ...(payload ?? {}) }),
   },
 
   worktrees: {
@@ -735,6 +798,13 @@ export const api = {
       worktreePath: string,
       options: { force?: boolean; deleteBranch?: boolean },
     ) => post('/api/worktrees/remove', { project: projectId, worktreePath, ...options }),
+    listTaskFolders: () => get('/api/worktrees/task-folders'),
+    createTaskFolder: (payload: {
+      name: string;
+      branch?: string;
+      projects: Array<{ projectId?: string; projectPath?: string; baseRef?: string }>;
+    }) => post('/api/worktrees/task-folders', payload),
+    deleteTaskFolder: (id: string) => del(`/api/worktrees/task-folders/${encodeURIComponent(id)}`),
   },
 
   // Provider (coding agent) endpoints — models, capabilities, sessions, MCP, skills.
@@ -944,6 +1014,8 @@ export const api = {
       post(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}/interact`, payload),
     pickElement: (sessionId: string, payload: Record<string, unknown>) =>
       post(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}/pick-element`, payload),
+    setViewport: (sessionId: string, payload: { width: number; height: number; deviceLabel?: string }) =>
+      post(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}/viewport`, payload),
   },
 
   voice: {
@@ -971,6 +1043,12 @@ export const api = {
       history: Array<{ role: 'user' | 'assistant'; content: string }>;
       message: string;
     }) => post('/api/text-generation/side-chat', payload),
+    suggestFollowup: (payload: {
+      sessionId?: string | null;
+      lastAssistantText: string;
+      lastUserText?: string;
+      provider?: string;
+    }) => post('/api/text-generation/suggest-followup', payload),
   },
 
   orchestrator: {
@@ -1106,8 +1184,19 @@ export const api = {
     deleteWebhook: (id: string) => del(`/api/external-mcp/webhooks/${encodeURIComponent(id)}`),
   },
 
+  webhooks: {
+    list: () => get('/api/webhooks'),
+    create: (payload: Record<string, unknown>) => post('/api/webhooks', payload),
+    update: (id: string, patch: Record<string, unknown>) => put(`/api/webhooks/${encodeURIComponent(id)}`, patch),
+    remove: (id: string) => del(`/api/webhooks/${encodeURIComponent(id)}`),
+    deliveries: (id: string) => get(`/api/webhooks/${encodeURIComponent(id)}/deliveries`),
+    test: (id: string, payload?: Record<string, unknown>) => post(`/api/webhooks/${encodeURIComponent(id)}/test`, payload ?? {}),
+  },
+
   system: {
     update: () => post('/api/system/update'),
+    hostResources: (options: ApiRequestOptions = {}) => get('/api/system/host-resources', options),
+    killPid: (pid: number) => post('/api/system/host-resources/kill-pid', { pid }),
   },
 };
 

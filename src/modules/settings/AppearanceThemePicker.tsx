@@ -132,8 +132,6 @@ export default function AppearanceThemePicker() {
       <p className="flex flex-wrap gap-x-2 gap-y-1 px-1 text-xs text-muted-foreground">
         {t('appearanceSettings.skins.sources')}
         <a href="https://github.com/yuhaojie217/antigravity-community-kit" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Antigravity Community Kit</a>
-        <a href="https://github.com/doki-theme/doki-theme-vscode" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Doki Theme</a>
-        <a href="https://github.com/BewlyBewly/BewlyBewly" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">BewlyBewly</a>
       </p>
     </div>
   );

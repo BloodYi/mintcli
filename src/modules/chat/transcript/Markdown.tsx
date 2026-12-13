@@ -1,4 +1,5 @@
-import React, { memo, useMemo, useState } from 'react';
+import React, { memo, useMemo, useRef, useState } from 'react';
+import { Check, Download, Image as ImageIcon, Table as TableIcon } from 'lucide-react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
@@ -19,6 +20,7 @@ import {
 import { normalizeInlineCodeFences } from '@/modules/chat/utils/chatFormatting';
 import { normalizeLatexDelimiters } from '@/modules/chat/utils/latexDelimiters';
 import { copyTextToClipboard, isAppAssetPath } from '@/shared/utils';
+import { copyTableAsPng, downloadBlob, extractTableData, renderTableToPngBlob, tableDataToCsv } from '@/modules/chat/utils/tablePng';
 import { SyntaxHighlighter } from '@/shared/syntaxHighlighter';
 import { usePaletteOps } from '@/modules/command-palette';
 import { buildSyntaxTheme } from '@/modules/chat/utils/syntaxHighlightTheme';
@@ -214,6 +216,82 @@ if (!document.getElementById(SYNTAX_THEME_STYLE_ELEMENT_ID)) {
   document.head.appendChild(styleElement);
 }
 
+const ExportableMarkdownTable = ({ children }: { children?: React.ReactNode }) => {
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const [status, setStatus] = useState<'idle' | 'copied-png' | 'downloaded-png' | 'copied-csv'>('idle');
+
+  const isDark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+
+  const handleCopyPng = async () => {
+    if (!tableRef.current) return;
+    try {
+      const outcome = await copyTableAsPng(tableRef.current, isDark);
+      setStatus(outcome === 'copied' ? 'copied-png' : 'downloaded-png');
+      window.setTimeout(() => setStatus('idle'), 2000);
+    } catch {
+      // ignore export errors in unsupported environments
+    }
+  };
+
+  const handleDownloadPng = async () => {
+    if (!tableRef.current) return;
+    try {
+      const blob = await renderTableToPngBlob(tableRef.current, isDark);
+      downloadBlob(blob, `mintcli-table-${Date.now()}.png`);
+      setStatus('downloaded-png');
+      window.setTimeout(() => setStatus('idle'), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCopyCsv = async () => {
+    if (!tableRef.current) return;
+    const csv = tableDataToCsv(extractTableData(tableRef.current));
+    await copyTextToClipboard(csv);
+    setStatus('copied-csv');
+    window.setTimeout(() => setStatus('idle'), 2000);
+  };
+
+  return (
+    <div className="group/table relative my-3 overflow-hidden rounded-lg border border-border">
+      <div className="flex items-center justify-end gap-1 border-b border-border/60 bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground opacity-85 transition-opacity group-hover/table:opacity-100">
+        <button
+          type="button"
+          onClick={() => void handleCopyPng()}
+          title="将表格渲染为高清 PNG 并复制到剪贴板"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
+        >
+          {status === 'copied-png' ? <Check className="h-3 w-3 text-emerald-500" /> : <ImageIcon className="h-3 w-3" />}
+          <span>{status === 'copied-png' ? '已复制 PNG' : '复制 PNG'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleDownloadPng()}
+          title="下载表格 PNG 图片"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
+        >
+          {status === 'downloaded-png' ? <Check className="h-3 w-3 text-emerald-500" /> : <Download className="h-3 w-3" />}
+          <span>{status === 'downloaded-png' ? '已下载' : 'PNG'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleCopyCsv()}
+          title="复制为 CSV"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
+        >
+          {status === 'copied-csv' ? <Check className="h-3 w-3 text-emerald-500" /> : <TableIcon className="h-3 w-3" />}
+          <span>{status === 'copied-csv' ? '已复制 CSV' : 'CSV'}</span>
+        </button>
+      </div>
+      <div className="overflow-x-auto">
+        {/* my-0 cancels Tailwind Typography's table margin, which would show as blank bands inside the border */}
+        <table ref={tableRef} className="my-0 min-w-full border-collapse text-sm">{children}</table>
+      </div>
+    </div>
+  );
+};
+
 const markdownComponents = {
   code: CodeBlock,
   // Workspace image paths are fetched through the authenticated files route;
@@ -244,12 +322,7 @@ const markdownComponents = {
     <ol className="mb-2 list-outside list-decimal space-y-1 pl-5 marker:text-current last:mb-0">{children}</ol>
   ),
   li: ({ children }: { children?: React.ReactNode }) => <li className="[&>div:last-child]:mb-0 [&>div]:mb-1">{children}</li>,
-  table: ({ children }: { children?: React.ReactNode }) => (
-    <div className="my-3 overflow-x-auto rounded-lg border border-border">
-      {/* my-0 cancels Tailwind Typography's table margin, which would show as blank bands inside the border */}
-      <table className="my-0 min-w-full border-collapse text-sm">{children}</table>
-    </div>
-  ),
+  table: ExportableMarkdownTable,
   thead: ({ children }: { children?: React.ReactNode }) => <thead className="bg-muted/60">{children}</thead>,
   tr: ({ children }: { children?: React.ReactNode }) => (
     <tr className="[&:last-child>td]:border-b-0">{children}</tr>

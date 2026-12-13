@@ -71,7 +71,7 @@ export default function GuestProposalBanner({ sessionId }: { sessionId: string |
   };
 
   return (
-    <div className="mx-auto mb-2 max-w-[54.25rem] space-y-1.5">
+    <div className="mx-auto mb-2 max-w-[var(--mint-chat-max-width,54.25rem)] space-y-1.5">
       {proposals.map((p) => (
         <div
           key={p.id}

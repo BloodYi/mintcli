@@ -31,6 +31,8 @@ type SessionOptionsProps = {
   onDeleteSession: (sessionId: string, sessionTitle: string) => void;
   /** Bound by the caller, which owns the session object the fork needs. */
   onFork?: () => void;
+  /** Called right after a session is marked settled or snoozed, enabling auto-advance to the next pending thread. */
+  onAfterSettleOrSnooze?: (sessionId: string) => void;
   /** Withheld where the row has nowhere to send a delete. */
   canDelete?: boolean;
   className?: string;
@@ -60,6 +62,7 @@ export default function SessionOptions({
   onSaveEditingSession,
   onDeleteSession,
   onFork,
+  onAfterSettleOrSnooze,
   canDelete = true,
   className,
   t,
@@ -202,15 +205,22 @@ export default function SessionOptions({
               key: 'settle',
               label: settled ? '移回进行中 (Active)' : '标记已收尾 (Settled)',
               icon: CheckCircle2,
-              onSelect: () => lifecycle.setSettled(sessionId, !settled, `已将「${sessionName}」移至已收尾`),
+              onSelect: () => {
+                lifecycle.setSettled(sessionId, !settled, `已将「${sessionName}」移至已收尾`);
+                if (!settled) onAfterSettleOrSnooze?.(sessionId);
+              },
             },
             {
               key: 'snooze',
               label: snoozed ? '取消静默 (Unsnooze)' : '静默 1 小时 (Snooze)',
               icon: BellOff,
               onSelect: () => {
-                if (snoozed) lifecycle.unsnooze(sessionId);
-                else lifecycle.snooze(sessionId, 60 * 60 * 1000, `已将「${sessionName}」静默 1 小时`);
+                if (snoozed) {
+                  lifecycle.unsnooze(sessionId);
+                } else {
+                  lifecycle.snooze(sessionId, 60 * 60 * 1000, `已将「${sessionName}」静默 1 小时`);
+                  onAfterSettleOrSnooze?.(sessionId);
+                }
               },
             },
             ...(canDelete && !isProcessing ? [{

@@ -2,6 +2,7 @@ import express from 'express';
 
 import type { WorktreeServices } from '@/shared/types.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
+import { taskFoldersService } from '@/modules/worktrees/services/task-folders.service.js';
 
 /**
  * Parses the project identifier shared by all Worktrees routes.
@@ -108,6 +109,42 @@ export function createWorktreesRouter(services: WorktreeServices): express.Route
         deleteBranch: typeof body.deleteBranch === 'boolean' ? body.deleteBranch : false,
       });
 
+      res.json(createApiSuccessResponse(result));
+    }),
+  );
+
+  router.get(
+    '/task-folders',
+    asyncHandler(async (_req, res) => {
+      res.json(createApiSuccessResponse({ taskFolders: taskFoldersService.list() }));
+    }),
+  );
+
+  router.post(
+    '/task-folders',
+    asyncHandler(async (req, res) => {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const name = readRequiredString(body.name, 'name');
+      const branch = typeof body.branch === 'string' ? body.branch : undefined;
+      const projects = Array.isArray(body.projects)
+        ? body.projects.map((p) => {
+          const item = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>;
+          return {
+            projectId: typeof item.projectId === 'string' ? item.projectId : undefined,
+            projectPath: typeof item.projectPath === 'string' ? item.projectPath : undefined,
+            baseRef: typeof item.baseRef === 'string' ? item.baseRef : undefined,
+          };
+        })
+        : [];
+      const result = await taskFoldersService.create({ name, branch, projects });
+      res.status(201).json(createApiSuccessResponse(result));
+    }),
+  );
+
+  router.delete(
+    '/task-folders/:id',
+    asyncHandler(async (req, res) => {
+      const result = await taskFoldersService.remove(readRequiredString(req.params.id, 'id'));
       res.json(createApiSuccessResponse(result));
     }),
   );

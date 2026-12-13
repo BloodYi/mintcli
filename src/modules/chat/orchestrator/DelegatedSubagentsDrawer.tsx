@@ -262,7 +262,7 @@ export default function DelegatedSubagentsDrawer({
       className={
         isMobile
           ? 'fixed inset-x-2 bottom-2 top-16 z-40 flex flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-2xl'
-          : 'relative z-20 flex h-full w-[23rem] max-w-[48%] min-w-72 shrink-0 flex-col border-l border-border bg-background/95'
+          : 'relative z-20 flex h-full w-[var(--mint-right-drawer-width,23rem)] max-w-[48%] min-w-72 shrink-0 flex-col border-l border-border bg-background/95'
       }
     >
       <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">

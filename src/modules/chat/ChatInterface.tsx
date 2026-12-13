@@ -46,6 +46,9 @@ import GoalLoopBanner from '@/modules/chat/composer/GoalLoopBanner';
 import SecretRequestCard from '@/modules/chat/secrets/SecretRequestCard';
 import GuestProposalBanner from '@/modules/chat/guest/GuestProposalBanner';
 import { useDelegatedTasks } from '@/modules/chat/orchestrator/useDelegatedTasks';
+import { usePromptSuggestion } from '@/modules/chat/hooks/usePromptSuggestion';
+import { consumePromptDeepLinkFromWindow } from '@/modules/chat/utils/promptDeepLink';
+import { useUiAppearance } from '@/shared/hooks/useUiAppearance';
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
 import RecallMessageDialog, { type RecallMessageTarget } from '@/modules/chat/modals/RecallMessageDialog';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
@@ -627,6 +630,22 @@ function ChatInterface({
     sendMessage,
   });
 
+  const { settings: uiAppearance } = useUiAppearance();
+  const promptSuggestion = usePromptSuggestion({
+    enabled: uiAppearance.enablePromptSuggestions,
+    sessionId: activeSessionId,
+    provider,
+    isProcessing,
+    input,
+    messages: chatMessages,
+  });
+
+  useEffect(() => {
+    const deepLink = consumePromptDeepLinkFromWindow();
+    if (!deepLink?.draft) return;
+    setInput((prev) => (prev.trim() ? prev : deepLink.draft));
+  }, [setInput]);
+
   const handleOpenDelegatedSession = useCallback((targetSessionId: string) => {
     onNavigateToSession?.(targetSessionId);
   }, [onNavigateToSession]);
@@ -959,6 +978,15 @@ function ChatInterface({
               return next;
             });
           }}
+          promptSuggestion={promptSuggestion.suggestion}
+          onAcceptPromptSuggestion={() => {
+            const accepted = promptSuggestion.consume();
+            if (accepted) {
+              setInput(accepted);
+              textareaRef.current?.focus();
+            }
+          }}
+          onDismissPromptSuggestion={promptSuggestion.dismiss}
         />
         </div>
           </div>

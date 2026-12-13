@@ -94,18 +94,19 @@ test('a stored theme is applied on the first render', () => {
   assert.ok(document.documentElement.classList.contains('dark'));
 });
 
-test('character skins retain their original appearance and can be cleared by a built-in mode', () => {
+test('removed skins safely fall back to following the system appearance', () => {
   writeUserPreference('theme', 'doki-sakura', false);
   emulateSystemDarkAppearance(true);
   const { result } = renderHook(() => useTheme(), { wrapper });
 
-  assert.equal(result.current.isDarkMode, false);
-  assert.equal(document.documentElement.dataset.themeSkin, 'doki-sakura');
-
-  act(() => result.current.setThemeMode('doki-miku'));
+  assert.equal(result.current.themeMode, 'system');
   assert.equal(result.current.isDarkMode, true);
-  assert.equal(document.documentElement.dataset.themeSkin, 'doki-miku');
-  assert.equal(readUserPreference('theme', null), 'doki-miku');
+  assert.equal(document.documentElement.dataset.themeSkin, undefined);
+
+  act(() => result.current.setThemeMode('agy-claude'));
+  assert.equal(result.current.isDarkMode, true);
+  assert.equal(document.documentElement.dataset.themeSkin, 'agy-claude');
+  assert.equal(readUserPreference('theme', null), 'agy-claude');
 
   act(() => result.current.setThemeMode('light'));
   assert.equal(result.current.isDarkMode, false);
@@ -133,16 +134,16 @@ test('Bella and MyGO dynamic themes support switching between light, dark, and s
   assert.equal(readUserPreference('theme', null), 'mygo');
 });
 
-test('Bilibili Blue keeps its colours while it follows the OS appearance', () => {
-  writeUserPreference('theme', 'bewly-blue', false);
+test('Community skins keep their colours while following the OS appearance', () => {
+  writeUserPreference('theme', 'agy-google', false);
   const { result } = renderHook(() => useTheme(), { wrapper });
   assert.equal(result.current.isDarkMode, false);
 
   act(() => changeSystemAppearance(true));
 
   assert.equal(result.current.isDarkMode, true);
-  assert.equal(document.documentElement.dataset.themeSkin, 'bewly-blue');
-  assert.equal(readUserPreference('theme', null), 'bewly-blue');
+  assert.equal(document.documentElement.dataset.themeSkin, 'agy-google');
+  assert.equal(readUserPreference('theme', null), 'agy-google');
 });
 
 test('toggling stores the theme the user picked', () => {

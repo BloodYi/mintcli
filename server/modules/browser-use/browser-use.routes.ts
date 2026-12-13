@@ -175,6 +175,25 @@ router.post('/sessions/:sessionId/interact', async (req, res) => {
   }
 });
 
+router.post('/sessions/:sessionId/viewport', async (req, res) => {
+  try {
+    const session = await browserUseService.setViewport(readParam(req.params.sessionId), {
+      width: Number(req.body?.width),
+      height: Number(req.body?.height),
+      deviceLabel: typeof req.body?.deviceLabel === 'string' ? req.body.deviceLabel : undefined,
+    });
+    res.json({ success: true, data: { session } });
+  } catch (error) {
+    sendError(
+      res,
+      400,
+      'BROWSER_USE_VIEWPORT_FAILED',
+      'Failed to update browser viewport size.',
+      error instanceof Error ? error.message : undefined,
+    );
+  }
+});
+
 router.post('/sessions/:sessionId/pick-element', async (req, res) => {
   try {
     const picked = await browserUseService.pickElementOrRegion(

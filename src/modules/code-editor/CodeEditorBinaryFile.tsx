@@ -1,11 +1,16 @@
+import { Download } from 'lucide-react';
+
 import type { CodeEditorFile } from '@/shared/types';
+import BinaryHexViewer from '@/modules/code-editor/previews/BinaryHexViewer';
 
 type CodeEditorBinaryFileProps = {
   file: CodeEditorFile;
+  projectId?: string | null;
   isSidebar: boolean;
   isFullscreen: boolean;
   onClose: () => void;
   onToggleFullscreen: () => void;
+  onDownload?: () => void;
   title: string;
   message: string;
 };
@@ -13,14 +18,42 @@ type CodeEditorBinaryFileProps = {
 /** Rendered by CodeEditor inside the code-editor module when the opened file is binary and cannot be edited as text. */
 export default function CodeEditorBinaryFile({
   file,
+  projectId = null,
   isSidebar,
   isFullscreen,
   onClose,
   onToggleFullscreen,
+  onDownload,
   title,
   message,
 }: CodeEditorBinaryFileProps) {
-  const binaryContent = (
+  const binaryContent = projectId ? (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <BinaryHexViewer projectId={projectId} filePath={file.path} />
+      <div className="flex items-center justify-between border-t border-border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+        <span className="truncate">{title} · {file.name}</span>
+        <div className="flex items-center gap-2">
+          {onDownload && (
+            <button
+              type="button"
+              onClick={onDownload}
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+            >
+              <Download className="h-3.5 w-3.5" />
+              下载原文件
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : (
     <div className="flex h-full w-full flex-col items-center justify-center bg-background p-8 text-muted-foreground">
       <div className="flex max-w-md flex-col items-center gap-4 text-center">
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted">

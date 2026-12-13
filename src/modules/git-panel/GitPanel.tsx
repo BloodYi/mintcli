@@ -1,6 +1,8 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { ShieldAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { api } from '@/shared/api';
 import { useGitPanelController } from '@/modules/git-panel/hooks/useGitPanelController';
 import { useRevertLocalCommit } from '@/modules/git-panel/hooks/useRevertLocalCommit';
 import type { ConfirmationRequest, FileOpenHandler, GitPanelView, Project, ProjectSession } from '@/shared/types';
@@ -8,6 +10,8 @@ import { getChangedFileCount } from '@/modules/git-panel/utils/gitPanelUtils';
 import ChangesView from '@/modules/git-panel/changes/ChangesView';
 import TurnDiffsView from '@/modules/git-panel/turns/TurnDiffsView';
 import PrWatchAndGuideView from '@/modules/git-panel/prs/PrWatchAndGuideView';
+import CreatePrModal from '@/modules/git-panel/prs/CreatePrModal';
+import GitHubIssuesView from '@/modules/git-panel/issues/GitHubIssuesView';
 import CompareView from '@/modules/git-panel/compare/CompareView';
 import HistoryView from '@/modules/git-panel/history/HistoryView';
 import BranchesView from '@/modules/git-panel/branches/BranchesView';
@@ -42,6 +46,43 @@ export default function GitPanel({
   const [wrapText, setWrapText] = useState(true);
   const [hasExpandedFiles, setHasExpandedFiles] = useState(false);
   const [confirmAction, setConfirmAction] = useState<ConfirmationRequest | null>(null);
+  const [showCreatePrModal, setShowCreatePrModal] = useState(false);
+  const [checkoutGuard, setCheckoutGuard] = useState<{
+    busy: boolean;
+    activeSessions: Array<{ sessionId: string; title: string; provider: string }>;
+  } | null>(null);
+
+  useEffect(() => {
+    const projectId = selectedProject?.projectId;
+    if (!projectId) {
+      setCheckoutGuard(null);
+      return;
+    }
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const res = await api.git.checkoutGuard(projectId);
+        if (!res.ok || cancelled) return;
+        const json = (await res.json()) as {
+          busy?: boolean;
+          activeSessions?: Array<{ sessionId: string; title: string; provider: string }>;
+        };
+        if (!cancelled) {
+          setCheckoutGuard({ busy: Boolean(json.busy), activeSessions: json.activeSessions ?? [] });
+        }
+      } catch {
+        // Non-critical guard check.
+      }
+    };
+    void check();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void check();
+    }, 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [selectedProject?.projectId]);
 
   const {
     gitStatus,
@@ -172,6 +213,22 @@ export default function GitPanel({
             onChange={setActiveView}
           />
 
+          {checkoutGuard?.busy && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                共享工作区保护已激活：{checkoutGuard.activeSessions.map((s) => s.title).join(', ')} 正在此目录运行，切分支 / Pull / 丢弃操作将自动拦截。
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveView('worktrees')}
+                className="shrink-0 rounded-md border border-amber-500/40 bg-background/80 px-2 py-0.5 text-[10px] font-medium hover:bg-background"
+              >
+                去建 Worktree
+              </button>
+            </div>
+          )}
+
           {activeView === 'changes' && (
             <ChangesView
               key={selectedProject.fullPath}
@@ -211,6 +268,16 @@ export default function GitPanel({
               projectId={selectedProject.projectId}
               projectPath={selectedProject.fullPath}
               sessionId={selectedSession?.id ?? null}
+              onOpenCreatePr={() => setShowCreatePrModal(true)}
+            />
+          )}
+
+          {activeView === 'issues' && (
+            <GitHubIssuesView
+              projectId={selectedProject.projectId}
+              projectPath={selectedProject.fullPath}
+              onProjectSelect={onProjectSelect}
+              onProjectsRefresh={onProjectsRefresh}
             />
           )}
 
@@ -277,6 +344,17 @@ export default function GitPanel({
         onCancel={() => setConfirmAction(null)}
         onConfirm={(useAlternateConfirmation) => {
           void executeConfirmedAction(useAlternateConfirmation);
+        }}
+      />
+
+      <CreatePrModal
+        isOpen={showCreatePrModal}
+        projectPath={selectedProject.fullPath}
+        currentBranch={currentBranch}
+        branches={localBranches.length > 0 ? localBranches : branches}
+        onClose={() => setShowCreatePrModal(false)}
+        onCreated={() => {
+          refreshAll();
         }}
       />
     </div>

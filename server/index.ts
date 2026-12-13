@@ -51,12 +51,15 @@ import {
 import providerRoutes from './modules/providers/provider.routes.js';
 import { voiceRoutes } from './modules/voice/index.js';
 import {
+    backgroundCompactionService,
     closeScheduledMessageDispatcher,
     goalLoopService,
     idleCompactionService,
     initializeScheduledMessageDispatcher,
+    restartContinuationService,
     scheduledMessagesRoutes,
 } from './modules/scheduled-messages/index.js';
+import { webhooksOwnerRoutes, webhooksPublicRoutes } from './modules/webhooks/index.js';
 import { textGenerationRoutes } from './modules/text-generation/index.js';
 import { projectConfigRoutes } from './modules/project-config/index.js';
 import { handoffRoutes } from './modules/handoff/index.js';
@@ -144,6 +147,13 @@ chatRunRegistry.setTurnHooks({
             connectionId,
         }),
     onTurnStart: async ({ sessionId, provider, userId, command, projectPath, isApiConnection }) => {
+        restartContinuationService.recordRunStart({
+            sessionId,
+            provider,
+            userId,
+            projectPath,
+            command,
+        });
         if (provider === 'claude') {
             idleCompactionService.recordTurnStart(sessionId, {
                 userId,
@@ -157,9 +167,11 @@ chatRunRegistry.setTurnHooks({
         if (provider === 'claude') {
             idleCompactionService.recordTokenBudget(sessionId, tokenBudget);
         }
+        backgroundCompactionService.observeTokenBudget(sessionId, provider, tokenBudget);
     },
     onTurnEnd: async ({ sessionId, provider, startToken, aborted }) => {
         const finishedRun = chatRunRegistry.getRun(sessionId);
+        restartContinuationService.recordRunEnd(sessionId, Boolean(aborted));
         if (provider === 'claude') {
             idleCompactionService.recordTurnCompleted(sessionId);
         }
@@ -170,6 +182,7 @@ chatRunRegistry.setTurnHooks({
         externalMcpService.emitWebhookEvent('turn_completed', { sessionId, provider });
     },
     onAbortSession: async (sessionId) => {
+        restartContinuationService.recordRunEnd(sessionId, true);
         await orchestratorService.cancelChildrenForParent(sessionId, 'Parent session stopped.');
     },
     onPermissionEvent: (event) => {
@@ -264,6 +277,13 @@ app.use(express.json({
             return false;
         }
         return contentType.includes('json');
+    },
+    verify: (req, _res, buf) => {
+        // Preserve raw bytes for HMAC webhook signature verification on inbound ingest routes.
+        const url = req.url || '';
+        if (url.startsWith('/api/webhooks/ingest')) {
+            (req as http.IncomingMessage & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+        }
     }
 }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
@@ -352,6 +372,10 @@ app.use('/api/acp', authenticateToken, acpRoutes);
 // Guest Links: public unauthenticated viewer/proposal endpoints & owner management endpoints
 app.use('/api/guest', guestPublicRoutes);
 app.use('/api/guest-links', authenticateToken, guestLinksOwnerRoutes);
+
+// Inbound event-driven webhooks (public HMAC-verified ingest + authenticated owner management)
+app.use('/api/webhooks/ingest', webhooksPublicRoutes);
+app.use('/api/webhooks', authenticateToken, webhooksOwnerRoutes);
 
 // External MCP Server & Host CLI (`mintcli thread`) API (accepts API key or JWT)
 app.use('/api/external-mcp', externalMcpRoutes);
@@ -550,6 +574,7 @@ async function startServer() {
             orchestratorService.recoverStaleTasks();
             prWatchService.startPoller();
             secretRequestsService.startCleanupTimer();
+            restartContinuationService.scheduleStartupRecovery();
 
             // Start server-side plugin processes for enabled plugins
             startEnabledPluginServers().catch(err => {
@@ -570,6 +595,7 @@ async function startServer() {
             forceExitTimer.unref();
 
             closeScheduledMessageDispatcher();
+            restartContinuationService.close();
             prWatchService.stopPoller();
             secretRequestsService.stopCleanupTimer();
             try {
@@ -585,12 +611,28 @@ async function startServer() {
             try {
                 for (const client of wss.clients) {
                     try {
-                        client.close();
+                        client.close(1001, 'Server shutting down');
                     } catch {
                         // Ignore half-closed sockets during shutdown.
                     }
                 }
-                await new Promise<void>((resolve) => wss.close(() => resolve()));
+                await new Promise<void>((resolve) => {
+                    const wsDrainTimer = setTimeout(() => {
+                        for (const client of wss.clients) {
+                            try {
+                                client.terminate();
+                            } catch {
+                                // Ignore already closed sockets.
+                            }
+                        }
+                        resolve();
+                    }, 500);
+                    wsDrainTimer.unref();
+                    wss.close(() => {
+                        clearTimeout(wsDrainTimer);
+                        resolve();
+                    });
+                });
             } catch (err) {
                 console.error('[WebSocket] Error closing WebSocket server during shutdown:', getErrorMessage(err));
             }
@@ -600,7 +642,16 @@ async function startServer() {
                         resolve();
                         return;
                     }
-                    server.close(() => resolve());
+                    const httpDrainTimer = setTimeout(() => {
+                        server.closeAllConnections?.();
+                        resolve();
+                    }, 3_000);
+                    httpDrainTimer.unref();
+                    server.close(() => {
+                        clearTimeout(httpDrainTimer);
+                        resolve();
+                    });
+                    server.closeIdleConnections?.();
                 });
             } catch (err) {
                 console.error('[HTTP] Error closing HTTP server during shutdown:', getErrorMessage(err));

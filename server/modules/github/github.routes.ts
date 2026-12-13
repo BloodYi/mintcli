@@ -4,6 +4,7 @@ import { createApiSuccessResponse } from '@/shared/utils.js';
 import { githubService } from './github.service.js';
 import { listRepoPullRequests, prWatchService } from './pr-watch.service.js';
 import { prReviewGuideService } from './pr-review-guide.service.js';
+import { githubIssuesAndPrService } from './issues-and-pr.service.js';
 
 /** Used by the server entrypoint to mount per-user login and explicit project uploads. */
 export function createGithubRouter(service = githubService) {
@@ -72,6 +73,87 @@ export function createGithubRouter(service = githubService) {
       prNumber: Number(body.prNumber),
     });
     res.json(createApiSuccessResponse({ guide }));
+  }));
+
+  router.post('/prs/generate-draft', asyncHandler(async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const draft = await githubIssuesAndPrService.generatePrDraft(
+      typeof body.projectPath === 'string' ? body.projectPath.trim() : '',
+      typeof body.baseBranch === 'string' ? body.baseBranch.trim() : undefined,
+    );
+    res.json(createApiSuccessResponse({ draft }));
+  }));
+
+  router.post('/prs', asyncHandler(async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const pr = await githubIssuesAndPrService.createPullRequest({
+      userId: res.locals.userId,
+      projectPath: typeof body.projectPath === 'string' ? body.projectPath.trim() : '',
+      title: typeof body.title === 'string' ? body.title : '',
+      body: typeof body.body === 'string' ? body.body : '',
+      baseBranch: typeof body.baseBranch === 'string' ? body.baseBranch.trim() : undefined,
+      draft: Boolean(body.draft),
+      autoPush: body.autoPush !== false,
+    });
+    res.status(201).json(createApiSuccessResponse({ pr }));
+  }));
+
+  router.get('/issues', asyncHandler(async (req, res) => {
+    const projectPath = typeof req.query.projectPath === 'string' ? req.query.projectPath.trim() : '';
+    if (!projectPath) throw new AppError('projectPath is required.', { code: 'PROJECT_PATH_REQUIRED', statusCode: 400 });
+    const rawState = typeof req.query.state === 'string' ? req.query.state : 'open';
+    const state = rawState === 'closed' || rawState === 'all' ? rawState : 'open';
+    const issues = await githubIssuesAndPrService.listIssues({
+      userId: res.locals.userId,
+      projectPath,
+      state,
+      label: typeof req.query.label === 'string' ? req.query.label : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+    });
+    res.json(createApiSuccessResponse({ issues }));
+  }));
+
+  router.get('/issues/:issueNumber', asyncHandler(async (req, res) => {
+    const projectPath = typeof req.query.projectPath === 'string' ? req.query.projectPath.trim() : '';
+    if (!projectPath) throw new AppError('projectPath is required.', { code: 'PROJECT_PATH_REQUIRED', statusCode: 400 });
+    const issue = await githubIssuesAndPrService.getIssueDetail({
+      userId: res.locals.userId,
+      projectPath,
+      issueNumber: Number(req.params.issueNumber),
+    });
+    res.json(createApiSuccessResponse({ issue }));
+  }));
+
+  router.post('/issues/:issueNumber/comments', asyncHandler(async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = await githubIssuesAndPrService.commentOnIssue({
+      userId: res.locals.userId,
+      projectPath: typeof body.projectPath === 'string' ? body.projectPath.trim() : '',
+      issueNumber: Number(req.params.issueNumber),
+      body: typeof body.body === 'string' ? body.body : '',
+    });
+    res.status(201).json(createApiSuccessResponse(result));
+  }));
+
+  router.get('/issue-trackers/config', asyncHandler(async (_req, res) => {
+    res.json(createApiSuccessResponse({ config: githubIssuesAndPrService.getExternalTrackerConfig() }));
+  }));
+
+  router.put('/issue-trackers/config', asyncHandler(async (req, res) => {
+    const config = githubIssuesAndPrService.updateExternalTrackerConfig(
+      (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+    );
+    res.json(createApiSuccessResponse({ config }));
+  }));
+
+  router.get('/issue-trackers/:provider/issues', asyncHandler(async (req, res) => {
+    const provider = req.params.provider === 'jira' ? 'jira' : 'linear';
+    const issues = await githubIssuesAndPrService.listExternalIssues(
+      provider,
+      typeof req.query.q === 'string' ? req.query.q : undefined,
+    );
+    res.json(createApiSuccessResponse({ issues }));
   }));
 
   return router;

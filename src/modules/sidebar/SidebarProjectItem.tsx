@@ -7,6 +7,7 @@ import { cn } from '@/shared/utils';
 import type { LLMProvider, MCPServerStatus, Project, ProjectSession, SessionWithProvider, SidebarSessionSelection } from '@/shared/types';
 import { getTaskIndicatorStatus } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import TaskIndicator from '@/modules/sidebar/TaskIndicator';
+import ProjectFavicon from '@/modules/sidebar/ProjectFavicon';
 import SidebarProjectSessions from '@/modules/sidebar/SidebarProjectSessions';
 import { useCompactSidebar } from '@/modules/sidebar/hooks/useCompactSidebar';
 
@@ -225,8 +226,11 @@ function SidebarProjectItem({
                     />
                   ) : (
                     <>
-                      <div className="flex min-w-0 flex-1 items-center justify-between">
-                        <h3 className="truncate text-sm font-normal text-foreground">{project.displayName}</h3>
+                      <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <ProjectFavicon projectId={project.projectId} className="h-3.5 w-3.5" />
+                          <h3 className="truncate text-sm font-normal text-foreground">{project.displayName}</h3>
+                        </div>
                         {tasksEnabled && (
                           <TaskIndicator
                             status={taskStatus}
@@ -366,8 +370,9 @@ function SidebarProjectItem({
                 </div>
               ) : (
                 <div>
-                  <div className="truncate text-sm font-normal text-foreground" title={project.displayName}>
-                    {project.displayName}
+                  <div className="flex min-w-0 items-center gap-1.5" title={project.displayName}>
+                    <ProjectFavicon projectId={project.projectId} className="h-3.5 w-3.5" />
+                    <span className="truncate text-sm font-normal text-foreground">{project.displayName}</span>
                   </div>
                   <div className="text-xs text-muted-foreground">
                     {sessionCountDisplay}

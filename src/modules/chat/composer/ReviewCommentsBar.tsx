@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FileCode2, GitCompare, MessageSquarePlus, X } from 'lucide-react';
+import { FileCode2, GitCompare, MessageSquarePlus, Quote, X } from 'lucide-react';
 
 import type { ReviewCommentItem } from '@/shared/reviewComments';
 
@@ -32,7 +32,7 @@ export default function ReviewCommentsBar({
       <div className="flex items-center justify-between text-[11px] text-muted-foreground">
         <span className="inline-flex items-center gap-1 font-medium text-foreground/80">
           <MessageSquarePlus className="h-3 w-3 text-primary" />
-          已附加 {comments.length} 条代码批注（发送时自动附带上下文）
+          已附加 {comments.length} 条批注 / 引用（发送时自动附带上下文）
         </span>
         {comments.length > 1 && (
           <button
@@ -112,6 +112,8 @@ export default function ReviewCommentsBar({
             >
               {item.source === 'diff' ? (
                 <GitCompare className="h-3.5 w-3.5 shrink-0 text-primary" />
+              ) : item.source === 'assistant' ? (
+                <Quote className="h-3.5 w-3.5 shrink-0 text-violet-500" />
               ) : (
                 <FileCode2 className="h-3.5 w-3.5 shrink-0 text-primary" />
               )}
@@ -121,11 +123,17 @@ export default function ReviewCommentsBar({
                   setEditingId(item.id);
                   setEditingText(item.comment);
                 }}
-                title={`${item.filePath} (${item.rangeLabel})\n${item.comment}\n\n点击编辑批注`}
+                title={
+                  item.source === 'assistant'
+                    ? `引用：${item.excerpt.slice(0, 140)}\n批注：${item.comment}\n\n点击编辑批注`
+                    : `${item.filePath} (${item.rangeLabel})\n${item.comment}\n\n点击编辑批注`
+                }
                 className="flex min-w-0 items-center gap-1.5 text-left"
               >
                 <span className="shrink-0 font-mono text-[11px] font-medium text-primary">
-                  {shortName}:{item.rangeLabel}
+                  {item.source === 'assistant'
+                    ? `引用「${item.excerpt.replace(/\s+/g, ' ').slice(0, 22)}${item.excerpt.length > 22 ? '…' : ''}」`
+                    : `${shortName}:${item.rangeLabel}`}
                 </span>
                 <span className="max-w-[14rem] truncate text-foreground/85">{item.comment}</span>
               </button>

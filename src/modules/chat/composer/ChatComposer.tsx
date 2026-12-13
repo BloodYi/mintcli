@@ -10,7 +10,7 @@ import type {
   RefObject,
   TouchEvent,
 } from 'react';
-import { AlertCircleIcon, CheckCircle2Icon, PaperclipIcon, MessageSquareDashed, MessageSquareIcon, Network, RotateCwIcon, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
+import { AlertCircleIcon, Check, CheckCircle2Icon, Link2, PaperclipIcon, MessageSquareDashed, MessageSquareIcon, Network, RotateCwIcon, Sparkles, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
 
 import { draftSyncStatus, resolveDraftConflict, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
@@ -42,9 +42,12 @@ import ComposerModelMenu from '@/modules/chat/composer/ComposerModelMenu';
 import { MonitorButton } from '@/modules/token-monitor';
 import ComposerPermissionMenu from '@/modules/chat/composer/ComposerPermissionMenu';
 import IdleCompactionChip from '@/modules/chat/composer/IdleCompactionChip';
+import BackgroundCompactionBadge from '@/modules/chat/composer/BackgroundCompactionBadge';
 import MultiModelLaunchPopover from '@/modules/chat/composer/MultiModelLaunchPopover';
 import PromptStashControl from '@/modules/chat/composer/PromptStashControl';
 import ReviewCommentsBar from '@/modules/chat/composer/ReviewCommentsBar';
+import { buildPromptDeepLink } from '@/modules/chat/utils/promptDeepLink';
+import { copyTextToClipboard } from '@/shared/utils';
 import type { ReviewCommentItem } from '@/shared/reviewComments';
 
 type MentionableFile = {
@@ -159,6 +162,9 @@ type ChatComposerProps = {
   delegatedRunningCount?: number;
   delegatedTotalCount?: number;
   onToggleSubagentsDrawer?: () => void;
+  promptSuggestion?: string;
+  onAcceptPromptSuggestion?: () => void;
+  onDismissPromptSuggestion?: () => void;
 };
 
 /**
@@ -265,8 +271,12 @@ export default function ChatComposer({
   delegatedRunningCount = 0,
   delegatedTotalCount = 0,
   onToggleSubagentsDrawer,
+  promptSuggestion = '',
+  onAcceptPromptSuggestion,
+  onDismissPromptSuggestion,
 }: ChatComposerProps) {
   const { t } = useTranslation('chat');
+  const [copiedDeepLink, setCopiedDeepLink] = useState(false);
   const syncStatus = useSyncExternalStore(subscribeToChatDrafts, draftSyncStatus, () => '');
   const fileDropdownRef = useRef<HTMLDivElement | null>(null);
   const selectedFileRef = useRef<HTMLDivElement | null>(null);
@@ -409,13 +419,13 @@ export default function ChatComposer({
   return (
     <div className="chat-composer-shell relative flex-shrink-0 bg-gradient-to-t from-background via-background/95 to-transparent px-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-1 sm:bg-none sm:px-4 sm:pb-4 sm:pt-0 md:px-4 md:pb-6">
       {!hasPendingPermissions && (
-        <div className="pointer-events-none absolute bottom-full left-1/2 z-10 w-[calc(100%-1rem)] max-w-[54.25rem] -translate-x-1/2 translate-y-px bg-transparent sm:w-[calc(100%-2rem)]">
+        <div className="pointer-events-none absolute bottom-full left-1/2 z-10 w-[calc(100%-1rem)] max-w-[var(--mint-chat-max-width,54.25rem)] -translate-x-1/2 translate-y-px bg-transparent sm:w-[calc(100%-2rem)]">
           <ActivityIndicator activity={activity} onAbort={onAbortSession} isInputFocused={isInputFocused} />
         </div>
       )}
 
       {pendingPermissionRequests.length > 0 && (
-        <div className="mx-auto mb-3 max-w-[54.25rem]">
+        <div className="mx-auto mb-3 max-w-[var(--mint-chat-max-width,54.25rem)]">
           <PermissionRequestsBanner
             pendingPermissionRequests={pendingPermissionRequests}
             handlePermissionDecision={handlePermissionDecision}
@@ -432,7 +442,7 @@ export default function ChatComposer({
       />
 
       {isEditingSentMessage && (
-        <div className="mx-auto mb-2 flex max-w-[54.25rem] items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+        <div className="mx-auto mb-2 flex max-w-[var(--mint-chat-max-width,54.25rem)] items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
           <PencilIcon className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
           <span className="min-w-0 flex-1">
             {t('composer.editing.title')}
@@ -465,7 +475,7 @@ export default function ChatComposer({
         />
       )}
 
-      {!hasQuestionPanel && <div className="relative mx-auto max-w-[54.25rem]">
+      {!hasQuestionPanel && <div className="relative mx-auto max-w-[var(--mint-chat-max-width,54.25rem)]">
         {showFileDropdown && filteredFiles.length > 0 && (
           <div
             ref={fileDropdownRef}
@@ -680,6 +690,31 @@ export default function ChatComposer({
             </div>
           )}
 
+          {promptSuggestion && !input.trim() && onAcceptPromptSuggestion && (
+            <div className="flex items-center justify-between gap-2 px-3 pt-1.5 text-xs">
+              <button
+                type="button"
+                onClick={onAcceptPromptSuggestion}
+                title="点击或按 Tab 采纳建议"
+                className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/[0.06] px-2.5 py-0.5 text-left text-[11px] text-foreground/85 transition-colors hover:border-primary/50 hover:bg-primary/10"
+              >
+                <Sparkles className="h-3 w-3 shrink-0 text-primary" />
+                <span className="truncate">{promptSuggestion}</span>
+                <kbd className="hidden shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-[9px] text-muted-foreground sm:inline">Tab</kbd>
+              </button>
+              {onDismissPromptSuggestion && (
+                <button
+                  type="button"
+                  onClick={onDismissPromptSuggestion}
+                  aria-label="忽略建议"
+                  className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <XIcon className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          )}
+
           <input {...getInputProps()} />
 
           {fileErrors.size > 0 && (
@@ -703,7 +738,20 @@ export default function ChatComposer({
               value={input}
               onChange={onInputChange}
               onClick={onTextareaClick}
-              onKeyDown={onTextareaKeyDown}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Tab'
+                  && !event.shiftKey
+                  && !input.trim()
+                  && promptSuggestion
+                  && onAcceptPromptSuggestion
+                ) {
+                  event.preventDefault();
+                  onAcceptPromptSuggestion();
+                  return;
+                }
+                onTextareaKeyDown(event);
+              }}
               onPaste={onTextareaPaste}
               onScroll={(event) => onTextareaScrollSync(event.target as HTMLTextAreaElement)}
               onFocus={() => onInputFocusChange?.(true)}
@@ -757,6 +805,28 @@ export default function ChatComposer({
                 className="hidden sm:flex"
               >
                 <XIcon />
+              </PromptInputButton>
+            )}
+
+            {hasInput && (
+              <PromptInputButton
+                tooltip={{ content: copiedDeepLink ? '已复制 Prompt 分享深链' : '复制可分享 Prompt 深链 URL' }}
+                onClick={() => {
+                  const link = buildPromptDeepLink({
+                    draft: input,
+                    projectId,
+                    provider,
+                    model,
+                  });
+                  void copyTextToClipboard(link).then(() => {
+                    setCopiedDeepLink(true);
+                    window.setTimeout(() => setCopiedDeepLink(false), 1800);
+                  });
+                }}
+                aria-label="复制 Prompt 深链"
+                className="hidden sm:flex"
+              >
+                {copiedDeepLink ? <Check className="h-4 w-4 text-emerald-500" /> : <Link2 className="h-4 w-4" />}
               </PromptInputButton>
             )}
 
@@ -872,6 +942,8 @@ export default function ChatComposer({
               onSelectPermissionMode={onSelectPermissionMode}
               providerLabel={providerLabel}
             />
+
+            <BackgroundCompactionBadge sessionId={sessionId} isLoading={isLoading} />
 
             {onTriggerIdleCompaction && (
               <IdleCompactionChip

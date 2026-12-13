@@ -287,6 +287,21 @@ function resolveDefaultWorkspaceRoot(): string {
  */
 export const WORKSPACES_ROOT = resolveDefaultWorkspaceRoot();
 
+/**
+ * Returns the active primary workspace root, honoring runtime updates to
+ * `process.env.WORKSPACES_ROOT` while falling back to the boot-time default.
+ */
+export function getPrimaryWorkspaceRoot(): string {
+  const explicitRoot = process.env.WORKSPACES_ROOT?.trim();
+  if (explicitRoot) {
+    const normalized = normalizeProjectPath(path.resolve(explicitRoot));
+    if (normalized) {
+      return normalized;
+    }
+  }
+  return WORKSPACES_ROOT;
+}
+
 const COMMON_HOST_WORKSPACE_ROOTS = process.platform === 'win32'
   ? []
   : ['/home', '/mnt', '/srv', '/data', '/workspace', '/workspaces'];
@@ -333,7 +348,8 @@ export function getWorkspaceRootShortcuts(): Array<{ label: string; path: string
     shortcuts.push({ label, path: normalized });
   };
 
-  addShortcut(path.basename(WORKSPACES_ROOT) || WORKSPACES_ROOT, WORKSPACES_ROOT);
+  const primaryRoot = getPrimaryWorkspaceRoot();
+  addShortcut(path.basename(primaryRoot) || primaryRoot, primaryRoot);
   for (const root of getAllowedWorkspaceRoots()) {
     addShortcut(root, root);
     if (root === '/mnt' && isExistingDirectorySync('/mnt/data')) {
@@ -488,10 +504,11 @@ export function normalizeProjectPath(inputPath: string): string {
 export async function validateWorkspacePath(requestedPath: string): Promise<WorkspacePathValidationResult> {
   try {
     const trimmedInput = typeof requestedPath === 'string' ? requestedPath.trim() : '';
+    const primaryRoot = getPrimaryWorkspaceRoot();
     const expandedInput = trimmedInput === '~'
-      ? WORKSPACES_ROOT
+      ? primaryRoot
       : trimmedInput.startsWith('~/') || trimmedInput.startsWith('~\\')
-        ? path.join(WORKSPACES_ROOT, trimmedInput.slice(2))
+        ? path.join(primaryRoot, trimmedInput.slice(2))
         : trimmedInput;
     const normalizedRequestedPath = normalizeProjectPath(expandedInput);
     if (!normalizedRequestedPath) {

@@ -8,6 +8,7 @@ import multer from 'multer';
 import { projectsDb } from '@/modules/database/index.js';
 import { createFileTreeRouter } from '@/modules/file-tree/file-tree.routes.js';
 import { createFileTreeService } from '@/modules/file-tree/file-tree.service.js';
+import { readBinaryPreviewChunk, searchProjectContent } from '@/modules/file-tree/content-search.service.js';
 import type {
   FileTreeFileSystem,
   FileTreeLogger,
@@ -97,6 +98,27 @@ const fileTreeServices = createFileTreeService({
   logger: fileTreeLogger,
 });
 
+const extendedFileTreeServices = {
+  ...fileTreeServices,
+  async searchProjectContent(
+    projectId: string,
+    options: { query: string; caseSensitive?: boolean; regex?: boolean; glob?: string; maxResults?: number },
+  ) {
+    const projectPath = projectsDb.getProjectPathById(projectId);
+    if (!projectPath) {
+      throw new Error(`Project not found: ${projectId}`);
+    }
+    return searchProjectContent(projectPath, options);
+  },
+  async readBinaryPreview(projectId: string, filePath: string, maxBytes?: number) {
+    const projectPath = projectsDb.getProjectPathById(projectId);
+    if (!projectPath) {
+      throw new Error(`Project not found: ${projectId}`);
+    }
+    return readBinaryPreviewChunk(projectPath, filePath, maxBytes);
+  },
+};
+
 const fileUploadMiddleware = multer({
   storage: multer.diskStorage({
     destination: os.tmpdir(),
@@ -115,7 +137,7 @@ const fileUploadMiddleware = multer({
  * browsing, editing, file-management, and upload API under `/api/file-tree`.
  */
 export const fileTreeRoutes = createFileTreeRouter(
-  fileTreeServices,
+  extendedFileTreeServices,
   fileUploadMiddleware,
   {
     maximumFileSizeMegabytes: MAXIMUM_UPLOAD_SIZE_MEGABYTES,

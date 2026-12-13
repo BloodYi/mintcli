@@ -63,7 +63,21 @@ export default defineConfig(({ mode }) => {
           manualChunks: {
             'vendor-react': ['react', 'react/jsx-runtime', 'react-dom', 'react-router-dom'],
             // Keep the JSX runtime in the eager React chunk so editor imports stay lazy.
-            'vendor-xterm': ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-clipboard', '@xterm/addon-webgl']
+            'vendor-xterm': ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-clipboard', '@xterm/addon-webgl'],
+            'vendor-codemirror': [
+              '@uiw/react-codemirror',
+              '@codemirror/lang-css',
+              '@codemirror/lang-html',
+              '@codemirror/lang-javascript',
+              '@codemirror/lang-json',
+              '@codemirror/lang-markdown',
+              '@codemirror/lang-python',
+              '@codemirror/merge',
+              '@codemirror/theme-one-dark',
+              '@replit/codemirror-minimap',
+            ],
+            'vendor-markdown': ['react-markdown', 'remark-gfm', 'remark-math', 'remark-breaks', 'rehype-katex', 'katex'],
+            'vendor-syntax': ['react-syntax-highlighter'],
           }
         }
       }

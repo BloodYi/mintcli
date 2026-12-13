@@ -126,6 +126,7 @@
     "label": "设置",
     "agents": "智能体",
     "appearance": "外观",
+    "ui": "UI 调整",
     "git": "Git",
     "apiTokens": "API 和令牌",
     "voice": "语音",
@@ -194,10 +195,6 @@
       "agyKanagawa": "浮世绘 Kanagawa",
       "agyBauhaus": "包豪斯 Bauhaus",
       "dynamicBadge": "动态",
-      "sakura": "零二 · 樱花",
-      "miku": "初音未来",
-      "rem": "蕾姆",
-      "bewlyBlue": "B 站蓝",
       "sources": "主题来源"
     },
     "companion": {

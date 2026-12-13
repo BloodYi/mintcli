@@ -30,6 +30,7 @@ export type UserPreferences = {
   antigravityPermissions: unknown;
   codeEditorSettings: unknown;
   uiPreferences: unknown;
+  uiAppearance: unknown;
   selectedProvider: string;
 };
 
@@ -71,6 +72,7 @@ const LEGACY_STORAGE_KEYS: Record<UserPreferenceKey, string> = {
   // read by readLegacyCodeEditorSettings instead.
   codeEditorSettings: '',
   uiPreferences: 'uiPreferences',
+  uiAppearance: 'mintcli-ui-appearance',
   selectedProvider: 'selected-provider',
 };
 

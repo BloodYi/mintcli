@@ -1,4 +1,4 @@
-import { FileText, GitBranch, GitCompare, GitFork, GitPullRequest, History, Layers } from 'lucide-react';
+import { CircleDot, FileText, GitBranch, GitCompare, GitFork, GitPullRequest, History, Layers } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { GitPanelView } from '@/shared/types';
@@ -16,6 +16,7 @@ const TABS: TabDef[] = [
   { id: 'changes', labelKey: 'git:tabs.changes', Icon: FileText },
   { id: 'turns', labelKey: 'git:tabs.turns', defaultLabel: '本轮改动', Icon: Layers },
   { id: 'prs', labelKey: 'git:tabs.prs', defaultLabel: 'PR 看护', Icon: GitPullRequest },
+  { id: 'issues', labelKey: 'git:tabs.issues', defaultLabel: 'Issues', Icon: CircleDot },
   { id: 'compare', labelKey: 'git:tabs.compare', Icon: GitCompare },
   { id: 'history', labelKey: 'git:tabs.history', Icon: History },
   { id: 'branches', labelKey: 'git:tabs.branches', Icon: GitBranch },

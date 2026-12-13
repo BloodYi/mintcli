@@ -4,6 +4,7 @@ import { useCredentialsSettings } from '@/modules/settings/hooks/useCredentialsS
 import ApiKeysSection from '@/modules/settings/tabs/api-settings/sections/ApiKeysSection';
 import GithubCredentialsSection from '@/modules/settings/tabs/api-settings/sections/GithubCredentialsSection';
 import LightTextAndCompactionSection from '@/modules/settings/tabs/api-settings/sections/LightTextAndCompactionSection';
+import AutomationRecoveryAndWebhooksSection from '@/modules/settings/tabs/api-settings/sections/AutomationRecoveryAndWebhooksSection';
 import OrchestratorSettingsSection from '@/modules/settings/tabs/api-settings/sections/OrchestratorSettingsSection';
 import AcpAndExternalMcpSection from '@/modules/settings/tabs/api-settings/sections/AcpAndExternalMcpSection';
 import NewApiKeyAlert from '@/modules/settings/tabs/api-settings/sections/NewApiKeyAlert';
@@ -92,6 +93,8 @@ export default function CredentialsSettingsTab() {
       />
 
       <LightTextAndCompactionSection />
+
+      <AutomationRecoveryAndWebhooksSection />
 
       <OrchestratorSettingsSection />
 

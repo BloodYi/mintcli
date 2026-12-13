@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronRight, History, RefreshCw, Search, Sparkles } from 'lucide-react';
+import { AlertTriangle, ChevronRight, EyeOff, FolderTree, History, RefreshCw, RotateCcw, Search, ShieldCheck, Sparkles } from 'lucide-react';
 
 import { api } from '@/shared/api';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import GitDiffViewer from '@/modules/git-panel/GitDiffViewer';
+import DiffFileTree from '@/modules/git-panel/DiffFileTree';
+import { isTestFilePath } from '@/modules/git-panel/utils/isTestFile';
 
 type TurnCheckpointFile = {
   path: string;
@@ -48,8 +50,19 @@ export default function TurnDiffsView({
   const [turnDiffs, setTurnDiffs] = useState<Record<string, string>>({});
   const [expandedFiles, setExpandedFiles] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
+  const [hideTests, setHideTests] = useState(false);
+  const [showFileTree, setShowFileTree] = useState(false);
   const [loadingTurns, setLoadingTurns] = useState(false);
   const [loadingDiff, setLoadingDiff] = useState(false);
+  const [rollbackSafety, setRollbackSafety] = useState<{
+    safe: boolean;
+    level: 'isolated' | 'caution' | 'blocked';
+    isLinkedWorktree: boolean;
+    reasons: string[];
+  } | null>(null);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [rollbackNotice, setRollbackNotice] = useState<string | null>(null);
+  const [rollbackConfirm, setRollbackConfirm] = useState<{ files?: string[] } | null>(null);
 
   const loadTurns = useCallback(async () => {
     if (!projectId || !sessionId) {
@@ -120,15 +133,63 @@ export default function TurnDiffsView({
   );
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
+  const hiddenTestCount = useMemo(
+    () => (activeTurn ? activeTurn.files.filter((f) => isTestFilePath(f.path)).length : 0),
+    [activeTurn],
+  );
   const visibleFiles = useMemo(() => {
     if (!activeTurn) return [];
-    if (!normalizedQuery) return activeTurn.files;
-    return activeTurn.files.filter((file) => {
+    const base = hideTests ? activeTurn.files.filter((f) => !isTestFilePath(f.path)) : activeTurn.files;
+    if (!normalizedQuery) return base;
+    return base.filter((file) => {
       if (file.path.toLowerCase().includes(normalizedQuery)) return true;
       const diffText = turnDiffs[file.path] ?? '';
       return diffText.toLowerCase().includes(normalizedQuery);
     });
-  }, [activeTurn, normalizedQuery, turnDiffs]);
+  }, [activeTurn, hideTests, normalizedQuery, turnDiffs]);
+
+  const requestRollback = useCallback(async (files?: string[]) => {
+    if (!projectId || !selectedTurnId) return;
+    setRollbackNotice(null);
+    try {
+      const res = await api.git.turnRollbackSafety(projectId, selectedTurnId);
+      if (res.ok) {
+        const json = (await res.json()) as {
+          safety?: { safe: boolean; level: 'isolated' | 'caution' | 'blocked'; isLinkedWorktree: boolean; reasons: string[] };
+        };
+        setRollbackSafety(json.safety ?? null);
+      }
+    } catch {
+      setRollbackSafety(null);
+    }
+    setRollbackConfirm({ files });
+  }, [projectId, selectedTurnId]);
+
+  const executeRollback = useCallback(async (force = false) => {
+    if (!projectId || !selectedTurnId || !rollbackConfirm || rollingBack) return;
+    setRollingBack(true);
+    try {
+      const res = await api.git.turnRollback(projectId, selectedTurnId, {
+        files: rollbackConfirm.files,
+        force,
+      });
+      const json = (await res.json()) as {
+        error?: string;
+        restoredFiles?: string[];
+        removedFiles?: string[];
+      };
+      if (!res.ok) {
+        setRollbackNotice(`回滚未执行：${json.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      const count = (json.restoredFiles?.length ?? 0) + (json.removedFiles?.length ?? 0);
+      setRollbackConfirm(null);
+      setRollbackNotice(`已安全回滚 ${count} 个文件，并自动备份回滚前快照。`);
+      void loadTurns();
+    } finally {
+      setRollingBack(false);
+    }
+  }, [loadTurns, projectId, rollbackConfirm, rollingBack, selectedTurnId]);
 
   // Auto-expand matching files during search (like t3code's cross-file diff search).
   useEffect(() => {
@@ -162,6 +223,47 @@ export default function TurnDiffsView({
         </div>
         <button
           type="button"
+          onClick={() => setShowFileTree((prev) => !prev)}
+          title="切换目录树视图"
+          aria-pressed={showFileTree}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors ${
+            showFileTree
+              ? 'border-primary/40 bg-primary/10 text-primary'
+              : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+          }`}
+        >
+          <FolderTree className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">文件树</span>
+        </button>
+        {hiddenTestCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setHideTests((prev) => !prev)}
+            aria-pressed={hideTests}
+            title="隐藏测试与快照文件"
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors ${
+              hideTests
+                ? 'border-primary/40 bg-primary/10 text-primary'
+                : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+            }`}
+          >
+            <EyeOff className="h-3.5 w-3.5" />
+            <span>{hideTests ? `已隐藏 ${hiddenTestCount} 测试` : '隐藏测试'}</span>
+          </button>
+        )}
+        {activeTurn && (
+          <button
+            type="button"
+            onClick={() => void requestRollback()}
+            title="安全回滚此轮改动到执行前状态（会自动拍摄备份快照）"
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-xs font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>安全回滚本轮</span>
+          </button>
+        )}
+        <button
+          type="button"
           onClick={() => void loadTurns()}
           disabled={loadingTurns}
           title="刷新本轮记录"
@@ -171,6 +273,52 @@ export default function TurnDiffsView({
           <span>刷新</span>
         </button>
       </div>
+
+      {rollbackNotice && (
+        <div className="border-b border-primary/25 bg-primary/5 px-3 py-1.5 text-xs text-foreground">
+          {rollbackNotice}
+        </div>
+      )}
+
+      {rollbackConfirm && activeTurn && (
+        <div className="space-y-2 border-b border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs">
+          <div className="flex items-center gap-1.5 font-semibold text-foreground">
+            {rollbackSafety?.safe ? (
+              <ShieldCheck className="h-4 w-4 text-emerald-500" />
+            ) : (
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+            )}
+            <span>
+              确认回滚 Turn #{activeTurn.turnIndex}
+              {rollbackConfirm.files?.length ? `（仅 ${rollbackConfirm.files[0]}）` : `（全部 ${activeTurn.files.length} 个文件）`}
+            </span>
+          </div>
+          {rollbackSafety?.reasons?.length ? (
+            <ul className="list-disc space-y-0.5 pl-5 text-[11px] text-amber-800 dark:text-amber-200">
+              {rollbackSafety.reasons.map((r, i) => <li key={i}>{r}</li>)}
+            </ul>
+          ) : (
+            <p className="text-[11px] text-muted-foreground">独立 Worktree 安全隔离，回滚前会自动保留备份快照，随时可撤销。</p>
+          )}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRollbackConfirm(null)}
+              className="rounded-md border border-border bg-background px-2.5 py-1 text-[11px] hover:bg-muted"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={rollingBack}
+              onClick={() => void executeRollback(rollbackSafety?.level === 'blocked')}
+              className="rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              {rollingBack ? '回滚中…' : rollbackSafety?.level === 'blocked' ? '仍要强制回滚' : '确认回滚'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {turns.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-muted-foreground">
@@ -211,6 +359,17 @@ export default function TurnDiffsView({
               );
             })}
           </div>
+
+          {/* Optional collapsible file tree */}
+          {showFileTree && visibleFiles.length > 0 && (
+            <DiffFileTree
+              entries={visibleFiles.map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions }))}
+              expandedFilePaths={expandedFiles}
+              onSelectFile={(filePath) => {
+                setExpandedFiles((prev) => new Set([...prev, filePath]));
+              }}
+            />
+          )}
 
           {/* Changed files for active turn */}
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -259,6 +418,14 @@ export default function TurnDiffsView({
                           </>
                         )}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => void requestRollback([file.path])}
+                        title="仅回滚此文件到本轮之前"
+                        className="shrink-0 rounded p-1 text-muted-foreground hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-400"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                      </button>
                     </div>
 
                     {expanded && (

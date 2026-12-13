@@ -8,6 +8,8 @@ import { scheduledMessagesService } from '@/modules/scheduled-messages/services/
 import { idleCompactionService } from '@/modules/scheduled-messages/services/idle-compaction.service.js';
 import { goalLoopService } from '@/modules/scheduled-messages/services/goal-loop.service.js';
 import { usageLimitRecoveryService } from '@/modules/scheduled-messages/services/usage-limit-recovery.service.js';
+import { restartContinuationService } from '@/modules/scheduled-messages/services/restart-continuation.service.js';
+import { backgroundCompactionService } from '@/modules/scheduled-messages/services/background-compaction.service.js';
 import { AppError, asyncHandler, createApiSuccessResponse } from '@/shared/utils.js';
 
 type AuthenticatedRequest = Request & { user?: { id?: number | string } };
@@ -141,6 +143,66 @@ router.get('/idle-compaction/session/:sessionId', asyncHandler(async (req: Reque
     providerRuntimeService,
   );
   res.json(createApiSuccessResponse(hint));
+}));
+
+router.get('/restart-continuation/config', asyncHandler(async (_req: Request, res: Response) => {
+  res.json(createApiSuccessResponse(restartContinuationService.getConfig()));
+}));
+
+router.put('/restart-continuation/config', asyncHandler(async (req: Request, res: Response) => {
+  const updated = restartContinuationService.updateConfig((req.body ?? {}) as Record<string, unknown>);
+  res.json(createApiSuccessResponse(updated));
+}));
+
+router.get('/restart-continuation/history', asyncHandler(async (_req: Request, res: Response) => {
+  res.json(createApiSuccessResponse({
+    records: restartContinuationService.listRecent(30),
+    recoverable: restartContinuationService.listRecoverable(),
+  }));
+}));
+
+router.post('/restart-continuation/:sessionId/resume', asyncHandler(async (req: Request, res: Response) => {
+  const record = await restartContinuationService.manualResume(
+    readString(req.params.sessionId, 'sessionId'),
+    readUserId(req),
+  );
+  res.json(createApiSuccessResponse({ record }));
+}));
+
+router.post('/restart-continuation/:sessionId/dismiss', asyncHandler(async (req: Request, res: Response) => {
+  const record = restartContinuationService.dismiss(readString(req.params.sessionId, 'sessionId'));
+  res.json(createApiSuccessResponse({ record }));
+}));
+
+router.get('/background-compaction/config', asyncHandler(async (_req: Request, res: Response) => {
+  res.json(createApiSuccessResponse(backgroundCompactionService.getConfig()));
+}));
+
+router.put('/background-compaction/config', asyncHandler(async (req: Request, res: Response) => {
+  const updated = backgroundCompactionService.updateConfig((req.body ?? {}) as Record<string, unknown>);
+  res.json(createApiSuccessResponse(updated));
+}));
+
+router.get('/background-compaction/session/:sessionId', asyncHandler(async (req: Request, res: Response) => {
+  const compaction = backgroundCompactionService.getSessionState(
+    readString(req.params.sessionId, 'sessionId'),
+  );
+  res.json(createApiSuccessResponse({ compaction }));
+}));
+
+router.post('/background-compaction/session/:sessionId/prepare', asyncHandler(async (req: Request, res: Response) => {
+  const compaction = await backgroundCompactionService.prepareForSession(
+    readString(req.params.sessionId, 'sessionId'),
+  );
+  res.json(createApiSuccessResponse({ compaction }));
+}));
+
+router.post('/background-compaction/session/:sessionId/apply', asyncHandler(async (req: Request, res: Response) => {
+  const compaction = await backgroundCompactionService.applyForSession(
+    readString(req.params.sessionId, 'sessionId'),
+    readUserId(req),
+  );
+  res.json(createApiSuccessResponse({ compaction }));
 }));
 
 router.get('/goals/:sessionId', asyncHandler(async (req: Request, res: Response) => {

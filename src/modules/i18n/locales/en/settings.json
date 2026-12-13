@@ -126,6 +126,7 @@
     "label": "Settings",
     "agents": "Agents",
     "appearance": "Appearance",
+    "ui": "UI Layout",
     "git": "Git",
     "apiTokens": "API & Tokens",
     "voice": "Voice",
@@ -194,10 +195,6 @@
       "agyKanagawa": "Kanagawa Ukiyo-e",
       "agyBauhaus": "Bauhaus Print",
       "dynamicBadge": "Dynamic",
-      "sakura": "Zero Two · Light Sakura",
-      "miku": "Hatsune Miku",
-      "rem": "Rem",
-      "bewlyBlue": "Bilibili Blue",
       "sources": "Theme sources"
     },
     "companion": {

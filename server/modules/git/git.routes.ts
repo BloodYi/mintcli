@@ -13,6 +13,7 @@ import { checkpoint } from './checkpoints.service.js';
 import { deleteLocalBranch } from './git-branch.service.js';
 import { getBranchDiffForFile, listBranchDiffFiles } from './git-branch-diff.service.js';
 import { turnCheckpointsService } from './turn-checkpoints.service.js';
+import { checkSharedCheckoutGuard } from './shared-checkout-guard.service.js';
 import { textGenerationService } from '@/modules/text-generation/index.js';
 
 type GitProcessResult = {
@@ -527,6 +528,67 @@ router.get('/turn-diff', async (req, res) => {
   }
 });
 
+// Shared checkout guard inspection: checks whether an agent run is actively modifying this git checkout.
+router.get('/checkout-guard', async (req, res) => {
+  const project = readQueryString(req.query.project);
+  const ignoreSessionId = readQueryString(req.query.ignoreSessionId) || undefined;
+  if (!project) {
+    return res.status(400).json({ error: 'Project id is required' });
+  }
+  try {
+    const projectPath = await getActualProjectPath(project);
+    const guard = await checkSharedCheckoutGuard(projectPath, ignoreSessionId);
+    res.json(guard);
+  } catch (error) {
+    res.status(500).json({ error: readErrorMessage(error) });
+  }
+});
+
+// Assess rollback safety for a turn checkpoint.
+router.get('/turn-rollback-safety', async (req, res) => {
+  const project = readQueryString(req.query.project);
+  const turnId = readQueryString(req.query.turnId);
+  if (!project || !turnId) {
+    return res.status(400).json({ error: 'project and turnId are required' });
+  }
+  try {
+    const projectPath = await getActualProjectPath(project);
+    const safety = await turnCheckpointsService.assessRollbackSafety(projectPath, turnId);
+    if (!safety) {
+      return res.status(404).json({ error: 'Turn checkpoint not found' });
+    }
+    res.json({ safety });
+  } catch (error) {
+    res.status(500).json({ error: readErrorMessage(error) });
+  }
+});
+
+// Safely roll back files from a captured turn checkpoint (optionally scoped to selected files).
+router.post('/turn-rollback', async (req, res) => {
+  const { project, turnId, files, force = false } = req.body ?? {};
+  if (!project || !turnId) {
+    return res.status(400).json({ error: 'project and turnId are required' });
+  }
+  try {
+    const projectPath = await getActualProjectPath(String(project));
+    const result = await turnCheckpointsService.rollbackTurn(projectPath, String(turnId), {
+      files: Array.isArray(files) ? files.map(String) : undefined,
+      force: Boolean(force),
+    });
+    res.json({ success: true, ...result });
+  } catch (error) {
+    const err = error as Error & { code?: string; statusCode?: number; safety?: unknown };
+    if (err.statusCode === 409) {
+      return res.status(409).json({
+        error: err.message,
+        code: err.code || 'ROLLBACK_BLOCKED_BUSY',
+        safety: err.safety,
+      });
+    }
+    res.status(500).json({ error: readErrorMessage(error) });
+  }
+});
+
 router.get('/status', async (req, res) => {
   const project = readQueryString(req.query.project);
 
@@ -906,7 +968,7 @@ router.post('/unstage', async (req, res) => {
 
 // Revert latest local commit (keeps changes staged)
 router.post('/revert-local-commit', async (req, res) => {
-  const { project } = req.body;
+  const { project, force = false } = req.body;
 
   if (!project) {
     return res.status(400).json({ error: 'Project id is required' });
@@ -915,6 +977,17 @@ router.post('/revert-local-commit', async (req, res) => {
   try {
     const projectPath = await getActualProjectPath(project);
     await validateGitRepository(projectPath);
+
+    if (!force) {
+      const guard = await checkSharedCheckoutGuard(projectPath);
+      if (guard.busy) {
+        return res.status(409).json({
+          error: `当前工作区有正在运行的会话（${guard.activeSessions.map((s) => s.title).join(', ')}），请等待结束、新建 Worktree，或确认强制操作。`,
+          code: 'SHARED_CHECKOUT_BUSY',
+          activeSessions: guard.activeSessions,
+        });
+      }
+    }
 
     try {
       await spawnAsync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: projectPath });
@@ -1101,7 +1174,7 @@ router.get('/branch-diff/file', async (req, res) => {
 
 // Checkout branch
 router.post('/checkout', async (req, res) => {
-  const { project, branch } = req.body;
+  const { project, branch, force = false } = req.body;
 
   if (!project || !branch) {
     return res.status(400).json({ error: 'Project id and branch are required' });
@@ -1109,6 +1182,16 @@ router.post('/checkout', async (req, res) => {
 
   try {
     const projectPath = await getActualProjectPath(project);
+    if (!force) {
+      const guard = await checkSharedCheckoutGuard(projectPath);
+      if (guard.busy) {
+        return res.status(409).json({
+          error: `当前工作区有正在运行的会话（${guard.activeSessions.map((s) => s.title).join(', ')}），切分支会干扰运行中的 Agent。建议使用独立 Worktree 或确认强制切换。`,
+          code: 'SHARED_CHECKOUT_BUSY',
+          activeSessions: guard.activeSessions,
+        });
+      }
+    }
 
     // Checkout the branch
     validateBranchName(branch);
@@ -1123,7 +1206,7 @@ router.post('/checkout', async (req, res) => {
 
 // Create new branch
 router.post('/create-branch', async (req, res) => {
-  const { project, branch } = req.body;
+  const { project, branch, force = false } = req.body;
 
   if (!project || !branch) {
     return res.status(400).json({ error: 'Project id and branch name are required' });
@@ -1131,6 +1214,16 @@ router.post('/create-branch', async (req, res) => {
 
   try {
     const projectPath = await getActualProjectPath(project);
+    if (!force) {
+      const guard = await checkSharedCheckoutGuard(projectPath);
+      if (guard.busy) {
+        return res.status(409).json({
+          error: `当前工作区有正在运行的会话（${guard.activeSessions.map((s) => s.title).join(', ')}），建议先改用 Worktree 新建分支或等待完成。`,
+          code: 'SHARED_CHECKOUT_BUSY',
+          activeSessions: guard.activeSessions,
+        });
+      }
+    }
 
     // Create and checkout new branch
     validateBranchName(branch);
@@ -1601,7 +1694,7 @@ router.post('/fetch', async (req, res) => {
 
 // Pull from remote (fetch + merge using smart remote detection)
 router.post('/pull', async (req, res) => {
-  const { project } = req.body;
+  const { project, force = false } = req.body;
 
   if (!project) {
     return res.status(400).json({ error: 'Project id is required' });
@@ -1610,6 +1703,16 @@ router.post('/pull', async (req, res) => {
   try {
     const projectPath = await getActualProjectPath(project);
     await validateGitRepository(projectPath);
+    if (!force) {
+      const guard = await checkSharedCheckoutGuard(projectPath);
+      if (guard.busy) {
+        return res.status(409).json({
+          error: `当前工作区有正在运行的会话（${guard.activeSessions.map((s) => s.title).join(', ')}），拉取远程改动可能导致冲突。`,
+          code: 'SHARED_CHECKOUT_BUSY',
+          activeSessions: guard.activeSessions,
+        });
+      }
+    }
 
     // Get current branch and its upstream remote
     const branch = await getCurrentBranchName(projectPath);
@@ -1827,7 +1930,7 @@ router.post('/publish', async (req, res) => {
 
 // Discard changes for a specific file
 router.post('/discard', async (req, res) => {
-  const { project, file } = req.body;
+  const { project, file, force = false } = req.body;
 
   if (!project || !file) {
     return res.status(400).json({ error: 'Project id and file path are required' });
@@ -1836,6 +1939,16 @@ router.post('/discard', async (req, res) => {
   try {
     const projectPath = await getActualProjectPath(project);
     await validateGitRepository(projectPath);
+    if (!force) {
+      const guard = await checkSharedCheckoutGuard(projectPath);
+      if (guard.busy) {
+        return res.status(409).json({
+          error: `当前工作区有正在运行的会话（${guard.activeSessions.map((s) => s.title).join(', ')}），丢弃文件修改可能破坏 Agent 的编辑。`,
+          code: 'SHARED_CHECKOUT_BUSY',
+          activeSessions: guard.activeSessions,
+        });
+      }
+    }
     const {
       repositoryRootPath,
       repositoryRelativeFilePath,
@@ -1881,7 +1994,7 @@ router.post('/discard', async (req, res) => {
 
 // Delete untracked file
 router.post('/delete-untracked', async (req, res) => {
-  const { project, file } = req.body;
+  const { project, file, force = false } = req.body;
 
   if (!project || !file) {
     return res.status(400).json({ error: 'Project id and file path are required' });
@@ -1890,6 +2003,16 @@ router.post('/delete-untracked', async (req, res) => {
   try {
     const projectPath = await getActualProjectPath(project);
     await validateGitRepository(projectPath);
+    if (!force) {
+      const guard = await checkSharedCheckoutGuard(projectPath);
+      if (guard.busy) {
+        return res.status(409).json({
+          error: `当前工作区有正在运行的会话（${guard.activeSessions.map((s) => s.title).join(', ')}），删除未跟踪文件可能干扰 Agent。`,
+          code: 'SHARED_CHECKOUT_BUSY',
+          activeSessions: guard.activeSessions,
+        });
+      }
+    }
     const {
       repositoryRootPath,
       repositoryRelativeFilePath,

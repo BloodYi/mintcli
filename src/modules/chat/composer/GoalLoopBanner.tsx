@@ -76,7 +76,7 @@ export default function GoalLoopBanner({ sessionId }: GoalLoopBannerProps) {
   };
 
   return (
-    <div className="mx-auto mb-2 flex max-w-[54.25rem] flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/[0.06] px-3 py-1.5 text-xs">
+    <div className="mx-auto mb-2 flex max-w-[var(--mint-chat-max-width,54.25rem)] flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/[0.06] px-3 py-1.5 text-xs">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {goal.status === 'completed' ? (
           <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />

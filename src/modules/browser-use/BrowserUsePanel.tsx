@@ -29,6 +29,12 @@ import { api, readApiJson, ApiRequestError } from '@/shared/api';
 import { addReviewComment } from '@/shared/reviewComments';
 import type { SettingsMainTab } from '@/shared/types';
 import BrowserSessionSpeech from '@/modules/browser-use/BrowserSessionSpeech';
+import BrowserDeviceToolbar from '@/modules/browser-use/BrowserDeviceToolbar';
+import {
+  startBrowserScreenRecording,
+  type BrowserRecordingResult,
+  type BrowserScreenRecorder,
+} from '@/modules/browser-use/browserRecording';
 import { openFloatingBrowserPreview } from '@/modules/browser-use/floatingPreviewStore';
 
 type BrowserUseStatus = {
@@ -190,6 +196,12 @@ export default function BrowserUsePanel({ isVisible, projectId, onShowSettings }
   const [pickedResult, setPickedResult] = useState<PickedElementResult | null>(null);
   const [annotationNote, setAnnotationNote] = useState('');
   const [annotationToast, setAnnotationToast] = useState<string | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [lastRecording, setLastRecording] = useState<BrowserRecordingResult | null>(null);
+  const [uploadingRecording, setUploadingRecording] = useState(false);
+  const [resizePreview, setResizePreview] = useState<{ width: number; height: number } | null>(null);
+  const recorderRef = useRef<BrowserScreenRecorder | null>(null);
   const refreshRequestRef = useRef<AbortController | null>(null);
 
   const selectedSession = useMemo(
@@ -266,6 +278,158 @@ export default function BrowserUsePanel({ isVisible, projectId, onShowSettings }
     if (!updated) return;
     setSessions((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
   };
+
+  useEffect(() => {
+    if (isRecording && recorderRef.current && selectedSession?.screenshotDataUrl) {
+      recorderRef.current.updateFrame(selectedSession.screenshotDataUrl);
+    }
+  }, [isRecording, selectedSession?.screenshotDataUrl]);
+
+  useEffect(() => {
+    if (!isRecording) return undefined;
+    const timer = window.setInterval(() => {
+      setRecordingSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isRecording]);
+
+  useEffect(() => () => {
+    recorderRef.current?.abort();
+  }, []);
+
+  useEffect(() => () => {
+    if (lastRecording?.url) {
+      URL.revokeObjectURL(lastRecording.url);
+    }
+  }, [lastRecording]);
+
+  const handleApplyViewport = useCallback(async (width: number, height: number, deviceLabel?: string) => {
+    if (!selectedSession || selectedSession.status !== 'ready') return;
+    setIsBusy(true);
+    setError(null);
+    try {
+      const response = await api.browserUse.setViewport(selectedSession.id, { width, height, deviceLabel });
+      const json = await readApiJson<{ data: { session: BrowserUseSession } }>(response);
+      applyUpdatedSession(json.data.session);
+    } catch (err) {
+      setError(localizeApiError(err, 'browserUse.actionFailed', t));
+    } finally {
+      setIsBusy(false);
+    }
+  }, [selectedSession, t]);
+
+  const handleToggleRecording = useCallback(async () => {
+    if (isRecording && recorderRef.current) {
+      try {
+        const result = await recorderRef.current.stop();
+        recorderRef.current = null;
+        setIsRecording(false);
+        setRecordingSeconds(0);
+        setLastRecording((prev) => {
+          if (prev?.url) URL.revokeObjectURL(prev.url);
+          return result;
+        });
+      } catch (err) {
+        recorderRef.current = null;
+        setIsRecording(false);
+        setRecordingSeconds(0);
+        setError(err instanceof Error ? err.message : '录屏停止失败');
+      }
+      return;
+    }
+
+    if (!selectedSession || selectedSession.status !== 'ready') return;
+    try {
+      const rec = startBrowserScreenRecording({
+        width: selectedSession.viewport?.width ?? 1280,
+        height: selectedSession.viewport?.height ?? 800,
+        initialFrameUrl: selectedSession.screenshotDataUrl,
+      });
+      recorderRef.current = rec;
+      setRecordingSeconds(0);
+      setIsRecording(true);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '无法启动浏览器录屏');
+    }
+  }, [isRecording, selectedSession]);
+
+  const handleDownloadRecording = useCallback(() => {
+    if (!lastRecording) return;
+    const anchor = document.createElement('a');
+    anchor.href = lastRecording.url;
+    anchor.download = lastRecording.filename;
+    anchor.click();
+  }, [lastRecording]);
+
+  const handleAttachRecordingToChat = useCallback(async () => {
+    if (!lastRecording || uploadingRecording) return;
+    setUploadingRecording(true);
+    try {
+      const formData = new FormData();
+      formData.append('files', lastRecording.blob, lastRecording.filename);
+      const res = await api.assets.uploadFiles(formData);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as {
+        files?: Array<{ name?: string; path?: string; url?: string; storedName?: string }>;
+        data?: { files?: Array<{ name?: string; path?: string; url?: string; storedName?: string }> };
+      };
+      const uploaded = (json.files ?? json.data?.files ?? [])[0];
+      const fileRef = uploaded?.path || uploaded?.storedName || lastRecording.filename;
+      addReviewComment({
+        projectId: projectId || 'default',
+        source: 'file',
+        filePath: selectedSession?.url || 'browser://recording',
+        rangeLabel: `WebM 录屏 (${lastRecording.durationSec}s)`,
+        startLine: 1,
+        endLine: 1,
+        excerpt: `Browser recording uploaded: ${fileRef} (${Math.round(lastRecording.sizeBytes / 1024)} KB)`,
+        fenceLanguage: 'text',
+        comment: `附上浏览器录屏文件 ${fileRef}，请结合页面回放排查问题。`,
+      });
+      setAnnotationToast('录屏已上传并注入对话批注区');
+      window.setTimeout(() => setAnnotationToast(null), 3000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '上传录屏失败');
+    } finally {
+      setUploadingRecording(false);
+    }
+  }, [lastRecording, projectId, selectedSession?.url, uploadingRecording]);
+
+  const startEdgeResize = useCallback((axis: 'x' | 'y' | 'xy', startEvent: React.MouseEvent) => {
+    if (!selectedSession || selectedSession.status !== 'ready') return;
+    startEvent.preventDefault();
+    startEvent.stopPropagation();
+    const initialW = selectedSession.viewport?.width ?? 1280;
+    const initialH = selectedSession.viewport?.height ?? 800;
+    const startX = startEvent.clientX;
+    const startY = startEvent.clientY;
+    let latestW = initialW;
+    let latestH = initialH;
+    setResizePreview({ width: latestW, height: latestH });
+
+    const onMove = (moveEvent: MouseEvent) => {
+      if (axis === 'x' || axis === 'xy') {
+        latestW = Math.max(320, Math.min(2560, Math.round(initialW + (moveEvent.clientX - startX) * 2)));
+      }
+      if (axis === 'y' || axis === 'xy') {
+        latestH = Math.max(320, Math.min(2000, Math.round(initialH + (moveEvent.clientY - startY) * 2)));
+      }
+      setResizePreview({ width: latestW, height: latestH });
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setResizePreview(null);
+      if (latestW !== initialW || latestH !== initialH) {
+        handleApplyViewport(latestW, latestH, `${latestW}x${latestH}`);
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }, [handleApplyViewport, selectedSession]);
 
   const toggleTakeControl = () => runAction(async () => {
     if (!selectedSession) return;
@@ -600,6 +764,36 @@ export default function BrowserUsePanel({ isVisible, projectId, onShowSettings }
               <div className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white" />
             </div>
           )}
+          {selectedSession.status === 'ready' && !fullscreen && (
+            <>
+              <div
+                role="separator"
+                aria-label="拖拽调整浏览器视口宽度"
+                title="拖拽调整视口宽度"
+                onMouseDown={(e) => startEdgeResize('x', e)}
+                className="absolute -right-2 top-0 bottom-0 w-2 cursor-ew-resize rounded-r bg-white/10 transition-colors hover:bg-primary/60"
+              />
+              <div
+                role="separator"
+                aria-label="拖拽调整浏览器视口高度"
+                title="拖拽调整视口高度"
+                onMouseDown={(e) => startEdgeResize('y', e)}
+                className="absolute -bottom-2 left-0 right-0 h-2 cursor-ns-resize rounded-b bg-white/10 transition-colors hover:bg-primary/60"
+              />
+              <div
+                role="separator"
+                aria-label="拖拽同时调整浏览器视口宽高"
+                title="拖拽调整视口宽高"
+                onMouseDown={(e) => startEdgeResize('xy', e)}
+                className="absolute -right-2 -bottom-2 h-3 w-3 cursor-nwse-resize rounded-br bg-primary/60 hover:bg-primary"
+              />
+            </>
+          )}
+          {resizePreview && (
+            <div className="pointer-events-none absolute bottom-3 right-3 rounded-md bg-black/80 px-2 py-1 font-mono text-xs text-white shadow">
+              {resizePreview.width} × {resizePreview.height}
+            </div>
+          )}
         </div>
       ) : (
         <div className="px-6 text-center">
@@ -811,6 +1005,18 @@ export default function BrowserUsePanel({ isVisible, projectId, onShowSettings }
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </div>
+                <BrowserDeviceToolbar
+                  viewport={selectedSession?.viewport ?? null}
+                  disabled={isBusy || !selectedSession || selectedSession.status !== 'ready'}
+                  onApplyViewport={handleApplyViewport}
+                  isRecording={isRecording}
+                  recordingSeconds={recordingSeconds}
+                  lastRecording={lastRecording}
+                  uploadingRecording={uploadingRecording}
+                  onToggleRecording={() => void handleToggleRecording()}
+                  onDownloadRecording={handleDownloadRecording}
+                  onAttachRecording={() => void handleAttachRecordingToChat()}
+                />
                 {renderBrowserSurface()}
               </div>
             </div>

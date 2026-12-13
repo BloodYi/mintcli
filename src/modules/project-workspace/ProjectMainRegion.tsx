@@ -1,7 +1,8 @@
 import { memo, useCallback } from 'react';
 
 import { useProjectMainState } from '@/modules/project-workspace/context/ProjectsStateContext';
-import type { SessionEstablishedContext, SessionNavigationOptions,ProjectWorkspaceShellProps } from '@/shared/types';
+import type { SessionEstablishedContext, SessionNavigationOptions, ProjectWorkspaceShellProps } from '@/shared/types';
+import { useClosedViewsHistory } from '@/modules/project-workspace/hooks/useClosedViewsHistory';
 import WorkspaceMain from '@/modules/project-workspace/WorkspaceMain';
 
 /** Rendered by ProjectWorkspaceShell to bind this module's project state to WorkspaceMain. */
@@ -49,26 +50,44 @@ function ProjectMainRegion({
     void refreshProjectsSilently();
   }, [refreshProjectsSilently]);
 
+  const { reopenNotice } = useClosedViewsHistory({
+    selectedProject,
+    selectedSession,
+    activeTab,
+    setActiveTab,
+    navigate,
+  });
+
   return (
-    <WorkspaceMain
-      selectedProject={selectedProject}
-      selectedSession={selectedSession}
-      activeTab={activeTab}
-      setActiveTab={setActiveTab}
-      ws={ws}
-      sendMessage={sendMessage}
-      isMobile={isMobile}
-      onMenuClick={handleOpenSidebar}
-      isLoading={isLoadingProjects}
-      onNavigateToSession={handleNavigateToSession}
-      onSessionEstablished={handleSessionEstablished}
-      onShowSettings={openSettings}
-      externalMessageUpdate={externalMessageUpdate}
-      newSessionTrigger={newSessionTrigger}
-      onProjectSelect={handleProjectSelect}
-      onProjectsRefresh={handleProjectsRefresh}
-      onRenameSession={renameSession}
-    />
+    <>
+      <WorkspaceMain
+        selectedProject={selectedProject}
+        selectedSession={selectedSession}
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        ws={ws}
+        sendMessage={sendMessage}
+        isMobile={isMobile}
+        onMenuClick={handleOpenSidebar}
+        isLoading={isLoadingProjects}
+        onNavigateToSession={handleNavigateToSession}
+        onSessionEstablished={handleSessionEstablished}
+        onShowSettings={openSettings}
+        externalMessageUpdate={externalMessageUpdate}
+        newSessionTrigger={newSessionTrigger}
+        onProjectSelect={handleProjectSelect}
+        onProjectsRefresh={handleProjectsRefresh}
+        onRenameSession={renameSession}
+      />
+      {reopenNotice && (
+        <div
+          role="status"
+          className="pointer-events-none fixed bottom-4 right-4 z-[90] rounded-lg border border-border bg-popover px-3 py-1.5 text-xs font-medium text-foreground shadow-lg"
+        >
+          {reopenNotice}
+        </div>
+      )}
+    </>
   );
 }
 

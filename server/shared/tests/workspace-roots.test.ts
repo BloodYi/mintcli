@@ -5,7 +5,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
-const fixtureRoot = await realpath(await mkdtemp(path.join(testDir, 'workspace-roots-fixture-')));
+// `/var/tmp` is explicitly permitted by `isForbiddenSystemPath`, so fixtures stay
+// valid even when the repository itself is checked out under `/opt/mintcli`.
+const fixtureParent = process.platform === 'win32' ? testDir : '/var/tmp';
+const fixtureRoot = await realpath(await mkdtemp(path.join(fixtureParent, 'mintcli-workspace-roots-fixture-')));
 const customRoot = path.join(fixtureRoot, 'workspaces');
 const extraRoot = path.join(fixtureRoot, 'extra-disk');
 await mkdir(customRoot, { recursive: true });

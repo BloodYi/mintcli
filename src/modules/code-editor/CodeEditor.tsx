@@ -21,6 +21,18 @@ import CodeEditorLoadingState from '@/modules/code-editor/CodeEditorLoadingState
 import CodeEditorSurface, { type CodeEditorLineSelection } from '@/modules/code-editor/CodeEditorSurface';
 import CodeEditorBinaryFile from '@/modules/code-editor/CodeEditorBinaryFile';
 import CodeEditorMediaPreview from '@/modules/code-editor/CodeEditorMediaPreview';
+import type { StructuredPreviewMode } from '@/modules/code-editor/CodeEditorSurface';
+
+const LARGE_TEXT_BYTE_THRESHOLD = 500_000;
+const LARGE_TEXT_LINE_THRESHOLD = 6_000;
+
+function detectStructuredPreviewMode(fileName: string): StructuredPreviewMode {
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
+  if (ext === 'csv' || ext === 'tsv') return 'table';
+  if (ext === 'ipynb') return 'notebook';
+  if (ext === 'mmd' || ext === 'mermaid') return 'mermaid';
+  return null;
+}
 
 type CodeEditorProps = {
   file: CodeEditorFile;
@@ -50,11 +62,21 @@ export default function CodeEditor({
   const paletteOps = usePaletteOps();
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showDiff, setShowDiff] = useState(Boolean(file.diffInfo));
+  const structuredPreviewKind = useMemo(() => detectStructuredPreviewMode(file.name), [file.name]);
   const [markdownPreview, setMarkdownPreview] = useState(false);
+  const [structuredPreviewEnabled, setStructuredPreviewEnabled] = useState(
+    () => Boolean(detectStructuredPreviewMode(file.name)) && !file.diffInfo,
+  );
+  const [forceFullEditor, setForceFullEditor] = useState(false);
   const [lineSelection, setLineSelection] = useState<CodeEditorLineSelection | null>(null);
   const [commentOpen, setCommentOpen] = useState(false);
   const [commentDraft, setCommentDraft] = useState('');
   const [commentNotice, setCommentNotice] = useState(false);
+
+  useEffect(() => {
+    setStructuredPreviewEnabled(Boolean(detectStructuredPreviewMode(file.name)) && !file.diffInfo);
+    setForceFullEditor(false);
+  }, [file.diffInfo, file.name, file.path]);
 
   // The code editor follows the app-wide theme; it has no theme of its own.
   const { isDarkMode } = useTheme();
@@ -132,6 +154,31 @@ export default function CodeEditor({
     const extension = file.name.split('.').pop()?.toLowerCase();
     return extension === 'html' || extension === 'htm';
   }, [file.name]);
+
+  const isLargeTextFile = useMemo(() => {
+    if (file.diffInfo || isMarkdownFile || structuredPreviewKind) return false;
+    if (content.length >= LARGE_TEXT_BYTE_THRESHOLD) return true;
+    let lines = 1;
+    for (let i = 0; i < content.length; i += 1) {
+      if (content.charCodeAt(i) === 10) {
+        lines += 1;
+        if (lines >= LARGE_TEXT_LINE_THRESHOLD) return true;
+      }
+    }
+    return false;
+  }, [content, file.diffInfo, isMarkdownFile, structuredPreviewKind]);
+
+  const activePreviewActive = isMarkdownFile
+    ? markdownPreview
+    : Boolean(structuredPreviewKind && structuredPreviewEnabled);
+
+  const handleTogglePreview = useCallback(() => {
+    if (isMarkdownFile) {
+      setMarkdownPreview((previous) => !previous);
+    } else if (structuredPreviewKind) {
+      setStructuredPreviewEnabled((previous) => !previous);
+    }
+  }, [isMarkdownFile, structuredPreviewKind]);
 
   const openHtmlPreview = useCallback(() => {
     const previewWindow = window.open('', '_blank');
@@ -267,15 +314,17 @@ export default function CodeEditor({
     );
   }
 
-  // Binary file display
+  // Binary file display with interactive Hex + ASCII preview
   if (isBinary) {
     return (
       <CodeEditorBinaryFile
         file={file}
+        projectId={fileProjectId}
         isSidebar={isSidebar}
         isFullscreen={isFullscreen}
         onClose={requestClose}
         onToggleFullscreen={() => setIsFullscreen((previous) => !previous)}
+        onDownload={handleDownload}
         title={t('binaryFile.title', 'Binary File')}
         message={t('binaryFile.message', 'The file "{{fileName}}" cannot be displayed in the text editor because it is a binary file.', { fileName: file.name })}
       />
@@ -301,13 +350,13 @@ export default function CodeEditor({
             file={file}
             isSidebar={isSidebar}
             isFullscreen={isFullscreen}
-            isMarkdownFile={isMarkdownFile}
+            isMarkdownFile={isMarkdownFile || Boolean(structuredPreviewKind)}
             isHtmlPreviewFile={isHtmlPreviewFile}
-            markdownPreview={markdownPreview}
+            markdownPreview={activePreviewActive}
             saving={saving}
             saveSuccess={saveSuccess}
             hasUnsavedChanges={hasUnsavedChanges}
-            onToggleMarkdownPreview={() => setMarkdownPreview((previous) => !previous)}
+            onToggleMarkdownPreview={handleTogglePreview}
             onOpenHtmlPreview={openHtmlPreview}
             onOpenSettings={() => paletteOps.openSettings('appearance')}
             onDownload={handleDownload}
@@ -342,9 +391,13 @@ export default function CodeEditor({
           <div className="flex-1 overflow-hidden">
             <CodeEditorSurface
               content={content}
+              fileName={file.name}
               onChange={setContent}
               markdownPreview={markdownPreview}
               isMarkdownFile={isMarkdownFile}
+              structuredPreviewMode={structuredPreviewEnabled ? structuredPreviewKind : null}
+              isLargeTextMode={isLargeTextFile && !forceFullEditor}
+              onSwitchToFullEditor={() => setForceFullEditor(true)}
               isDarkMode={isDarkMode}
               fontSize={fontSize}
               showLineNumbers={showLineNumbers}
@@ -354,7 +407,7 @@ export default function CodeEditor({
             />
           </div>
 
-          {fileProjectId && (lineSelection || commentOpen || commentNotice) && !markdownPreview && (
+          {fileProjectId && (lineSelection || commentOpen || commentNotice) && !activePreviewActive && !(isLargeTextFile && !forceFullEditor) && (
             <div className="border-t border-border bg-muted/30 px-3 py-1.5 text-xs">
               {commentOpen && lineSelection ? (
                 <div className="space-y-1.5">

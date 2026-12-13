@@ -1,4 +1,4 @@
-import { ListChecks, ChevronDown, ChevronLeft, ChevronRight, SlidersHorizontal, SquarePen } from 'lucide-react';
+import { ListChecks, ChevronDown, ChevronLeft, ChevronRight, Search, SlidersHorizontal, SquarePen } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -11,6 +11,7 @@ import WorkspacePluginsMenu from '@/modules/project-workspace/WorkspacePluginsMe
 import WorkspaceTabs from '@/modules/project-workspace/WorkspaceTabs';
 import WorkspaceTitle from '@/modules/project-workspace/WorkspaceTitle';
 import ProjectPortsAndScriptsPopover from '@/modules/project-workspace/ProjectPortsAndScriptsPopover';
+import HostResourcesPopover from '@/modules/project-workspace/HostResourcesPopover';
 
 const WorkspaceCenter = lazy(() => import('@/modules/project-workspace/WorkspaceCenter'));
 
@@ -35,6 +36,7 @@ type WorkspaceHeaderProps = {
   mobileControlsOpen?: boolean;
   onStartNewSession?: () => void;
   onOpenPlugins?: () => void;
+  onOpenContentSearch?: () => void;
   /** Desktop only: receives the header element the chat's account switcher portals into. */
   onDesktopAccountSlotChange?: (element: HTMLDivElement | null) => void;
   /** Persists a new title for a session; resolves false when the backend refuses it. */
@@ -59,6 +61,7 @@ export default function WorkspaceHeader({
   mobileControlsOpen = false,
   onStartNewSession,
   onOpenPlugins,
+  onOpenContentSearch,
   onNotifications,
   onDesktopAccountSlotChange,
   onRenameSession,
@@ -337,6 +340,18 @@ export default function WorkspaceHeader({
             )}
           </div>
 
+          {onOpenContentSearch && (
+            <button
+              type="button"
+              onClick={onOpenContentSearch}
+              title="全项目代码全文搜索 (Ctrl/Cmd+Shift+F)"
+              aria-label="全项目代码全文搜索"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background/90 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:inline-flex"
+            >
+              <Search className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <HostResourcesPopover project={selectedProject} />
           <ProjectPortsAndScriptsPopover project={selectedProject} />
           {onOpenPlugins && (
             <WorkspacePluginsMenu activeTab={activeTab} setActiveTab={setActiveTab} onOpenPlugins={onOpenPlugins} />
