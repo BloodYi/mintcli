@@ -56,7 +56,7 @@ async function runRipgrepSearch(
     '--max-filesize',
     '2M',
     '--max-count',
-    '25',
+    String(options.maxResults + 1),
   ];
   if (!options.caseSensitive) args.push('-i');
   if (!options.regex) args.push('-F');
@@ -106,21 +106,24 @@ async function runRipgrepSearch(
         };
       };
       if (event.type !== 'match' || !event.data?.path?.text) continue;
+      if (matches.length === options.maxResults) {
+        truncated = true;
+        break;
+      }
       const absPath = path.resolve(projectPath, event.data.path.text);
       const relPath = path.relative(projectPath, absPath).replace(/\\/g, '/');
       const firstSub = event.data.submatches?.[0];
+      // Ripgrep offsets count UTF-8 bytes. The editor indexes UTF-16 code units.
+      const lineText = event.data.lines?.text ?? '';
+      const prefix = Buffer.from(lineText).subarray(0, firstSub?.start ?? 0);
       matches.push({
         filePath: absPath,
         relativePath: relPath,
         line: event.data.line_number || 1,
-        column: (firstSub?.start ?? 0) + 1,
-        lineText: (event.data.lines?.text || '').replace(/\r?\n$/, '').slice(0, 360),
+        column: prefix.toString().length + 1,
+        lineText: lineText.replace(/\r?\n$/, '').slice(0, 360),
         matchText: (firstSub?.match?.text || options.query).slice(0, 120),
       });
-      if (matches.length >= options.maxResults) {
-        truncated = true;
-        break;
-      }
     } catch {
       // Skip malformed line.
     }
@@ -141,9 +144,23 @@ async function runNodeFallbackSearch(
     query: string;
     caseSensitive: boolean;
     regex: boolean;
+    glob?: string;
     maxResults: number;
   },
 ): Promise<ContentSearchResult> {
+  const patterns = options.glob?.split(',').map(part => part.trim()).filter(Boolean) ?? [];
+  const includeByDefault = patterns.every(pattern => pattern.startsWith('!'));
+  function acceptsFile(relativePath: string): boolean {
+    let accepted = includeByDefault;
+    // As with ripgrep, later glob rules override earlier matches.
+    for (const pattern of patterns) {
+      const exclude = pattern.startsWith('!');
+      const glob = exclude ? pattern.slice(1) : pattern;
+      const target = glob.includes('/') ? relativePath : path.posix.basename(relativePath);
+      if (path.posix.matchesGlob(target, glob.replace(/^\//, ''))) accepted = !exclude;
+    }
+    return accepted;
+  }
   const matcher = options.regex
     ? new RegExp(options.query, options.caseSensitive ? 'g' : 'gi')
     : null;
@@ -161,6 +178,8 @@ async function runNodeFallbackSearch(
       if (entry.isDirectory()) {
         await walk(fullPath, depth + 1);
       } else if (entry.isFile()) {
+        const relativePath = path.relative(projectPath, fullPath).split(path.sep).join('/');
+        if (!acceptsFile(relativePath)) continue;
         const stat = await fs.stat(fullPath).catch(() => null);
         if (!stat || stat.size > 512 * 1024) continue;
         const content = await fs.readFile(fullPath, 'utf8').catch(() => '');
@@ -185,18 +204,18 @@ async function runNodeFallbackSearch(
             }
           }
           if (col >= 0) {
+            if (matches.length === options.maxResults) {
+              truncated = true;
+              return;
+            }
             matches.push({
               filePath: fullPath,
-              relativePath: path.relative(projectPath, fullPath).replace(/\\/g, '/'),
+              relativePath,
               line: idx + 1,
               column: col + 1,
               lineText: lineText.replace(/\r$/, '').slice(0, 360),
               matchText: matchedText.slice(0, 120),
             });
-            if (matches.length >= options.maxResults) {
-              truncated = true;
-              return;
-            }
           }
         }
       }
@@ -232,7 +251,7 @@ export async function searchProjectContent(
     caseSensitive: Boolean(options.caseSensitive),
     regex: Boolean(options.regex),
     glob: options.glob?.trim() || undefined,
-    maxResults: Math.min(300, Math.max(1, options.maxResults || 150)),
+    maxResults: Math.min(300, Math.max(1, Math.floor(options.maxResults || 150))),
   };
   if (normalized.regex) {
     try {

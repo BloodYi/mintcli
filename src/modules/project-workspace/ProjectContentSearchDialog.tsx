@@ -29,10 +29,10 @@ type ProjectContentSearchDialogProps = {
   onOpenMatch: (filePath: string, line: number) => void;
 };
 
-function highlightSegment(lineText: string, matchText: string) {
+function highlightSegment({ lineText, matchText, column }: ContentSearchMatch) {
   if (!matchText) return lineText;
-  const idx = lineText.toLowerCase().indexOf(matchText.toLowerCase());
-  if (idx < 0) return lineText;
+  const idx = column - 1;
+  if (idx < 0 || !lineText.startsWith(matchText, idx)) return lineText;
   return (
     <>
       {lineText.slice(0, idx)}
@@ -54,61 +54,64 @@ export default function ProjectContentSearchDialog({
   const [glob, setGlob] = useState('');
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [regex, setRegex] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<ContentSearchResponse | null>(null);
+  // Each request owns its response, including when a project is reopened.
+  const projectId = project?.projectId;
+  const request = useMemo(() => {
+    const q = query.trim();
+    if (!open || !projectId || !q) return null;
+    return {
+      projectId,
+      params: { q, caseSensitive, regex, glob: glob.trim() || undefined, limit: 150 },
+    };
+  }, [caseSensitive, glob, open, projectId, query, regex]);
+  // Pair the settled data with its request so Enter cannot open stale matches.
+  const [response, setResponse] = useState<{
+    request: NonNullable<typeof request>;
+    result?: ContentSearchResponse;
+    error?: string;
+  } | null>(null);
+  const current = response?.request === request ? response : null;
+  const loading = Boolean(request && !current);
+  const result = current?.result;
+  const error = current?.error;
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
         inputRef.current?.focus();
         inputRef.current?.select();
       }, 15);
+      return () => window.clearTimeout(timer);
     }
   }, [open]);
 
   useEffect(() => {
-    if (!open || !project?.projectId) return undefined;
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setResult(null);
-      setError(null);
-      setLoading(false);
-      return undefined;
-    }
-
+    if (!request) return undefined;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      setLoading(true);
-      setError(null);
       void api
         .searchProjectContent(
-          project.projectId,
-          { q: trimmed, caseSensitive, regex, glob: glob.trim() || undefined, limit: 150 },
+          request.projectId,
+          request.params,
           { signal: controller.signal },
         )
         .then(async (res) => {
           const json = (await res.json().catch(() => null)) as
             | (ContentSearchResponse & { error?: string })
             | null;
-          if (!res.ok) {
+          if (!res.ok || !json) {
             throw new Error(json?.error || `HTTP ${res.status}`);
           }
-          if (!controller.signal.aborted && json) {
-            setResult(json);
+          if (!controller.signal.aborted) {
+            setResponse({ request, result: json });
             setSelectedIndex(0);
           }
         })
         .catch((err) => {
           if (!controller.signal.aborted) {
-            setError(err instanceof Error ? err.message : '搜索失败');
-          }
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) {
-            setLoading(false);
+            setResponse({ request, error: err instanceof Error ? err.message : '搜索失败' });
           }
         });
     }, 220);
@@ -117,7 +120,7 @@ export default function ProjectContentSearchDialog({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [caseSensitive, glob, open, project?.projectId, query, regex]);
+  }, [request]);
 
   const flatMatches = useMemo(() => result?.matches ?? [], [result]);
 
@@ -134,6 +137,7 @@ export default function ProjectContentSearchDialog({
   useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onClose();
@@ -277,14 +281,14 @@ export default function ProjectContentSearchDialog({
                         className={`flex w-full items-baseline gap-2.5 px-2.5 py-1.5 text-left font-mono text-[11px] transition-colors ${
                           flatIdx === selectedIndex
                             ? 'bg-primary/15 text-foreground'
-                            : 'hover:bg-accent/50 text-muted-foreground'
+                            : 'text-muted-foreground hover:bg-accent/50'
                         }`}
                       >
                         <span className="w-10 shrink-0 text-right text-[10px] text-primary">
                           L{match.line}
                         </span>
                         <span className="min-w-0 flex-1 truncate text-foreground">
-                          {highlightSegment(match.lineText.trim(), match.matchText)}
+                          {highlightSegment(match)}
                         </span>
                       </button>
                     ))}

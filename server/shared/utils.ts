@@ -188,6 +188,7 @@ export const FORBIDDEN_WORKSPACE_PATHS = [
   '/lib64',
   '/opt',
   '/tmp',
+  os.tmpdir(),
   '/run',
   // Windows
   'C:\\Windows',
@@ -987,12 +988,15 @@ async function hasGitMarker(dirPath: string): Promise<boolean> {
  * folders when resolving repository/project skills. Use this helper when a
  * provider needs the topmost `.git` marker instead of only the nearest one, so
  * monorepos and nested package folders discover shared root-level skills once.
+ * For projects inside the home directory, stop before global user skills can
+ * be mislabeled as project skills by an enclosing checkout.
  */
 export async function findTopmostGitRoot(startPath: string): Promise<string | null> {
   let currentPath = path.resolve(startPath);
   let topmostGitRoot: string | null = null;
+  const home = path.resolve(os.homedir());
 
-  while (true) {
+  while (currentPath !== home) {
     if (await hasGitMarker(currentPath)) {
       topmostGitRoot = currentPath;
     }

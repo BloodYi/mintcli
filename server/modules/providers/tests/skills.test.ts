@@ -340,6 +340,8 @@ test('providerSkillsService lists claude user, project, and enabled plugin skill
  */
 test('providerSkillsService lists codex repository, user, and system skills', { concurrency: false }, async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-skills-codex-'));
+  // A dotfiles repository must not override the nested project's skills.
+  await fs.mkdir(path.join(tempRoot, '.git'));
   const repoRoot = path.join(tempRoot, 'repo');
   const workspacePath = path.join(repoRoot, 'packages', 'app');
   await fs.mkdir(path.join(repoRoot, '.git'), { recursive: true });
@@ -406,6 +408,8 @@ test('providerSkillsService lists codex repository, user, and system skills', { 
  */
 test('providerSkillsService lists opencode project and user compatibility skills', { concurrency: false }, async () => {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'llm-skills-opencode-'));
+  // A dotfiles repository must not override the nested project's skills.
+  await fs.mkdir(path.join(tempRoot, '.git'));
   const repoRoot = path.join(tempRoot, 'repo');
   const workspacePath = path.join(repoRoot, 'packages', 'app');
   await fs.mkdir(path.join(repoRoot, '.git'), { recursive: true });
