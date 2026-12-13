@@ -65,7 +65,7 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
 
   const request = async (method: string, target: string, body?: unknown, signal?: AbortSignal, contentType?: string): Promise<Response> => {
     if (!target.startsWith('/api/') || target.includes('..') || target.includes('\\')
-      || !/^\/api\/(?:accounts(?:\/(?:add|switch|[^/?]+(?:\/verification)?))?|acp-info|inspect-route|quota|models|chat|upload|download|fs|agy-fast\/(?:status|check-update|update|config)|think-translate\/(?:config|translate)|conversations(?:\/search|\/[^/?]+(?:\/(?:messages|activate|pin|recall))?)?|turns\/[^/?]+(?:\/(?:events|stop|messages))?)(?:\?[^#]*)?$/.test(target)) {
+      || !/^\/api\/(?:accounts(?:\/(?:add|switch|[^/?]+(?:\/(?:verification|quota))?))?|acp-info|inspect-route|quota|models|chat|upload|download|fs|agy-fast\/(?:status|check-update|update|config)|think-translate\/(?:config|translate)|conversations(?:\/search|\/[^/?]+(?:\/(?:messages|activate|pin|recall))?)?|turns\/[^/?]+(?:\/(?:events|stop|messages))?)(?:\?[^#]*)?$/.test(target)) {
       throw new AppError('不支持的 Antigravity 操作。', { code: 'INVALID_ANTIGRAVITY_PATH', statusCode: 400 });
     }
     try {
@@ -111,12 +111,20 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
         return request('POST', '/api/chat', body, signal);
       });
     },
-    quotaForAccount(id: string, force: boolean) {
-      return serial(async () => {
-        const listing = await request('GET', '/api/accounts');
-        const accounts = (await listing.json() as { accounts: { id: string; active: boolean }[] }).accounts;
-        if (!accounts.some(item => item.id === id && item.active)) throw new AppError('请先切换到这个 agy 账号，再刷新额度。', { code: 'AGY_QUOTA_ACCOUNT_MISMATCH', statusCode: 409 });
-        return request('GET', '/api/quota?force=' + force);
+    async quotaForAccount(id: string, force: boolean, options?: { includeCredits?: boolean }) {
+      if (typeof id !== 'string' || !id || id.length > 256 || /[\\/\u0000-\u001f]/.test(id)) {
+        throw new AppError('请选择已保存的 Antigravity 账号。', { code: 'INVALID_ANTIGRAVITY_ACCOUNT', statusCode: 400 });
+      }
+      const query = '?force=' + Boolean(force) + (options?.includeCredits === false ? '&credits=false' : '');
+      const response = await request('GET', '/api/accounts/' + encodeURIComponent(id) + '/quota' + query);
+      if (!response.ok) return response;
+      const body = await response.json() as Record<string, unknown>;
+      if (typeof body.account_id === 'string' && body.account_id && body.account_id !== id) {
+        throw new AppError('返回的 agy 账号额度与请求账号不匹配，请稍后重试。', { code: 'AGY_QUOTA_ACCOUNT_MISMATCH', statusCode: 409 });
+      }
+      return new Response(JSON.stringify(body), {
+        status: response.status,
+        headers: { 'Content-Type': 'application/json' },
       });
     },
   };

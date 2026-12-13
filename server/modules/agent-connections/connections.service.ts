@@ -12,6 +12,10 @@ import type { AnyRecord, LLMProvider } from '@/shared/types.js';
 
 import { cliAccounts } from './cli-accounts.service.js';
 import { entitlementCheck } from './entitlement-check.service.js';
+import { accountQuotasDb as quotaStore } from '@/modules/database/index.js';
+
+const QUOTA_FRESH_TTL_MS = 5 * 60_000;
+const QUOTA_FAIL_BACKOFF_MS = 60_000;
 const selectionFile = () => path.join(process.env.AGENT_CONNECTIONS_ROOT || path.join(os.homedir(), 'unified'), 'selection.json');
 function savedSelection(): string { try { return JSON.parse(fs.readFileSync(selectionFile(), 'utf8')).activeId || ''; } catch { return ''; } }
 function remember(id: string) { fs.mkdirSync(path.dirname(selectionFile()), { recursive: true, mode: 0o700 }); const temp = selectionFile() + '.tmp'; fs.writeFileSync(temp, JSON.stringify({ activeId: id }), { mode: 0o600 }); fs.renameSync(temp, selectionFile()); }
@@ -78,6 +82,27 @@ async function catalog(force = false) {
 
 /** Used by authenticated routes to keep account selection and quotas outside transport handlers. */
 const warned = new Map<string, number>();
+const quotaLastErrors = new Map<string, string>();
+const quotaFailedAt = new Map<string, number>();
+let activeSummaryRefresh: {
+  promise: Promise<void>;
+  force: boolean;
+  done: number;
+  total: number;
+} | null = null;
+
+async function runWithConcurrency<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  if (!items.length) return;
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const current = items[cursor++];
+      await fn(current);
+    }
+  });
+  await Promise.all(workers);
+}
+
 export const agentConnectionsService = {
   catalog,
   async select(id: string, sessionId?: string) {
@@ -92,27 +117,185 @@ export const agentConnectionsService = {
     else await selectAccount();
     return catalog();
   },
-  async quota(id: string, force: boolean, userId?: number) {
+  async quota(id: string, force: boolean, userId?: number, options?: { includeCredits?: boolean; bypassSavedCache?: boolean }) {
     const { provider, account, api } = parse(id);
     if (provider === 'cursor' || provider === 'opencode') return cliAccounts.quota(provider, force);
-    let value: AnyRecord;
-    if (api || provider === 'codex') value = await connectionService.quota(account);
-    else if (provider === 'claude') value = await claudeAccounts.quota(account, force);
-    else {
-      const quota = await nativeJson(await antigravityBridge.quotaForAccount(account, force));
-      value = antigravityQuotaSnapshot({ timestamp: quota.timestamp, quotas: quota.quotas });
+    if (api) return { ...(await connectionService.quota(account, force)), connectionId: id };
+
+    const saved = quotaStore.get(id);
+    if (!force && !options?.bypassSavedCache && saved && Date.now() - saved.checkedAt < QUOTA_FRESH_TTL_MS) {
+      return { ...saved, connectionId: id, cached: true, stale: false };
     }
-    if (userId && Array.isArray(value.windows)) {
+
+    let value: AnyRecord | null = null;
+    let fetchErrorReason = '';
+    try {
+      if (provider === 'codex') value = await connectionService.quota(account, force);
+      else if (provider === 'claude') value = await claudeAccounts.quota(account, force);
+      else {
+        const quota = await nativeJson(await antigravityBridge.quotaForAccount(account, force, { includeCredits: options?.includeCredits }));
+        value = antigravityQuotaSnapshot({ timestamp: quota.timestamp, quotas: quota.quotas });
+      }
+    } catch (error) {
+      fetchErrorReason = error instanceof Error ? error.message : '暂时无法读取额度';
+      if (saved) {
+        quotaLastErrors.set(id, fetchErrorReason);
+        quotaFailedAt.set(id, Date.now());
+        return { ...saved, connectionId: id, cached: true, stale: true, reason: `${fetchErrorReason}（显示上次保存的额度）` };
+      }
+      throw error;
+    }
+
+    const hasValidWindows = value?.status === 'available' && Array.isArray(value.windows) && value.windows.length > 0;
+    if (hasValidWindows) {
+      if (!value.stale) {
+        quotaStore.save(id, provider, value);
+        quotaLastErrors.delete(id);
+        quotaFailedAt.delete(id);
+      }
+    } else if (saved) {
+      const reason = typeof value?.reason === 'string' && value.reason ? value.reason : '暂时无法刷新，显示上次保存的额度';
+      quotaLastErrors.set(id, reason);
+      quotaFailedAt.set(id, Date.now());
+      return { ...saved, connectionId: id, cached: true, stale: true, reason };
+    } else if (typeof value?.reason === 'string' && value.reason) {
+      quotaLastErrors.set(id, value.reason);
+      quotaFailedAt.set(id, Date.now());
+    }
+
+    if (userId && Array.isArray(value?.windows)) {
       const remaining = Math.min(...value.windows.map(w => typeof w.remainingPercent === 'number' ? w.remainingPercent : Infinity));
       const key = userId + ':' + id;
       if (remaining > 15 && Number.isFinite(remaining)) warned.delete(key);
       if (remaining <= 15 && Date.now() - (warned.get(key) ?? 0) >= 6 * 3600000) {
         try {
           notifyWorkspaceReminder(userId, provider, null, '账号最低剩余额度 ' + remaining + '%，请查看任务中心', 'quota:' + id);
-          warned.set(key,Date.now());
+          warned.set(key, Date.now());
         } catch { /* Quota reads must work even when a channel fails. */ }
       }
     }
     return { ...value, connectionId: id };
+  },
+  async quotasSummary(refresh = false, userId?: number) {
+    const cat = await catalog(false);
+    const saved = quotaStore.getAll();
+    const now = Date.now();
+    const eligible = cat.connections.filter(
+      item => item.authorized && !item.verification?.blocked && ['chatgpt', 'claude', 'antigravity'].includes(item.kind),
+    );
+
+    const targets = refresh
+      ? eligible
+      : eligible.filter(item => {
+          const entry = saved.get(item.id);
+          const stale = !entry || (now - entry.checkedAt >= QUOTA_FRESH_TTL_MS);
+          if (!stale) return false;
+          const lastFail = quotaFailedAt.get(item.id) ?? 0;
+          return now - lastFail >= QUOTA_FAIL_BACKOFF_MS;
+        });
+
+    const shouldStartRefresh = targets.length > 0 && (!activeSummaryRefresh || (refresh && !activeSummaryRefresh.force));
+    if (shouldStartRefresh) {
+      if (refresh) {
+        for (const item of targets) {
+          quotaLastErrors.delete(item.id);
+          quotaFailedAt.delete(item.id);
+        }
+      }
+      const state = {
+        promise: Promise.resolve(),
+        force: refresh,
+        done: 0,
+        total: targets.length,
+      };
+      const byProvider = {
+        antigravity: targets.filter(item => item.kind === 'antigravity'),
+        chatgpt: targets.filter(item => item.kind === 'chatgpt'),
+        claude: targets.filter(item => item.kind === 'claude'),
+      };
+      const refreshOne = async (item: (typeof targets)[number]) => {
+        try {
+          await agentConnectionsService.quota(item.id, refresh, userId, {
+            includeCredits: false,
+            bypassSavedCache: true,
+          });
+        } catch (error) {
+          quotaLastErrors.set(item.id, error instanceof Error ? error.message : '读取失败');
+          quotaFailedAt.set(item.id, Date.now());
+        } finally {
+          state.done += 1;
+        }
+      };
+      state.promise = Promise.all([
+        runWithConcurrency(byProvider.antigravity, 3, refreshOne),
+        runWithConcurrency(byProvider.chatgpt, 2, refreshOne),
+        runWithConcurrency(byProvider.claude, 2, refreshOne),
+      ]).then(() => undefined).finally(() => {
+        if (activeSummaryRefresh === state) activeSummaryRefresh = null;
+      });
+      activeSummaryRefresh = state;
+    }
+
+    const quotas: Record<string, AnyRecord> = {};
+    for (const item of cat.connections) {
+      const entry = saved.get(item.id);
+      const lastError = quotaLastErrors.get(item.id);
+      if (entry) {
+        quotas[item.id] = {
+          ...entry,
+          connectionId: item.id,
+          cached: true,
+          stale: (now - entry.checkedAt >= QUOTA_FRESH_TTL_MS) || Boolean(lastError),
+          ...(lastError ? { reason: lastError } : {}),
+        };
+      } else if (lastError) {
+        quotas[item.id] = {
+          connectionId: item.id,
+          status: 'unavailable',
+          windows: [],
+          checkedAt: quotaFailedAt.get(item.id) || now,
+          reason: lastError,
+        };
+      } else if (item.kind === 'api') {
+        quotas[item.id] = {
+          connectionId: item.id,
+          status: 'unavailable',
+          windows: [],
+          reason: '第三方 API 暂不提供余额接口',
+        };
+      } else if (item.kind === 'cursor' || item.kind === 'opencode') {
+        quotas[item.id] = {
+          connectionId: item.id,
+          status: 'unavailable',
+          windows: [],
+          reason: '当前 CLI 未提供可读取的剩余额度',
+        };
+      } else if (!item.authorized) {
+        quotas[item.id] = {
+          connectionId: item.id,
+          status: 'unavailable',
+          windows: [],
+          reason: '账号尚未授权',
+        };
+      } else if (item.verification?.blocked) {
+        quotas[item.id] = {
+          connectionId: item.id,
+          status: 'unavailable',
+          windows: [],
+          reason: item.verification.message || '账号需要验证后才能读取额度',
+        };
+      }
+    }
+
+    return {
+      connections: cat.connections,
+      quotas,
+      warning: cat.warning || '',
+      refreshing: Boolean(activeSummaryRefresh),
+      progress: activeSummaryRefresh
+        ? { done: activeSummaryRefresh.done, total: activeSummaryRefresh.total }
+        : { done: eligible.length, total: eligible.length },
+      checkedAt: now,
+    };
   },
 };

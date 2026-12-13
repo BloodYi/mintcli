@@ -159,6 +159,13 @@ Codex generation speed excludes post-response local tool waits via `token_usage_
 - Adopted from upstream's Tokscale 4.24 update (#1794): older Antigravity route and placeholder IDs are priced as their upstream Gemini 4 names, e.g. `gemini-pro-orchestrator` → `gemini-4-carbon` and `gemini-flash-worker-agy` → `gemini-4-hydrogen`. This only affects price lookup; history, reply evidence and model rows keep the reported label. The alias applies only when the label has no catalog price of its own, also after removing effort suffixes. Unlisted route IDs stay 未计价. The cost hover and pricing note mark alias-priced rows.
 - Not applicable to the web adapter: Antigravity quota through `agy usage --json` (mintcli reads AGY quota through its own bridge), incremental Tokscale sync, quota history and proxy settings for quota probes, Devin/Volcengine/Alibaba/MiniMax/WorkBuddy provider changes, Edge Dock, Notch, widgets, desktop appearance, the website and CI.
 
+### 0.109.0 `2d2062ff` / mintcli adapter 1.28.0
+
+- Rebuilt the MIT session-detail parser from the official v0.109.0 tag (covers v0.107.0, v0.108.0 and v0.109.0; full commit `2d2062ffa11dd8c5b7609eac2f61283a55380fa2`).
+- Adopted parser fix from upstream #1985 (`e2f460eb`): `parseCodexTranscript` now skips repeated Codex `token_count` usage records sharing the same timestamp, cumulative totals and per-turn counters while preserving subsequent turns with identical usage and retaining pending tool calls for the next valid turn.
+- `vendor/provenance.json` `inputs` refreshed from the esbuild metafile (now 47 entries after upstream `sessionDetail.js` added local Antigravity session detail helpers). All exported parser functions match 0.106.0; parity verified across all live Codex (35) and Claude (2) transcripts. The upstream MIT LICENSE is byte-identical.
+- Not applicable to the web adapter: Electron Edge Dock / macOS & Windows tray & widget updates, Hub/iCloud sync workers, desktop subscriptions/icon customization, Orca ACP / Qoder / Grok / OpenCode Go desktop limit collectors, Claude Cowork desktop titles, and desktop packaging/CI changes.
+
 To regenerate the offline price snapshot, download the catalog and run from the mintcli root:
 
 ```sh

@@ -430,7 +430,10 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
         return readOnlyPath;
       }
 
-      const workspacePath = await resolvePathUnderRoots(targetPath, [dependencies.workspace.rootPath]);
+      const workspacePath = await resolvePathUnderRoots(
+        targetPath,
+        dependencies.workspace.allowedRoots ?? [dependencies.workspace.rootPath],
+      );
       if (workspacePath) {
         return workspacePath;
       }
@@ -494,7 +497,10 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
           ]
         : directories;
 
-      return { path: resolvedPath, suggestions };
+      const roots = dependencies.workspace.getRootShortcuts?.();
+      return roots && roots.length > 0
+        ? { path: resolvedPath, suggestions, roots }
+        : { path: resolvedPath, suggestions };
     },
 
     async createWorkspaceFolder(folderPath) {

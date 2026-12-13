@@ -326,7 +326,7 @@
     "title": "Select Folder",
     "hideHidden": "Hide hidden folders",
     "showHidden": "Show hidden folders",
-    "createNew": "Create new folder",
+    "createNew": "New folder",
     "newFolderPlaceholder": "New folder name",
     "create": "Create",
     "loadFailed": "Failed to load folders",
@@ -334,7 +334,10 @@
     "noSubfolders": "No subfolders found",
     "select": "Select",
     "pathLabel": "Path:",
-    "useThisFolder": "Use this folder"
+    "useThisFolder": "Use this folder",
+    "quickLocations": "Quick locations:",
+    "goToPlaceholder": "Enter a directory path and press Enter",
+    "go": "Go"
   },
   "misc": {
     "errorTitle": "Something went wrong",
@@ -351,6 +354,7 @@
     "showToken": "Show token",
     "unknownProvider": "Unknown",
     "browseFolders": "Browse folders",
+    "chooseLocation": "Choose location",
     "closeLoginModal": "Close login modal",
     "pluginLoadFailed": "Plugin failed to load: {{error}}"
   },

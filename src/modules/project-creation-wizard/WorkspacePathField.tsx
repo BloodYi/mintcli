@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FolderOpen } from 'lucide-react';
+import { FolderOpen, MapPin } from 'lucide-react';
 
 import { Button, Input } from '@/shared/ui';
 import { browseFilesystemFolders } from '@/modules/project-creation-wizard/utils/workspaceApi';
@@ -26,6 +26,25 @@ export default function WorkspacePathField({
   const [pathSuggestions, setPathSuggestions] = useState<FolderSuggestion[]>([]);
   const [showPathDropdown, setShowPathDropdown] = useState(false);
   const [showFolderBrowser, setShowFolderBrowser] = useState(false);
+  const [browserStartPath, setBrowserStartPath] = useState<string | undefined>(undefined);
+  const [defaultRoot, setDefaultRoot] = useState('');
+  const [rootShortcuts, setRootShortcuts] = useState<Array<{ label: string; path: string }>>([]);
+
+  useEffect(() => {
+    let active = true;
+    void browseFilesystemFolders('~')
+      .then((result) => {
+        if (!active) return;
+        if (result.path) setDefaultRoot(result.path);
+        if (result.roots.length > 0) setRootShortcuts(result.roots);
+      })
+      .catch(() => {
+        // Optional bootstrap hint; manual path entry and explicit browsing still work.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (value.trim().length <= 2) {
@@ -75,12 +94,18 @@ export default function WorkspacePathField({
     (selectedPath: string, advanceToConfirm: boolean) => {
       onChange(selectedPath);
       setShowFolderBrowser(false);
+      setBrowserStartPath(undefined);
       if (advanceToConfirm) {
         onAdvanceToConfirm();
       }
     },
     [onAdvanceToConfirm, onChange],
   );
+
+  const openBrowserAt = useCallback((startPath?: string) => {
+    setBrowserStartPath(startPath);
+    setShowFolderBrowser(true);
+  }, []);
 
   return (
     <>
@@ -90,7 +115,7 @@ export default function WorkspacePathField({
             type="text"
             value={value}
             onChange={(event) => onChange(event.target.value)}
-            placeholder="/path/to/project/workspace"
+            placeholder={defaultRoot ? `${defaultRoot}/my-project` : '/path/to/project/workspace'}
             className="w-full"
             disabled={disabled}
           />
@@ -100,6 +125,7 @@ export default function WorkspacePathField({
               {pathSuggestions.map((suggestion) => (
                 <button
                   key={suggestion.path}
+                  type="button"
                   onClick={() => handleSuggestionSelect(suggestion)}
                   className="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700"
                 >
@@ -114,19 +140,45 @@ export default function WorkspacePathField({
         <Button
           type="button"
           variant="outline"
-          onClick={() => setShowFolderBrowser(true)}
-          className="px-3"
+          onClick={() => openBrowserAt(value.trim() || defaultRoot || '~')}
+          className="shrink-0 gap-1.5 px-3"
           title={t('common:misc.browseFolders')}
           disabled={disabled}
         >
           <FolderOpen className="h-4 w-4" />
+          <span className="text-xs sm:text-sm">{t('common:misc.chooseLocation', '选择位置')}</span>
         </Button>
       </div>
 
+      {rootShortcuts.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
+            <MapPin className="h-3 w-3" />
+            {t('folderBrowser.quickLocations', '快捷位置：')}
+          </span>
+          {rootShortcuts.map((root) => (
+            <button
+              key={root.path}
+              type="button"
+              disabled={disabled}
+              onClick={() => openBrowserAt(root.path)}
+              className="rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 font-mono text-gray-700 transition-colors hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900/60 dark:text-gray-300 dark:hover:border-blue-500 dark:hover:bg-blue-900/30 dark:hover:text-blue-300"
+              title={root.path}
+            >
+              {root.path}
+            </button>
+          ))}
+        </div>
+      )}
+
       <FolderBrowserModal
         isOpen={showFolderBrowser}
+        initialPath={browserStartPath}
         autoAdvanceOnSelect={false}
-        onClose={() => setShowFolderBrowser(false)}
+        onClose={() => {
+          setShowFolderBrowser(false);
+          setBrowserStartPath(undefined);
+        }}
         onFolderSelected={handleFolderSelected}
       />
     </>

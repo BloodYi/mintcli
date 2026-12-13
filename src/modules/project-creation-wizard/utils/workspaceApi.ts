@@ -6,9 +6,15 @@ type CredentialsResponse = {
   error?: string;
 };
 
+type WorkspaceRootShortcut = {
+  label: string;
+  path: string;
+};
+
 type BrowseFilesystemResponse = {
   path?: string;
   suggestions?: FolderSuggestion[];
+  roots?: WorkspaceRootShortcut[];
   error?: string;
 };
 
@@ -119,6 +125,7 @@ export const browseFilesystemFolders = async (pathToBrowse: string) => {
   return {
     path: data.path || pathToBrowse,
     suggestions: (data.suggestions || []) as FolderSuggestion[],
+    roots: Array.isArray(data.roots) ? data.roots : [],
   };
 };
 

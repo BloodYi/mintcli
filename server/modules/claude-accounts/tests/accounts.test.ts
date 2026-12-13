@@ -195,6 +195,12 @@ test('Claude quota reads the official usage endpoint, caches it briefly and keep
     assert.equal(stale.windows.length, 2);
     assert.ok(stale.reason);
     assert.equal(usageCalls, 3);
+    // HTTP 429 rate limits fail fast without spawning interactive CLI `/usage` or hammering official API twice.
+    status = 429;
+    const rateLimited = await claudeAccounts.quota(account.id, true);
+    assert.equal(rateLimited.windows.length, 2);
+    assert.match(String(rateLimited.reason), /限流/);
+    assert.equal(usageCalls, 4);
   } finally {
     globalThis.fetch = original.fetch;
     for (const [key, value] of Object.entries(original)) if (key !== 'fetch') { if (value === undefined) delete process.env[key]; else process.env[key] = value as string; }

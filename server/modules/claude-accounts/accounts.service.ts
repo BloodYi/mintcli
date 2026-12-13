@@ -1,4 +1,5 @@
 import { egressEnvironment, egressFetch } from '@/modules/egress/index.js';
+import { accountQuotasDb as quotaStore } from '@/modules/database/index.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -124,6 +125,8 @@ const busy = new Map<string, number>();
 const quotas = new Map<string, AnyRecord>();
 const logins = new Map<string, { process: pty.IPty; url?: string; status: string; timer: ReturnType<typeof setTimeout> }>();
 const quotaJobs = new Map<string, Promise<AnyRecord>>();
+const quotaRateLimitedUntil = new Map<string, number>();
+const CLAUDE_RATE_LIMIT_BACKOFF_MS = 60_000;
 const identityJobs = new Map<string, Promise<void>>();
 const identityRetryAt = new Map<string, number>();
 const IDENTITY_RETRY_MS = 120_000;
@@ -515,7 +518,7 @@ export const claudeAccounts = {
     this.cancelLogin(id);
     const store = read(); store.accounts = store.accounts.filter(item => item.id !== id);
     if (store.activeId === id) store.activeId = store.accounts[0]?.id || '';
-    write(store); quotas.delete(id);
+    write(store); quotas.delete(id); quotaStore.remove('claude:' + id);
     // Profiles remain recoverable on disk; removing an entry never deletes shared conversations.
     return this.list();
   },
@@ -570,13 +573,21 @@ export const claudeAccounts = {
     const previous = quotas.get(id);
     const kept = (previous?.windows || []).filter((value: AnyRecord) => !updates.some(update => update.bucket === value.bucket));
     // Keep the official snapshot's age so the next poll still refreshes the windows an event did not report.
-    quotas.set(id, { status: 'available', checkedAt: previous?.checkedAt || Date.now(), source: previous?.source || 'Claude 原生运行事件', windows: [...kept, ...updates] });
+    const nextSnapshot = { status: 'available', checkedAt: previous?.checkedAt || Date.now(), source: previous?.source || 'Claude 原生运行事件', windows: [...kept, ...updates] };
+    quotas.set(id, nextSnapshot);
+    quotaStore.save('claude:' + id, 'claude', nextSnapshot);
   },
   async quota(id: string, force = false): Promise<AnyRecord> {
     const account = resolve(id);
     if (!publicAccount(account).authorized) return { status: 'unavailable', windows: [], reason: '请先登录 Claude 账号' };
-    const cached = quotas.get(account.id);
+    const persisted = quotaStore.get('claude:' + account.id);
+    const cached = quotas.get(account.id) ?? (persisted?.windows?.length ? persisted : undefined);
     if (!force && cached?.windows?.length && Date.now() - Number(cached.checkedAt || 0) < QUOTA_TTL_MS) return cached;
+    if (!force && (quotaRateLimitedUntil.get(account.id) ?? 0) > Date.now()) {
+      return cached?.windows?.length
+        ? { ...cached, stale: true, reason: 'Claude 官方接口限流，显示上次保存的额度' }
+        : { status: 'unavailable', windows: [], checkedAt: Date.now(), reason: 'Claude 官方接口限流，请稍后刷新' };
+    }
     if (quotaJobs.has(account.id)) return quotaJobs.get(account.id)!;
     const job = (async (): Promise<AnyRecord> => {
       const official = async () => {
@@ -585,14 +596,28 @@ export const claudeAccounts = {
         return { status: 'available', windows, checkedAt: Date.now(), source: 'Claude 官方用量' };
       };
       let value: AnyRecord | null = null;
-      try { value = await official(); }
-      catch {
-        // An expired access token or an unreadable reply: the native CLI renews authorization while it reads /usage.
-        const native = await nativeUsage(account.id);
-        try { value = await official(); } catch { value = native.windows.length ? native : null; }
-        if (!value) value = cached?.windows?.length ? { ...cached, reason: native.reason || '暂时无法刷新，显示上次读取的额度' } : native;
+      try {
+        value = await official();
+        quotaRateLimitedUntil.delete(account.id);
+      } catch (error) {
+        const errorCode = error instanceof AppError ? error.code : '';
+        if (errorCode === 'CLAUDE_RESET_RATE_LIMITED') {
+          // A 429 rate limit cannot be cured by spawning an interactive CLI `/usage` PTY (which hangs 20s hitting the same limit).
+          quotaRateLimitedUntil.set(account.id, Date.now() + CLAUDE_RATE_LIMIT_BACKOFF_MS);
+          value = cached?.windows?.length
+            ? { ...cached, stale: true, reason: 'Claude 官方接口限流，显示上次保存的额度' }
+            : { status: 'unavailable', windows: [], checkedAt: Date.now(), reason: 'Claude 官方接口限流，请稍后刷新' };
+        } else {
+          // An expired access token or an unreadable reply: the native CLI renews authorization while it reads /usage.
+          const native = await nativeUsage(account.id);
+          try { value = await official(); } catch { value = native.windows.length ? native : null; }
+          if (!value) value = cached?.windows?.length ? { ...cached, stale: true, reason: native.reason || '暂时无法刷新，显示上次读取的额度' } : native;
+        }
       }
-      if (value.windows.length && value.status === 'available') quotas.set(account.id, value);
+      if (value.windows.length && value.status === 'available') {
+        quotas.set(account.id, value);
+        if (!value.stale) quotaStore.save('claude:' + account.id, 'claude', value);
+      }
       return value;
     })().finally(() => quotaJobs.delete(account.id));
     quotaJobs.set(account.id, job); return job;
@@ -612,7 +637,10 @@ export const claudeAccounts = {
       body: JSON.stringify({ program: RESET_PROGRAM, grant_id: grantId, request_id: requestId }),
     });
     const result = typeof body.result === 'string' && RESET_RESULTS.includes(body.result) ? body.result : 'unavailable';
-    if (result === 'reset') quotas.delete(account.id);
+    if (result === 'reset') {
+      quotas.delete(account.id);
+      quotaStore.remove('claude:' + account.id);
+    }
     return {
       accountId: account.id,
       result,

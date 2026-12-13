@@ -3376,8 +3376,13 @@ _quota_cache: dict[str, Any] = {
     "retry_at": 0.0,
 }
 _quota_lock = asyncio.Lock()
+_account_quota_cache: dict[str, dict[str, Any]] = {}
+_account_quota_locks: dict[str, asyncio.Lock] = {}
+_account_quota_sem: asyncio.Semaphore | None = None
+_quota_disk_lock = threading.Lock()
 QUOTA_TIMEOUT_SECONDS = 25.0
 QUOTA_RETRY_SECONDS = 15.0
+ACCOUNT_QUOTA_CACHE_TTL_SECONDS = 300.0
 
 
 def _decode_id_token(id_token: str | None) -> dict:
@@ -3965,6 +3970,65 @@ def _save_new_account(token_data: dict | str, alias: str | None = None, switch_n
     }
 
 
+def _quotas_cache_file() -> Path:
+    return ACCOUNTS_DIR.parent / "account_quotas.json"
+
+
+def _load_quota_disk_cache() -> dict[str, dict[str, Any]]:
+    cache_file = _quotas_cache_file()
+    with _quota_disk_lock:
+        if not cache_file.exists():
+            return {}
+        try:
+            data = json.loads(cache_file.read_text())
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+
+def _save_quota_disk_entry(account_id: str, entry: dict[str, Any]) -> None:
+    if not account_id:
+        return
+    cache_file = _quotas_cache_file()
+    with _quota_disk_lock:
+        cache: dict[str, Any] = {}
+        if cache_file.exists():
+            try:
+                loaded = json.loads(cache_file.read_text())
+                if isinstance(loaded, dict):
+                    cache = loaded
+            except Exception:
+                cache = {}
+        cache[account_id] = entry
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cache, indent=2, ensure_ascii=False) + "\n")
+            tmp.chmod(0o600)
+            tmp.replace(cache_file)
+        except Exception as exc:
+            logger.warning("Failed to save account quota cache: %s", exc)
+
+
+def _remove_quota_disk_entry(account_id: str) -> None:
+    _account_quota_cache.pop(account_id, None)
+    _account_quota_locks.pop(account_id, None)
+    cache_file = _quotas_cache_file()
+    with _quota_disk_lock:
+        if not cache_file.exists():
+            return
+        try:
+            loaded = json.loads(cache_file.read_text())
+            if isinstance(loaded, dict) and account_id in loaded:
+                loaded.pop(account_id, None)
+                tmp = cache_file.with_suffix(".tmp")
+                tmp.write_text(json.dumps(loaded, indent=2, ensure_ascii=False) + "\n")
+                tmp.chmod(0o600)
+                tmp.replace(cache_file)
+        except Exception:
+            pass
+
+
 def _delete_stored_account(account_id: str) -> dict:
     target_file = _resolve_account_file(account_id)
     if not target_file or not target_file.exists():
@@ -3986,21 +4050,22 @@ def _delete_stored_account(account_id: str) -> dict:
 
     target_file.unlink(missing_ok=True)
     _remove_tier_cache_entry(target_file.stem)
+    _remove_quota_disk_entry(target_file.stem)
     return {"ok": True, "message": "账号已删除"}
 
 
 def _parse_usage_output(usage_text: str) -> list[dict]:
     pattern = re.compile(
-        r"^\s*(.+?)(?:\t+|\s{2,})((?:(?:Weekly|Five Hour|Daily)\s+Limit\s+Remaining|Gemini 4 Argon Weekly Limit))(?:\t+|\s+)(\d+)%(?:\t+|\s+)(.+)$",
+        r"^[ \t]*(.+?)(?:\t+|[ ]{2,})((?:(?:Weekly|Five Hour|Daily)\s+Limit\s+Remaining|Gemini 4 Argon Weekly Limit))(?:\t+|[ ]+)(\d+)%(?:[ \t]+([^\r\n]*))?[ \t]*$",
         re.M,
     )
     items: list[dict] = []
     for match in pattern.finditer(usage_text):
-        m_name, l_type, pct_str, resets_at = match.groups()
+        m_name, l_type, pct_str, resets_raw = match.groups()
         m_name = m_name.strip()
         l_type = l_type.strip()
         pct = int(pct_str)
-        resets_at = resets_at.strip()
+        resets_at = (resets_raw or "").strip()
 
         is_5h = "Five Hour" in l_type
         is_weekly = "Weekly" in l_type
@@ -4109,14 +4174,150 @@ async def _fetch_quota_from_agy(force: bool = False) -> dict:
         _quota_cache["data"] = data
         _quota_cache["timestamp"] = now
         _quota_cache["retry_at"] = 0.0
+        active_id = _active_account_id()
+        if active_id and quotas:
+            entry = {**data, "account_id": active_id}
+            _account_quota_cache[active_id] = {"data": entry, "timestamp": now, "retry_at": 0.0}
+            _save_quota_disk_entry(active_id, entry)
+        res = dict(data)
+        res["cached"] = False
+        return res
+
+
+async def _fetch_quota_for_account(account_id: str, force: bool = False, include_credits: bool = True) -> dict:
+    """Measure one stored Antigravity account in its isolated HOME without switching the active account."""
+    global _account_quota_sem
+    target_file = _resolve_account_file(account_id)
+    if not target_file or not target_file.exists():
+        raise HTTPException(status_code=404, detail=f"账号 '{account_id}' 不存在")
+    canonical_id = target_file.stem
+    try:
+        token_data = json.loads(target_file.read_text())
+        account_email = _get_token_account_info(token_data).get("email") or canonical_id
+    except Exception:
+        account_email = canonical_id
+
+    lock = _account_quota_locks.setdefault(canonical_id, asyncio.Lock())
+    async with lock:
+        now = time.time()
+        slot = _account_quota_cache.get(canonical_id)
+        if slot is None:
+            disk_entry = _load_quota_disk_cache().get(canonical_id)
+            if isinstance(disk_entry, dict) and isinstance(disk_entry.get("quotas"), list) and disk_entry.get("timestamp"):
+                slot = {"data": disk_entry, "timestamp": float(disk_entry["timestamp"]), "retry_at": 0.0}
+                _account_quota_cache[canonical_id] = slot
+            else:
+                slot = {"data": None, "timestamp": 0.0, "retry_at": 0.0}
+                _account_quota_cache[canonical_id] = slot
+
+        if not force and slot.get("data") and (now - float(slot.get("timestamp") or 0.0) < ACCOUNT_QUOTA_CACHE_TTL_SECONDS):
+            res = dict(slot["data"])
+            res["account_id"] = canonical_id
+            res["cached"] = True
+            return res
+
+        retry_delay = float(slot.get("retry_at") or 0.0) - time.monotonic()
+        if retry_delay > 0:
+            raise HTTPException(
+                status_code=int(slot.get("error_status") or 504),
+                detail=str(slot.get("error_detail") or "获取额度暂时不可用，请稍后刷新重试"),
+                headers={"Retry-After": str(max(1, int(retry_delay + 0.999)))},
+            )
+
+        if _account_quota_sem is None:
+            _account_quota_sem = asyncio.Semaphore(3)
+
+        async with _account_quota_sem:
+            proc_usage = proc_credits = None
+            try:
+                env = _agy_environment(account_id=canonical_id)
+                proc_usage = await asyncio.create_subprocess_exec(
+                    AGY_BIN, "-p=/usage",
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(SCRATCH),
+                    env=env,
+                    start_new_session=os.name == "posix",
+                )
+                if include_credits:
+                    proc_credits = await asyncio.create_subprocess_exec(
+                        AGY_BIN, "-p=/credits",
+                        stdin=asyncio.subprocess.DEVNULL,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        cwd=str(SCRATCH),
+                        env=env,
+                        start_new_session=os.name == "posix",
+                    )
+                    (out_usage, _), (out_credits, _) = await asyncio.wait_for(
+                        asyncio.gather(proc_usage.communicate(), proc_credits.communicate()),
+                        timeout=QUOTA_TIMEOUT_SECONDS,
+                    )
+                else:
+                    out_usage, _ = await asyncio.wait_for(
+                        proc_usage.communicate(),
+                        timeout=QUOTA_TIMEOUT_SECONDS,
+                    )
+                    out_credits = b""
+            except asyncio.TimeoutError:
+                logger.warning("agy usage timed out for account %s", canonical_id)
+                slot.update(
+                    retry_at=time.monotonic() + QUOTA_RETRY_SECONDS,
+                    error_status=504,
+                    error_detail="获取额度超时，请稍后刷新重试",
+                )
+                raise HTTPException(status_code=504, detail="获取额度超时，请稍后刷新重试")
+            except HTTPException:
+                raise
+            except Exception as exc:
+                logger.error("Error executing agy usage for %s: %s", canonical_id, exc)
+                slot.update(
+                    retry_at=time.monotonic() + QUOTA_RETRY_SECONDS,
+                    error_status=500,
+                    error_detail="获取额度失败，请稍后重试",
+                )
+                raise HTTPException(status_code=500, detail=f"获取额度失败: {exc}")
+            finally:
+                await asyncio.gather(reap_cli_process(proc_usage), reap_cli_process(proc_credits))
+
+        usage_text = out_usage.decode("utf-8", errors="replace")
+        credits_text = out_credits.decode("utf-8", errors="replace")
+        quotas = _parse_usage_output(usage_text)
+        credits_val = _parse_credits_output(credits_text) if include_credits else int((slot.get("data") or {}).get("credits") or 0)
+        measured_at = time.time()
+        data = {
+            "ok": True,
+            "account_id": canonical_id,
+            "email": account_email,
+            "quotas": quotas,
+            "credits": credits_val,
+            "timestamp": measured_at,
+        }
+        if quotas:
+            slot["data"] = data
+            slot["timestamp"] = measured_at
+            slot["retry_at"] = 0.0
+            _save_quota_disk_entry(canonical_id, data)
+            if _active_account_id() == canonical_id:
+                _quota_cache["data"] = data
+                _quota_cache["timestamp"] = measured_at
+                _quota_cache["retry_at"] = 0.0
         res = dict(data)
         res["cached"] = False
         return res
 
 
 @app.get("/api/quota")
-async def get_quota_ep(force: bool = False) -> dict:
+async def get_quota_ep(force: bool = False, account_id: str | None = None, credits: bool = True) -> dict:
+    if account_id:
+        return await _fetch_quota_for_account(account_id=account_id, force=force, include_credits=credits)
     return await _fetch_quota_from_agy(force=force)
+
+
+@app.get("/api/accounts/{account_id}/quota")
+async def get_account_quota_ep(account_id: str, force: bool = False, credits: bool = True) -> dict:
+    return await _fetch_quota_for_account(account_id=account_id, force=force, include_credits=credits)
 
 
 @app.get("/api/accounts")

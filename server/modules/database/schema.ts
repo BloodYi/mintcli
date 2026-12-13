@@ -326,6 +326,21 @@ CREATE TABLE IF NOT EXISTS monitor_lifetime_usage (
     unpriced INTEGER NOT NULL
 );
 
+-- Persisted per-account quota snapshots so Total Quota opens immediately across restarts.
+CREATE TABLE IF NOT EXISTS account_quota_snapshots (
+    connection_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    status TEXT NOT NULL,
+    plan_type TEXT,
+    windows_json TEXT NOT NULL,
+    source TEXT,
+    reason TEXT,
+    reset_credits_json TEXT,
+    dashboard_url TEXT,
+    checked_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
 ${LAST_SCANNED_AT_SQL}
 
 ${APP_CONFIG_TABLE_SCHEMA_SQL}

@@ -17,6 +17,12 @@ router.post('/official-logins/:flowId/code', asyncHandler(async (req, res) => { 
 router.delete('/official-logins/:flowId', asyncHandler(async (req, res) => { res.json(officialLoginService.cancel(String(req.params.flowId))); }));
 
 router.get('/', asyncHandler(async (_req, res) => { res.json(await agentConnectionsService.catalog(_req.query.refresh === 'true')); }));
+router.get('/quotas', asyncHandler(async (req, res) => {
+  res.json(await agentConnectionsService.quotasSummary(
+    req.query.refresh === 'true',
+    (req as typeof req & { user?: { id?: number } }).user?.id,
+  ));
+}));
 router.post('/:id/select', asyncHandler(async (req, res) => {
   const sessionId = req.body?.sessionId;
   if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId.trim())) {

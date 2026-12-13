@@ -2,14 +2,34 @@ import { ChartNoAxesCombined, Gauge, RefreshCw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { api, readApiJson } from '@/shared/api';
-import type { AgentConnectionChoice, AgentConnectionsCatalog } from '@/shared/types';
+import type { AgentConnectionChoice } from '@/shared/types';
 import { Dialog, DialogContent, DialogTrigger } from '@/shared/ui/Dialog';
 import { formatMonitorUsd, quotaTone } from '@/shared/utils';
 
+type QuotaWindow = {
+  bucket: string;
+  model?: string;
+  type?: string;
+  minutes?: number;
+  remainingPercent: number | null;
+};
 type Quota = {
   connectionId: string;
+  status?: string;
   planType?: string;
-  windows: { bucket: string; model?: string; type?: string; minutes?: number; remainingPercent: number | null }[];
+  checkedAt?: number;
+  cached?: boolean;
+  stale?: boolean;
+  reason?: string;
+  windows: QuotaWindow[];
+};
+type QuotasSummaryPayload = {
+  connections: AgentConnectionChoice[];
+  quotas: Record<string, Quota>;
+  warning?: string;
+  refreshing?: boolean;
+  progress?: { done: number; total: number };
+  checkedAt?: number;
 };
 type Balance = { account: AgentConnectionChoice; quota?: Quota };
 type Usage = {
@@ -18,50 +38,399 @@ type Usage = {
   checkedAt: number;
 };
 const LABELS: Record<string, string> = {
-  chatgpt: 'Codex', codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity',
+  chatgpt: 'Codex', codex: 'Codex', gpt: 'GPT', claude: 'Claude', antigravity: 'Antigravity',
   opencode: 'OpenCode', cursor: 'Cursor', api: 'API',
 };
 
+const PROVIDER_ORDER: Record<string, number> = {
+  codex: 0,
+  claude: 1,
+  gpt: 2,
+  antigravity: 3,
+  cursor: 4,
+  opencode: 5,
+  api: 6,
+};
+
+const CODEX_PLAN_LABELS = new Map<string, string>([
+  ['free', 'Free'],
+  ['go', 'Go'],
+  ['plus', 'Plus'],
+  ['pro', 'Pro 20x'],
+  ['prolite', 'Pro 5x'],
+  ['promax', 'Pro Max'],
+  ['team', 'Team Standard'],
+  ['business', 'Business Standard'],
+  ['self_serve_business_prolite', 'Team Premium 5x'],
+  ['self_serve_business_usage_based', 'Business Usage'],
+  ['enterprise', 'Enterprise'],
+  ['ent26', 'Enterprise'],
+  ['enterprise_cbp_automation', 'Enterprise'],
+  ['enterprise_cbp_trial', 'Enterprise'],
+  ['enterprise_cbp_usage_based', 'Enterprise'],
+  ['edu', 'Edu'],
+  ['education', 'Edu'],
+  ['edu_plus', 'Edu Plus'],
+  ['edu_pro', 'Edu Pro'],
+  ['sci', 'Sci'],
+  ['sci_plus', 'Sci Plus'],
+]);
+
+const CLAUDE_PLAN_LABELS = new Map<string, string>([
+  ['claude_max', 'Max'],
+  ['max', 'Max'],
+  ['claude_pro', 'Pro'],
+  ['pro', 'Pro'],
+  ['claude_team', 'Team'],
+  ['team', 'Team'],
+  ['claude_enterprise', 'Enterprise'],
+  ['enterprise', 'Enterprise'],
+  ['claude_free', 'Free'],
+  ['free', 'Free'],
+]);
+
+function normalizeProviderKey(kind: string): string {
+  const lower = (kind || '').trim().toLowerCase();
+  if (lower === 'chatgpt' || lower === 'codex') return 'codex';
+  return lower;
+}
+
+/** Antigravity FreePro and non-Pro / starter accounts belong in a standalone "无订阅" group rather than labeled tiers. */
+function isAntigravityUnsubscribed(rawPlan?: string | null): boolean {
+  const normalized = (rawPlan ?? '').trim().toLowerCase().replace(/[_-]+/g, ' ');
+  if (!normalized) return true;
+  if (normalized === 'freepro' || normalized === 'free pro') return true;
+  if (
+    normalized === 'free'
+    || normalized === 'free tier'
+    || normalized === 'standard'
+    || normalized === 'standard tier'
+    || normalized === 'legacy'
+    || normalized === 'legacy tier'
+    || normalized === 'edu'
+    || normalized === 'none'
+    || normalized === 'starter'
+  ) return true;
+  return /\b(starter|free|trial|unsubscribed)\b/.test(normalized);
+}
+
+function formatPlanLabel(providerKey: string, raw?: string | null): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (lower === 'unknown') return '';
+  const snake = lower.replace(/[\s-]+/g, '_');
+  if (providerKey === 'codex' || providerKey === 'gpt') {
+    const mapped = CODEX_PLAN_LABELS.get(lower) ?? CODEX_PLAN_LABELS.get(snake);
+    if (mapped) return mapped;
+    return trimmed === lower
+      ? lower.split(/[\s_-]+/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ')
+      : trimmed;
+  }
+  if (providerKey === 'claude') {
+    const mapped = CLAUDE_PLAN_LABELS.get(lower) ?? CLAUDE_PLAN_LABELS.get(snake);
+    if (mapped) return mapped;
+    return trimmed === lower
+      ? lower.split(/[\s_-]+/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ')
+      : trimmed;
+  }
+  return trimmed;
+}
+
+function resolveAccountPlan(account: AgentConnectionChoice, quota?: Quota): {
+  providerKey: string;
+  providerLabel: string;
+  plan: string;
+  unsubscribed: boolean;
+} {
+  const providerKey = normalizeProviderKey(account.kind);
+  const providerLabel = LABELS[providerKey] || LABELS[account.kind] || account.kind;
+  if (providerKey === 'antigravity') {
+    const raw = (quota?.planType || account.subscriptionTier || '').trim();
+    if (isAntigravityUnsubscribed(raw)) {
+      return { providerKey, providerLabel, plan: '', unsubscribed: true };
+    }
+    return { providerKey, providerLabel, plan: raw, unsubscribed: false };
+  }
+  const fromQuota = formatPlanLabel(providerKey, quota?.planType);
+  const fromAccount = formatPlanLabel(providerKey, account.subscriptionTier);
+  let plan = fromQuota || fromAccount;
+  if (fromQuota && fromAccount && fromAccount.toLowerCase().startsWith(fromQuota.toLowerCase() + ' ')) {
+    plan = fromAccount;
+  }
+  return { providerKey, providerLabel, plan, unsubscribed: false };
+}
+
+function formatDuration(minutes?: number): string {
+  if (!minutes || !Number.isFinite(minutes) || minutes <= 0) return '';
+  if (minutes % 1440 === 0) return `${minutes / 1440} 天`;
+  if (minutes % 60 === 0) return `${minutes / 60} 小时`;
+  return `${minutes} 分钟`;
+}
+
+function normalizeWindow(providerKey: string, window: QuotaWindow): {
+  key: string;
+  label: string;
+  sortOrder: number;
+} {
+  if (providerKey === 'antigravity') {
+    const rawModel = (window.model || '').trim();
+    const normModel = rawModel.toLowerCase();
+    const modelLabel = /^gemini models$/i.test(rawModel)
+      ? 'Gemini 模型'
+      : /^claude and gpt models$/i.test(rawModel)
+        ? 'Claude 与 GPT 模型'
+        : rawModel;
+
+    const rawType = (window.type || '').trim().toLowerCase();
+    const rawBucket = (window.bucket || '').trim();
+    const lowerBucket = rawBucket.toLowerCase();
+    const normType = (rawType === 'weekly' || rawType === 'five_hour' || rawType === 'daily')
+      ? rawType
+      : (/^weekly\b|每周/.test(lowerBucket) ? 'weekly'
+        : /^five[\s_-]*hour\b|^5\s*小时/.test(lowerBucket) ? 'five_hour'
+        : /^daily\b|每日/.test(lowerBucket) ? 'daily'
+        : lowerBucket);
+
+    const bucketLabel = normType === 'weekly'
+      ? '每周配额'
+      : normType === 'five_hour'
+        ? '5 小时配额'
+        : normType === 'daily'
+          ? '每日配额'
+          : rawBucket;
+
+    const label = [modelLabel, bucketLabel].filter(Boolean).join(' · ') || '配额';
+    const modelRank = normModel === 'gemini models' ? 0 : normModel === 'claude and gpt models' ? 1 : 2;
+    const typeRank = normType === 'weekly' ? 0 : normType === 'five_hour' ? 1 : normType === 'daily' ? 2 : 3;
+    return {
+      key: JSON.stringify([normModel, normType]),
+      label,
+      sortOrder: modelRank * 10 + typeRank,
+    };
+  }
+
+  const duration = formatDuration(window.minutes);
+  const rawModel = (window.model || '').trim();
+  const rawBucket = (window.bucket || '').trim();
+  const redundantCodexBucket = (providerKey === 'codex' || providerKey === 'gpt')
+    && /^(codex|chatgpt|gpt)$/i.test(rawBucket)
+    && Boolean(duration);
+  const effectiveBucket = redundantCodexBucket ? '' : rawBucket;
+  const effectiveDuration = duration && effectiveBucket.toLowerCase().includes(duration.toLowerCase()) ? '' : duration;
+
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  for (const part of [rawModel, effectiveBucket, effectiveDuration]) {
+    if (!part) continue;
+    const lower = part.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    parts.push(part);
+  }
+  const label = parts.join(' · ') || '配额';
+  const key = JSON.stringify([
+    rawModel.toLowerCase(),
+    effectiveBucket.toLowerCase(),
+    (window.type || '').trim().toLowerCase(),
+    window.minutes ?? null,
+  ]);
+  const sortOrder = typeof window.minutes === 'number' && window.minutes > 0
+    ? window.minutes
+    : (/^5\s*小时/.test(label) ? 300 : /^7\s*天/.test(label) ? 10080 : 100000);
+  return { key, label, sortOrder };
+}
+
+type WindowAggregate = {
+  key: string;
+  label: string;
+  sortOrder: number;
+  values: Map<string, number>;
+};
+
+type CardGroup = {
+  key: string;
+  providerKey: string;
+  title: string;
+  plan: string;
+  unsubscribed: boolean;
+  accountIds: Set<string>;
+  windows: Map<string, WindowAggregate>;
+};
+
+function WindowMeter({ win }: { win: WindowAggregate }) {
+  const sum = [...win.values.values()].reduce((a, b) => a + b, 0);
+  const average = sum / win.values.size;
+  const tone = quotaTone(average);
+  return <div className="space-y-1">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 tabular-nums">
+      <span className="break-words text-xs font-medium text-foreground/90">{win.label}</span>
+      <div className="ml-auto flex items-baseline gap-2">
+        <strong className={'text-xs ' + tone.text}>剩余 {Number((sum / 100).toFixed(3))} / {win.values.size} 份</strong>
+        <span className="text-[11px] text-muted-foreground">平均 {Number(average.toFixed(1))}%</span>
+      </div>
+    </div>
+    <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+      <div className={'h-full ' + tone.fill} style={{ width: average + '%' }} />
+    </div>
+  </div>;
+}
+
 function QuotaSummary({ balances }: { balances: Balance[] }) {
-  const groups = new Map<string, { name: string; values: Map<string, number> }>();
-  const unavailable: string[] = [];
+  const subscribedGroups = new Map<string, CardGroup>();
+  let unsubscribedGroup: CardGroup | null = null;
+  const unavailable: { name: string; reason?: string }[] = [];
+  let latestCheckedAt = 0;
+  let staleCount = 0;
+
   for (const { account, quota } of balances) {
-    const plan = quota?.planType || account.subscriptionTier;
-    const provider = LABELS[account.kind] || account.kind;
+    const resolved = resolveAccountPlan(account, quota);
     let measured = false;
     for (const window of quota?.windows ?? []) {
       const percent = window.remainingPercent;
       if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0 || percent > 100) continue;
-      const minutes = window.minutes;
-      const duration = !minutes ? '' : minutes % 1440 === 0 ? minutes / 1440 + ' 天'
-        : minutes % 60 === 0 ? minutes / 60 + ' 小时' : minutes + ' 分钟';
-      const parts = [provider, plan, window.model || account.model, window.bucket, duration];
-      const name = [...new Set(parts.filter(Boolean))].join(' · ');
-      const key = JSON.stringify([account.kind, plan, window.model || account.model, window.bucket, window.type, minutes]);
-      const group = groups.get(key) ?? { name, values: new Map<string, number>() };
-      group.values.set(account.id, percent);
-      groups.set(key, group);
+      const win = normalizeWindow(resolved.providerKey, window);
+      let group: CardGroup;
+      if (resolved.unsubscribed) {
+        if (!unsubscribedGroup) {
+          unsubscribedGroup = {
+            key: '__unsubscribed__',
+            providerKey: resolved.providerKey,
+            title: '无订阅',
+            plan: '',
+            unsubscribed: true,
+            accountIds: new Set<string>(),
+            windows: new Map<string, WindowAggregate>(),
+          };
+        }
+        group = unsubscribedGroup;
+      } else {
+        const key = JSON.stringify([resolved.providerKey, resolved.plan.toLowerCase()]);
+        const title = [resolved.providerLabel, resolved.plan].filter(Boolean).join(' · ');
+        const existing = subscribedGroups.get(key);
+        if (existing) {
+          group = existing;
+        } else {
+          group = {
+            key,
+            providerKey: resolved.providerKey,
+            title,
+            plan: resolved.plan,
+            unsubscribed: false,
+            accountIds: new Set<string>(),
+            windows: new Map<string, WindowAggregate>(),
+          };
+          subscribedGroups.set(key, group);
+        }
+      }
+      group.accountIds.add(account.id);
+      const aggregate = group.windows.get(win.key) ?? {
+        key: win.key,
+        label: win.label,
+        sortOrder: win.sortOrder,
+        values: new Map<string, number>(),
+      };
+      aggregate.values.set(account.id, percent);
+      group.windows.set(win.key, aggregate);
       measured = true;
     }
-    if (!measured) unavailable.push(account.name);
+    if (measured) {
+      if (quota?.checkedAt && quota.checkedAt > latestCheckedAt) latestCheckedAt = quota.checkedAt;
+      if (quota?.stale) staleCount += 1;
+    } else {
+      unavailable.push({ name: account.name, reason: quota?.reason });
+    }
   }
 
+  const orderedGroups = [...subscribedGroups.values()].sort((a, b) => {
+    const rankDiff = (PROVIDER_ORDER[a.providerKey] ?? 99) - (PROVIDER_ORDER[b.providerKey] ?? 99);
+    if (rankDiff !== 0) return rankDiff;
+    return a.plan.localeCompare(b.plan);
+  });
+
   return <>
-    <p className="text-xs leading-5 text-muted-foreground">已读取 {balances.length - unavailable.length} / {balances.length} 个账号。按套餐和额度窗口分别统计，同组每个账号等权，100% 折算为 1 份。</p>
-    {[...groups].map(([key, { name, values }]) => {
-      const sum = [...values.values()].reduce((a, b) => a + b, 0);
-      const average = sum / values.size;
-      const tone = quotaTone(average);
-      return <div key={key} className="space-y-2 rounded-xl border p-3">
-        <h3 className="break-words text-sm font-medium">{name}</h3>
-        <div className="flex items-baseline justify-between gap-2 tabular-nums">
-          <strong className={tone.text}>剩余 {Number((sum / 100).toFixed(3))} / {values.size} 份</strong>
-          <span className="text-xs text-muted-foreground">平均 {Number(average.toFixed(1))}%</span>
+    <p className="text-xs leading-5 text-muted-foreground">
+      已读取 {balances.length - unavailable.length} / {balances.length} 个账号。同平台相同订阅的账号合并统计（不同订阅分开），Antigravity 非付费订阅账号单独归入「无订阅」；同组每个账号等权，100% 折算为 1 份。
+      {latestCheckedAt > 0 && <>（已持久保存，最近更新 {new Date(latestCheckedAt).toLocaleTimeString()}）</>}
+      {staleCount > 0 && <> 其中 {staleCount} 个账号暂显示上次保存的快照。</>}
+    </p>
+    {orderedGroups.map(group => {
+      const windows = [...group.windows.values()].sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label));
+      return <section key={group.key} aria-label={group.title} className="space-y-3 rounded-xl border p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="break-words text-sm font-semibold text-foreground">{group.title}</h3>
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+            {group.accountIds.size} 个账号
+          </span>
         </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-muted"><div className={'h-full ' + tone.fill} style={{ width: average + '%' }} /></div>
-      </div>;
+        <div className="space-y-2.5">
+          {windows.map(win => <WindowMeter key={win.key} win={win} />)}
+        </div>
+      </section>;
     })}
-    {unavailable.length > 0 && <p className="break-words text-xs text-muted-foreground">暂无额度数据，未计入合计的账号有 {unavailable.join('、')}</p>}
+    {unsubscribedGroup && (
+      <div className={orderedGroups.length > 0 ? 'border-t border-border/70 pt-3' : undefined}>
+        <section aria-label="无订阅" className="space-y-3 rounded-xl border border-dashed border-border bg-muted/15 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="break-words text-sm font-semibold text-foreground">无订阅</h3>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+              Antigravity · {unsubscribedGroup.accountIds.size} 个账号
+            </span>
+          </div>
+          <div className="space-y-2.5">
+            {[...unsubscribedGroup.windows.values()]
+              .sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label))
+              .map(win => <WindowMeter key={win.key} win={win} />)}
+          </div>
+        </section>
+      </div>
+    )}
+    {balances.length > 0 && <details className="rounded-xl border border-border/80 bg-muted/20 p-3 text-xs">
+      <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
+        各账号明细（{balances.length}）
+      </summary>
+      <div className="mt-2 divide-y divide-border/60">
+        {balances.map(({ account, quota }) => {
+          const resolved = resolveAccountPlan(account, quota);
+          const metaLabel = resolved.unsubscribed
+            ? `${resolved.providerLabel} · 无订阅`
+            : [resolved.providerLabel, resolved.plan].filter(Boolean).join(' · ');
+          const validWindows = (quota?.windows ?? []).filter(
+            w => typeof w.remainingPercent === 'number' && Number.isFinite(w.remainingPercent),
+          );
+          return <div key={account.id} className="space-y-1 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="break-all font-medium text-foreground">
+                {account.name}
+                <span className="ml-1.5 font-normal text-muted-foreground">
+                  {metaLabel}
+                </span>
+              </span>
+              {quota?.checkedAt ? (
+                <span className="text-[11px] text-muted-foreground">
+                  {quota.stale ? '已保存（待刷新） ' : ''}{new Date(quota.checkedAt).toLocaleTimeString()}
+                </span>
+              ) : null}
+            </div>
+            {validWindows.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5 tabular-nums">
+                {validWindows.map((w, idx) => {
+                  const tone = quotaTone(w.remainingPercent ?? 0);
+                  const label = normalizeWindow(resolved.providerKey, w).label;
+                  return <span key={idx} className="rounded-md border border-border/70 bg-background px-2 py-0.5 text-[11px]">
+                    <span className="text-muted-foreground">{label}: </span>
+                    <strong className={tone.text}>{Number((w.remainingPercent ?? 0).toFixed(1))}%</strong>
+                  </span>;
+                })}
+              </div>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">{quota?.reason || '暂无额度数据'}</p>
+            )}
+          </div>;
+        })}
+      </div>
+    </details>}
+    {unavailable.length > 0 && <p className="break-words text-xs text-muted-foreground">暂无额度数据，未计入合计的账号有 {unavailable.map(item => item.name).join('、')}</p>}
     {!balances.length && <p className="text-sm">暂无已连接账号</p>}
   </>;
 }
@@ -100,37 +469,61 @@ function Dashboard({ quota, close }: { quota: boolean; close: () => void }) {
   const [completed, setCompleted] = useState(-1);
   // Show partial catalog warnings and failed reads alongside any previous data.
   const [warning, setWarning] = useState('');
+  // Live server-side background refresh progress for the quota summary.
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const busy = completed !== revision;
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const applySummary = (summary: QuotasSummaryPayload) => {
+      const balances: Balance[] = (summary.connections || []).map(account => {
+        const snapshot = summary.quotas?.[account.id];
+        return snapshot && snapshot.connectionId === account.id ? { account, quota: snapshot } : { account };
+      });
+      setResult(balances);
+      setWarning(summary.warning || '');
+      setProgress(summary.refreshing && summary.progress ? summary.progress : null);
+    };
+
     async function load() {
       if (!quota) {
         const usage = await readApiJson<Usage>(await api.tokenMonitor.lifetime(signal));
-        if (!signal.aborted) { setResult(usage); setWarning(''); }
+        if (!signal.aborted) { setResult(usage); setWarning(''); setProgress(null); }
         return;
       }
-      const catalog = await readApiJson<AgentConnectionsCatalog>(await api.agentConnections.list());
-      const balances: Balance[] = catalog.connections.map(account => ({ account }));
-      // Limit simultaneous CLI calls even for installations with many connected accounts.
-      let next = 0;
-      async function worker() {
-        while (!signal.aborted && next < balances.length) {
-          const item = balances[next++];
-          if (!item.account.authorized || item.account.verification?.blocked) continue;
-          try {
-            const snapshot = await readApiJson<Quota>(await api.agentConnections.quota(item.account.id, revision > 0));
-            if (snapshot.connectionId === item.account.id) item.quota = snapshot;
-          } catch { /* Missing accounts are displayed separately from empty quotas. */ }
-        }
+
+      let summary = await readApiJson<QuotasSummaryPayload>(await api.agentConnections.quotas(revision > 0, signal));
+      if (signal.aborted) return;
+      applySummary(summary);
+
+      // Poll lightly while the server finishes refreshing stale accounts in the background.
+      let attempts = 0;
+      while (!signal.aborted && summary.refreshing && attempts < 60) {
+        attempts += 1;
+        await new Promise<void>(resolve => {
+          pollTimer = setTimeout(resolve, 1000);
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        if (signal.aborted) return;
+        summary = await readApiJson<QuotasSummaryPayload>(await api.agentConnections.quotas(false, signal));
+        if (!signal.aborted) applySummary(summary);
       }
-      await Promise.all([worker(), worker(), worker()]);
-      if (!signal.aborted) { setResult(balances); setWarning(catalog.warning || ''); }
+      if (!signal.aborted) setProgress(null);
     }
     void load().catch(() => {
       if (!signal.aborted) setWarning('读取失败，请稍后刷新。');
-    }).finally(() => { if (!signal.aborted) setCompleted(revision); });
-    return () => controller.abort();
+    }).finally(() => {
+      if (!signal.aborted) {
+        setProgress(null);
+        setCompleted(revision);
+      }
+    });
+    return () => {
+      if (pollTimer) clearTimeout(pollTimer);
+      controller.abort();
+    };
   }, [quota, revision]);
 
   return <>
@@ -141,6 +534,11 @@ function Dashboard({ quota, close }: { quota: boolean; close: () => void }) {
     </div>
     <div className="space-y-3 overflow-y-auto overscroll-contain p-4" aria-busy={busy}>
       {warning && <p role="alert" className="text-sm text-amber-700 dark:text-amber-400">{warning}</p>}
+      {quota && busy && progress && progress.total > 0 && (
+        <p role="status" className="rounded-lg border border-border/70 bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          正在后台刷新最新额度（{Math.min(progress.done, progress.total)} / {progress.total}），已保存的数据已优先展示…
+        </p>
+      )}
       {busy && !result && <p role="status" className="py-6 text-center text-sm text-muted-foreground">{quota ? '正在汇总账号额度…' : '正在核对历史用量…'}</p>}
       {result && (Array.isArray(result) ? <QuotaSummary balances={result} /> : <UsageSummary usage={result} />)}
     </div>

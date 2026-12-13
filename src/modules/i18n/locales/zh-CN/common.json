@@ -269,5 +269,26 @@
       "closeSidebar": "关闭侧边栏",
       "resizeSidebar": "调整侧边栏宽度"
     }
+  },
+  "folderBrowser": {
+    "title": "选择项目位置",
+    "hideHidden": "隐藏以 . 开头的目录",
+    "showHidden": "显示隐藏目录",
+    "createNew": "新建文件夹",
+    "newFolderPlaceholder": "输入新文件夹名称",
+    "create": "创建",
+    "loadFailed": "加载目录失败",
+    "createFailed": "创建文件夹失败",
+    "noSubfolders": "当前目录下没有子文件夹",
+    "select": "选择",
+    "pathLabel": "当前位置：",
+    "useThisFolder": "使用此位置",
+    "quickLocations": "快捷位置：",
+    "goToPlaceholder": "输入完整路径后按回车跳转",
+    "go": "前往"
+  },
+  "misc": {
+    "browseFolders": "浏览文件夹",
+    "chooseLocation": "选择位置"
   }
 }

@@ -166,14 +166,6 @@ export function getGitErrorDetails(error: unknown): string {
 // ---------------------------
 //----------------- WORKSPACE PATH VALIDATION UTILITIES ------------
 /**
- * Root directory that all workspace/project paths must stay under.
- *
- * This is resolved from `WORKSPACES_ROOT` when configured; otherwise it falls
- * back to the current user's home directory.
- */
-export const WORKSPACES_ROOT = process.env.WORKSPACES_ROOT || os.homedir();
-
-/**
  * System-critical paths that must never be used as workspace roots.
  *
  * The validation helper blocks these values directly and also blocks paths
@@ -205,6 +197,151 @@ export const FORBIDDEN_WORKSPACE_PATHS = [
   'C:\\System Volume Information',
   'C:\\$Recycle.Bin',
 ];
+
+function isForbiddenSystemPath(normalizedPath: string): string | null {
+  if (FORBIDDEN_WORKSPACE_PATHS.includes(normalizedPath) || normalizedPath === '/') {
+    return normalizedPath;
+  }
+
+  for (const forbiddenPath of FORBIDDEN_WORKSPACE_PATHS) {
+    const normalizedForbiddenPath = normalizeProjectPath(forbiddenPath);
+    if (
+      normalizedPath === normalizedForbiddenPath
+      || normalizedPath.startsWith(`${normalizedForbiddenPath}${path.sep}`)
+    ) {
+      // Allow specific user-writable folders under /var.
+      if (
+        normalizedForbiddenPath === '/var'
+        && (normalizedPath.startsWith('/var/tmp') || normalizedPath.startsWith('/var/folders'))
+      ) {
+        continue;
+      }
+
+      return forbiddenPath;
+    }
+  }
+
+  return null;
+}
+
+function isExistingDirectorySync(candidatePath: string): boolean {
+  try {
+    return fs.statSync(candidatePath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function parseConfiguredWorkspaceRoots(rawValue: string | undefined): string[] {
+  if (!rawValue?.trim()) {
+    return [];
+  }
+  return rawValue
+    .split(path.delimiter)
+    .map((entry) => normalizeProjectPath(entry))
+    .filter((entry) => Boolean(entry) && path.isAbsolute(entry));
+}
+
+function resolveDefaultWorkspaceRoot(): string {
+  const configuredRoot = process.env.WORKSPACES_ROOT?.trim();
+  if (configuredRoot) {
+    return normalizeProjectPath(path.resolve(configuredRoot));
+  }
+
+  const homeDir = normalizeProjectPath(path.resolve(os.homedir()));
+  if (homeDir && !isForbiddenSystemPath(homeDir) && isExistingDirectorySync(homeDir)) {
+    return homeDir;
+  }
+
+  // Service daemons (e.g. systemd units with HOME=/var/lib/mintcli or /root)
+  // have a system HOME that cannot host user projects. Fall back to the first
+  // non-system user home directory when available.
+  if (process.platform !== 'win32') {
+    if (isExistingDirectorySync('/home/ubuntu')) {
+      return '/home/ubuntu';
+    }
+    if (isExistingDirectorySync('/home')) {
+      try {
+        const entries = fs.readdirSync('/home', { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        if (entries.length > 0) {
+          return path.join('/home', entries[0].name);
+        }
+      } catch {
+        // Fall through to /home.
+      }
+      return '/home';
+    }
+  }
+
+  return homeDir || os.homedir();
+}
+
+/**
+ * Root directory that new workspaces default to.
+ *
+ * Uses `WORKSPACES_ROOT` when configured, otherwise `os.homedir()` when it is
+ * not a forbidden system path, and falls back to the host's user home directory
+ * on system-service installations (e.g. `HOME=/var/lib/mintcli`).
+ */
+export const WORKSPACES_ROOT = resolveDefaultWorkspaceRoot();
+
+const COMMON_HOST_WORKSPACE_ROOTS = process.platform === 'win32'
+  ? []
+  : ['/home', '/mnt', '/srv', '/data', '/workspace', '/workspaces'];
+
+/**
+ * Returns the deduplicated list of directories that workspace creation and
+ * folder browsing are allowed to access.
+ */
+export function getAllowedWorkspaceRoots(): string[] {
+  const explicitRoot = process.env.WORKSPACES_ROOT?.trim();
+  const extraRoots = parseConfiguredWorkspaceRoots(process.env.WORKSPACES_ALLOWED_ROOTS);
+  const candidates = explicitRoot
+    ? [normalizeProjectPath(path.resolve(explicitRoot)), ...extraRoots]
+    : [
+        WORKSPACES_ROOT,
+        ...extraRoots,
+        ...COMMON_HOST_WORKSPACE_ROOTS.filter((candidate) => isExistingDirectorySync(candidate)),
+      ];
+
+  const seen = new Set<string>();
+  const roots: string[] = [];
+  for (const candidate of candidates) {
+    if (!candidate || seen.has(candidate) || isForbiddenSystemPath(candidate)) {
+      continue;
+    }
+    seen.add(candidate);
+    roots.push(candidate);
+  }
+  return roots.length > 0 ? roots : [WORKSPACES_ROOT];
+}
+
+/**
+ * Returns user-facing quick-jump workspace locations that currently exist on disk.
+ */
+export function getWorkspaceRootShortcuts(): Array<{ label: string; path: string }> {
+  const shortcuts: Array<{ label: string; path: string }> = [];
+  const seen = new Set<string>();
+  const addShortcut = (label: string, candidatePath: string) => {
+    const normalized = normalizeProjectPath(candidatePath);
+    if (!normalized || seen.has(normalized) || isForbiddenSystemPath(normalized) || !isExistingDirectorySync(normalized)) {
+      return;
+    }
+    seen.add(normalized);
+    shortcuts.push({ label, path: normalized });
+  };
+
+  addShortcut(path.basename(WORKSPACES_ROOT) || WORKSPACES_ROOT, WORKSPACES_ROOT);
+  for (const root of getAllowedWorkspaceRoots()) {
+    addShortcut(root, root);
+    if (root === '/mnt' && isExistingDirectorySync('/mnt/data')) {
+      addShortcut('/mnt/data', '/mnt/data');
+    }
+  }
+  return shortcuts;
+}
 
 /**
  * Roots the file browser and viewer may read from even though they are outside
@@ -350,7 +487,13 @@ export function normalizeProjectPath(inputPath: string): string {
  */
 export async function validateWorkspacePath(requestedPath: string): Promise<WorkspacePathValidationResult> {
   try {
-    const normalizedRequestedPath = normalizeProjectPath(requestedPath);
+    const trimmedInput = typeof requestedPath === 'string' ? requestedPath.trim() : '';
+    const expandedInput = trimmedInput === '~'
+      ? WORKSPACES_ROOT
+      : trimmedInput.startsWith('~/') || trimmedInput.startsWith('~\\')
+        ? path.join(WORKSPACES_ROOT, trimmedInput.slice(2))
+        : trimmedInput;
+    const normalizedRequestedPath = normalizeProjectPath(expandedInput);
     if (!normalizedRequestedPath) {
       return {
         valid: false,
@@ -361,32 +504,14 @@ export async function validateWorkspacePath(requestedPath: string): Promise<Work
     const absolutePath = path.resolve(normalizedRequestedPath);
     const normalizedPath = normalizeProjectPath(absolutePath);
 
-    if (FORBIDDEN_WORKSPACE_PATHS.includes(normalizedPath) || normalizedPath === '/') {
+    const forbidden = isForbiddenSystemPath(normalizedPath);
+    if (forbidden) {
       return {
         valid: false,
-        error: 'Cannot use system-critical directories as workspace locations',
+        error: forbidden === normalizedPath || normalizedPath === '/'
+          ? 'Cannot use system-critical directories as workspace locations'
+          : `Cannot create workspace in system directory: ${forbidden}`,
       };
-    }
-
-    for (const forbiddenPath of FORBIDDEN_WORKSPACE_PATHS) {
-      const normalizedForbiddenPath = normalizeProjectPath(forbiddenPath);
-      if (
-        normalizedPath === normalizedForbiddenPath
-        || normalizedPath.startsWith(`${normalizedForbiddenPath}${path.sep}`)
-      ) {
-        // Allow specific user-writable folders under /var.
-        if (
-          normalizedForbiddenPath === '/var'
-          && (normalizedPath.startsWith('/var/tmp') || normalizedPath.startsWith('/var/folders'))
-        ) {
-          continue;
-        }
-
-        return {
-          valid: false,
-          error: `Cannot create workspace in system directory: ${forbiddenPath}`,
-        };
-      }
     }
 
     let resolvedPath = normalizeProjectPath(absolutePath);
@@ -399,26 +524,57 @@ export async function validateWorkspacePath(requestedPath: string): Promise<Work
         throw fileError;
       }
 
-      const parentPath = path.dirname(absolutePath);
-      try {
-        const parentRealPath = await realpath(parentPath);
-        resolvedPath = normalizeProjectPath(path.join(parentRealPath, path.basename(absolutePath)));
-      } catch (parentError) {
-        const parentFileError = parentError as NodeJS.ErrnoException;
-        if (parentFileError.code !== 'ENOENT') {
-          throw parentFileError;
+      // Walk up to the deepest existing ancestor so newly typed nested project paths
+      // (e.g. /home/ubuntu/new-group/my-app) resolve symlinks cleanly.
+      const missingSegments: string[] = [];
+      let probePath = absolutePath;
+      while (true) {
+        const parentPath = path.dirname(probePath);
+        missingSegments.unshift(path.basename(probePath));
+        if (parentPath === probePath) {
+          break;
+        }
+        probePath = parentPath;
+        try {
+          const ancestorRealPath = await realpath(probePath);
+          resolvedPath = normalizeProjectPath(path.join(ancestorRealPath, ...missingSegments));
+          break;
+        } catch (ancestorError) {
+          const ancestorFileError = ancestorError as NodeJS.ErrnoException;
+          if (ancestorFileError.code !== 'ENOENT') {
+            throw ancestorFileError;
+          }
         }
       }
     }
 
-    const resolvedWorkspaceRoot = normalizeProjectPath(await realpath(WORKSPACES_ROOT));
-    if (
-      !resolvedPath.startsWith(`${resolvedWorkspaceRoot}${path.sep}`)
-      && resolvedPath !== resolvedWorkspaceRoot
-    ) {
+    const resolvedForbidden = isForbiddenSystemPath(resolvedPath);
+    if (resolvedForbidden) {
       return {
         valid: false,
-        error: `Workspace path must be within the allowed workspace root: ${WORKSPACES_ROOT}`,
+        error: `Cannot create workspace in system directory: ${resolvedForbidden}`,
+      };
+    }
+
+    const allowedRoots = getAllowedWorkspaceRoots();
+    const resolvedAllowedRoots: string[] = [];
+    for (const root of allowedRoots) {
+      try {
+        resolvedAllowedRoots.push(normalizeProjectPath(await realpath(root)));
+      } catch {
+        resolvedAllowedRoots.push(normalizeProjectPath(path.resolve(root)));
+      }
+    }
+
+    const isWithinAllowedRoot = (candidate: string): boolean =>
+      resolvedAllowedRoots.some(
+        (root) => candidate === root || candidate.startsWith(`${root}${path.sep}`),
+      );
+
+    if (!isWithinAllowedRoot(resolvedPath)) {
+      return {
+        valid: false,
+        error: `Workspace path must be within an allowed workspace root: ${allowedRoots.join(', ')}`,
       };
     }
 
@@ -428,11 +584,8 @@ export async function validateWorkspacePath(requestedPath: string): Promise<Work
       if (pathStats.isSymbolicLink()) {
         const symlinkTarget = await readlink(absolutePath);
         const resolvedSymlinkPath = path.resolve(path.dirname(absolutePath), symlinkTarget);
-        const realSymlinkPath = await realpath(resolvedSymlinkPath);
-        if (
-          !realSymlinkPath.startsWith(`${resolvedWorkspaceRoot}${path.sep}`)
-          && realSymlinkPath !== resolvedWorkspaceRoot
-        ) {
+        const realSymlinkPath = normalizeProjectPath(await realpath(resolvedSymlinkPath));
+        if (isForbiddenSystemPath(realSymlinkPath) || !isWithinAllowedRoot(realSymlinkPath)) {
           return {
             valid: false,
             error: 'Symlink target is outside the allowed workspace root',

@@ -27,3 +27,6 @@ export { userPreferencesDb } from '@/modules/database/repositories/user-preferen
 export { vapidKeysDb } from '@/modules/database/repositories/vapid-keys.js';
 export { scheduledMessagesDb } from './repositories/scheduled-messages.db.js';
 export type { ScheduledMessageRow, ScheduledMessageStatus } from './repositories/scheduled-messages.db.js';
+// accountQuotasDb: used by Agent/Codex/Claude connection services to persist per-account quota snapshots across restarts.
+export { accountQuotasDb } from '@/modules/database/repositories/account-quotas.db.js';
+export type { PersistedQuotaSnapshot } from '@/modules/database/repositories/account-quotas.db.js';

@@ -95,23 +95,40 @@ test('account switch must name a stored account, and an expired backend session 
   assert.throws(() => createAntigravityBridge({ baseUrl: 'https://example.com' }));
 });
 
-test('native select/start is atomic and quota never silently measures another account', async () => {
+test('native select/start is atomic and per-account quota reads any account without switching or misattributing', async () => {
   let active = 'a';
   const turns: string[] = [];
   const requestedAccounts: unknown[] = [];
+  const quotaCalls: string[] = [];
+  let mismatchNext = false;
   const bridge = createAntigravityBridge({ credentialsFile: '/not-present', fetch: async (url, init) => {
-    const route = new URL(String(url)).pathname;
+    const parsed = new URL(String(url));
+    const route = parsed.pathname;
     if (route === '/api/login') return new Response('{}', { headers: { 'set-cookie': 'agy_session=fixture' } });
     if (route === '/api/accounts') return Response.json({ accounts: ['a', 'b'].map(id => ({ id, active: id === active })) });
     if (route === '/api/accounts/switch') { await new Promise(resolve => setTimeout(resolve, 5)); active = JSON.parse(String(init?.body)).id; return Response.json({ ok: true }); }
     if (route === '/api/chat') { turns.push(active); requestedAccounts.push(JSON.parse(String(init?.body)).account_id); return Response.json({ ok: true }); }
+    const quotaMatch = /^\/api\/accounts\/([^/]+)\/quota$/.exec(route);
+    if (quotaMatch) {
+      const requestedId = decodeURIComponent(quotaMatch[1]);
+      quotaCalls.push(requestedId + parsed.search);
+      return Response.json({ account_id: mismatchNext ? 'other' : requestedId, email: requestedId + '@example.test', quotas: [] });
+    }
     return Response.json({ email: active });
   } });
   await Promise.all([bridge.startChatForAccount('a', {}), bridge.startChatForAccount('b', {})]);
   assert.deepEqual(turns, ['a', 'b']);
   assert.deepEqual(requestedAccounts, ['a', 'b']);
-  await assert.rejects(bridge.quotaForAccount('a', false));
-  assert.equal((await (await bridge.quotaForAccount('b', false)).json() as { email: string }).email, 'b');
+  // Reading non-active account 'a' succeeds without switching active account 'b'.
+  const quotaA = await (await bridge.quotaForAccount('a', false, { includeCredits: false })).json() as { account_id: string; email: string };
+  assert.equal(quotaA.account_id, 'a');
+  assert.equal(active, 'b');
+  const quotaB = await (await bridge.quotaForAccount('b', true)).json() as { account_id: string };
+  assert.equal(quotaB.account_id, 'b');
+  assert.deepEqual(quotaCalls, ['a?force=false&credits=false', 'b?force=true']);
+  // Identity mismatch from upstream is rejected instead of silently attributed.
+  mismatchNext = true;
+  await assert.rejects(bridge.quotaForAccount('a', false), { code: 'AGY_QUOTA_ACCOUNT_MISMATCH' });
 });
 
 test('allows authenticated live turn message injection endpoint', async () => {

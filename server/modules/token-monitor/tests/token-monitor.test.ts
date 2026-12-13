@@ -270,3 +270,31 @@ test('Claude preserves missing, zero and measured reasoning without changing out
     } finally { await dispose(); }
   }
 });
+
+test('Codex v0.109.0 parser skips repeated cumulative usage checkpoints while keeping distinct equal turns', async () => {
+  const usage = (input: number, cache: number, output: number, reasoning: number) => ({
+    input_tokens: input,
+    cached_input_tokens: cache,
+    output_tokens: output,
+    reasoning_output_tokens: reasoning,
+    total_tokens: input + output,
+  });
+  const first = usage(120, 20, 40, 8);
+  const second = usage(60, 10, 20, 5);
+  const repeatedRow = {
+    type: 'event_msg',
+    timestamp: '2026-05-30T03:00:02.000Z',
+    payload: { type: 'token_count', info: { last_token_usage: second, total_token_usage: usage(180, 30, 60, 13) } },
+  };
+  const { service, dispose } = await fixture('codex', [
+    { type: 'event_msg', timestamp: '2026-05-30T03:00:01.000Z', payload: { type: 'token_count', info: { last_token_usage: first, total_token_usage: first } } },
+    repeatedRow,
+    repeatedRow,
+    { type: 'event_msg', timestamp: '2026-05-30T03:00:03.000Z', payload: { type: 'token_count', info: { last_token_usage: second, total_token_usage: usage(240, 40, 80, 18) } } },
+  ]);
+  try {
+    const snapshot = await service.snapshot('codex-repeat');
+    assert.equal(snapshot.usage.length, 3);
+    assert.equal(snapshot.totals?.total, 320);
+  } finally { await dispose(); }
+});

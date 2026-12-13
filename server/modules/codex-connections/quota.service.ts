@@ -92,12 +92,12 @@ function requestQuota(env: Record<string, string>, refreshToken = false, reset?:
 }
 
 /** Used by connectionService for isolated, deduplicated official quota reads without model calls. */
-export function readAccountQuota(env: Record<string, string>): Promise<Snapshot> {
+export function readAccountQuota(env: Record<string, string>, force = false): Promise<Snapshot> {
   const key = env.CODEX_HOME;
   const existing = pending.get(key);
-  if (existing && existing.expires > Date.now()) return existing.value;
+  if (!force && existing && existing.expires > Date.now()) return existing.value;
   const value = requestQuota(env).catch(unavailable);
-  pending.set(key, { expires: Date.now() + 30000, value });
+  pending.set(key, { expires: Date.now() + 60000, value });
   return value;
 }
 

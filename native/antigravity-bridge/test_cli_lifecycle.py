@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 import sys
@@ -130,6 +131,53 @@ class CliLifecycleTests(unittest.IsolatedAsyncioTestCase):
         cached = await self.quota()
         self.assertTrue(cached["cached"])
         self.assertEqual(len(self.pids()), 2)
+
+    async def test_parse_usage_output_keeps_rows_without_reset_timestamp(self):
+        sample = (
+            "Gemini Models\tWeekly Limit Remaining\t92%\t2026-12-18T05:55:26Z\n"
+            "Gemini Models\tFive Hour Limit Remaining\t91%\t2026-12-13T12:45:38Z\n"
+            "Claude and GPT models\tWeekly Limit Remaining\t100%\t\n"
+            "Claude and GPT models\tFive Hour Limit Remaining\t100%\n"
+        )
+        parsed = app._parse_usage_output(sample)
+        self.assertEqual(len(parsed), 4)
+        self.assertEqual([item["percentage"] for item in parsed], [92, 91, 100, 100])
+        self.assertEqual(parsed[2]["resets_at"], "")
+        self.assertEqual(parsed[3]["resets_at"], "")
+
+    async def test_fetch_quota_for_non_active_account_persists_to_disk(self):
+        accounts_dir = self.root / "accounts"
+        accounts_dir.mkdir(parents=True, exist_ok=True)
+        (accounts_dir / "acc-two.json").write_text(json.dumps({"email": "two@example.test", "token": "tok-2"}))
+        self.fake(
+            "if '-p=/usage' in sys.argv:\n"
+            " print('Gemini Models\\tWeekly Limit Remaining\\t85%\\t2026-12-20T00:00:00Z')\n"
+            " print('Claude and GPT models\\tFive Hour Limit Remaining\\t100%')\n"
+        )
+        with (
+            patch.object(app, "ACCOUNTS_DIR", accounts_dir),
+            patch.object(app, "_account_quota_cache", {}),
+            patch.object(app, "_account_quota_locks", {}),
+            patch.object(app, "_agy_environment", lambda account_id=None: dict(os.environ)),
+        ):
+            first = await asyncio.wait_for(
+                app._fetch_quota_for_account("acc-two", force=False, include_credits=False),
+                timeout=4,
+            )
+            self.assertEqual(first["account_id"], "acc-two")
+            self.assertEqual(first["email"], "two@example.test")
+            self.assertEqual(len(first["quotas"]), 2)
+            self.assertEqual(len(self.pids()), 1)
+            self.assertTrue((self.root / "account_quotas.json").exists())
+            # Clearing memory cache still serves persisted disk snapshot without spawning CLI again.
+            app._account_quota_cache.clear()
+            second = await asyncio.wait_for(
+                app._fetch_quota_for_account("acc-two", force=False, include_credits=False),
+                timeout=4,
+            )
+            self.assertTrue(second["cached"])
+            self.assertEqual(len(second["quotas"]), 2)
+            self.assertEqual(len(self.pids()), 1)
 
     async def collect_acp(self):
         return [event async for event in acp_client.stream_agy_acp(

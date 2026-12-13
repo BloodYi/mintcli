@@ -11,6 +11,7 @@ import type { ChildProcess } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 
 import { AppError, resolveManagedCli, stripAnsiSequences } from '@/shared/index.js';
+import { accountQuotasDb as quotaStore } from '@/modules/database/index.js';
 import { consumeAccountReset, readAccountQuota } from './quota.service.js';
 
 type Connection = {
@@ -298,6 +299,7 @@ export const connectionService = {
     const removed = connection(id);
     id = removed.id;
     observedPlanTypes.delete(removed.home);
+    quotaStore.remove('codex:' + id);
     const login = logins.get(id); login?.process?.kill(); logins.delete(id);
     const store = readStore(); store.connections = store.connections.filter(item => item.id !== id);
     for (const agent of Object.keys(store.apiSelections || {}) as ApiAgent[]) if (store.apiSelections?.[agent] === id) delete store.apiSelections[agent];
@@ -411,20 +413,25 @@ export const connectionService = {
     const login = logins.get(id); if (login) { login.status = 'cancelled'; login.process?.kill(); }
     return { status: 'cancelled' };
   },
-  async quota(id: string) {
+  async quota(id: string, force = false) {
     const item = connection(id);
     if (item.kind === 'api') return { connectionId: id, status: 'unavailable', windows: [],
       reason: '第三方 API 未提供通用余额接口；请以服务商后台为准。' };
-    const result = await readAccountQuota(environment(item.home));
+    const result = await readAccountQuota(environment(item.home), force);
     if (typeof result.planType === 'string' && result.planType.trim()) {
       observedPlanTypes.set(item.home, result.planType.trim());
+    }
+    if (result.status === 'available' && result.windows.length > 0) {
+      quotaStore.save('codex:' + item.id, 'codex', result);
     }
     return { connectionId: id, ...result };
   },
   async consumeReset(id: string, idempotencyKey: string, creditId?: string) {
     const item = connection(id);
     if (item.kind !== 'chatgpt') failure('重置卡仅用于官方 ChatGPT 账号', 400);
-    return { connectionId: id, ...await consumeAccountReset(environment(item.home), idempotencyKey, creditId) };
+    const result = await consumeAccountReset(environment(item.home), idempotencyKey, creditId);
+    if (result.resetOutcome === 'reset') quotaStore.remove('codex:' + item.id);
+    return { connectionId: id, ...result };
   },
   async models(id: string) {
     const item = connection(id);
