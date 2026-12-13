@@ -63,7 +63,7 @@ npm run cli:install
 npm run server
 ```
 
-Keep these variables in the server service environment. Updates install into a new provider-specific directory, validate the executable, then atomically switch its symlink. Previous releases stay available for recovery. Global npm packages and other projects are untouched. The CLI used by Codex chat, status, forks and the model catalog follows the same managed installation. Busy providers refuse updates; repeat requests share the running job and the interface recovers its result after navigation. For a systemd deployment with a small gateway memory limit, set `MINTCLI_CLI_SYSTEMD=1` to run installers in temporary units with their own memory and time limits.
+Keep these variables in the server service environment. Updates install into a new provider-specific directory, validate the executable, then atomically switch its symlink. Previous releases stay available for recovery. Global npm packages and other projects are untouched. The CLI used by Codex chat, status, forks and the model catalog follows the same managed installation. Busy providers refuse updates; repeat requests share the running job and the interface recovers its result after navigation. On systemd hosts, set `MINTCLI_CLI_SYSTEMD=1` to run installers in temporary scopes under `mintcli.slice`. The [shared memory configuration](docs/systemd/README.md) sizes the pool from the VPS memory at boot and on systemd reload.
 
 For Antigravity, start the private bridge with its own executable, HOME, account copies, conversation data and loopback port as described in its README, and configure `ANTIGRAVITY_WEB_URL` / `ANTIGRAVITY_ENV_FILE`. Do not attach managed updates to a different project's shared native service.
 

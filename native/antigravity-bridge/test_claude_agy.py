@@ -396,6 +396,17 @@ class ClaudeAgySubprocessTests(unittest.IsolatedAsyncioTestCase):
                 events.append(ev)
             return events
 
+    async def test_scoped_worker_inherits_shared_memory_budget(self):
+        with patch.dict(os.environ, {"MINTCLI_CLAUDE_WORKER_SCOPE": "1"}), patch.object(
+            asyncio, "create_subprocess_exec", side_effect=OSError("test launch")
+        ) as launch:
+            with self.assertRaisesRegex(OSError, "test launch"):
+                await self._run_stream()
+        argv = launch.call_args_list[0].args
+        self.assertIn("--slice=mintcli.slice", argv)
+        self.assertIn("--property=OOMPolicy=kill", argv)
+        self.assertFalse(any("Memory" in arg for arg in argv))
+
     async def test_neon_declares_its_context_window_to_claude(self):
         self._write_mocks(
             """

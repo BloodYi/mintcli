@@ -387,8 +387,8 @@ async def stream_claude_agy(
                 scope = f"mintcli-claude-agy-{safe_turn}-{uuid.uuid4().hex[:8]}.scope"
                 argv = [
                     "/usr/bin/systemd-run", "--quiet", "--scope", "--unit=" + scope,
-                    "--slice=mintcli.slice", "--property=MemoryMax=7G",
-                    "--property=MemorySwapMax=1G", "--property=OOMPolicy=kill", "--", *argv,
+                    "--slice=mintcli.slice",
+                    "--property=OOMPolicy=kill", "--", *argv,
                 ]
 
             ready_event = asyncio.Event()

@@ -122,6 +122,7 @@ await copyRequired(stageDir, 'dist');
 await copyRequired(stageDir, 'dist-server');
 await copyRequired(stageDir, 'public');
 await copyRequired(stageDir, 'shared');
+await copyRequired(stageDir, 'docs/systemd');
 await copyRequired(stageDir, 'plugins/token-monitor');
 await copyRequired(stageDir, 'plugins/github');
 await copyRequired(stageDir, 'package-lock.json');

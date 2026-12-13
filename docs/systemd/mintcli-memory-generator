@@ -1,0 +1,37 @@
+#!/bin/sh
+# systemd runs generators at boot and on daemon-reload. Use the RAM visible
+# to the guest, excluding swap. Round off small reservations by the kernel.
+set -eu
+budget_mib() {
+    awk -v kb="$1" 'BEGIN {
+        if (kb !~ /^[0-9]+$/ || kb < 1024) exit 1
+        ram = kb / 1024
+        step = ram >= 4096 ? 1024 : (ram >= 512 ? 128 : 1)
+        print int(ram * 0.75 / step + 0.5) * step
+    }'
+}
+
+if [ "${1:-}" = --budget-kib ]; then
+    budget_mib "$2"
+    exit
+fi
+out=${1:?missing systemd generator directory}
+budget=$(budget_mib "$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)")
+mkdir -p "$out/mintcli.slice.d"
+cat >"$out/mintcli.slice.d/zzzzzz-shared-memory.conf" <<END
+[Slice]
+MemoryAccounting=yes
+MemoryHigh=infinity
+MemoryMax=${budget}M
+END
+
+for service in mintcli mintcli-antigravity mintcli-cli-autoupdate; do
+    mkdir -p "$out/$service.service.d"
+    cat >"$out/$service.service.d/zzzzzz-shared-memory.conf" <<END
+[Service]
+Slice=mintcli.slice
+MemoryHigh=infinity
+MemoryMax=infinity
+MemorySwapMax=infinity
+END
+done

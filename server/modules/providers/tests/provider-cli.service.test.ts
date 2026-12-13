@@ -971,3 +971,18 @@ test('managed Antigravity reads the official manifest and offers the isolated in
   assert.match(status.updateCommand!, /update-provider-cli\.mjs antigravity$/);
   assert.match(registry.calls[0].url, /antigravity-cli-auto-updater.*manifests/);
 });
+
+test('systemd installers share the MintCLI memory budget', { skip: process.platform !== 'linux' }, async () => {
+  const previous = process.env.MINTCLI_CLI_SYSTEMD;
+  process.env.MINTCLI_CLI_SYSTEMD = '1';
+  try {
+    const registry = createFakeRegistry(async () => jsonResponse({ version: '9.9.9' }));
+    const service = createService({ managedUpdates: true, fetch: registry.fetch });
+    const status = await service.getCliStatus('codex');
+    assert.match(status.updateCommand!, /--scope --slice=mintcli\.slice /);
+    assert.doesNotMatch(status.updateCommand!, /Memory(Max|High|SwapMax)=/);
+  } finally {
+    if (previous === undefined) delete process.env.MINTCLI_CLI_SYSTEMD;
+    else process.env.MINTCLI_CLI_SYSTEMD = previous;
+  }
+});
