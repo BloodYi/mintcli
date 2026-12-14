@@ -289,42 +289,56 @@ export function extractQuestionItems(input: unknown): QuestionItem[] {
   return raw.filter((item): item is QuestionItem => Boolean(item && typeof item === 'object'));
 }
 
+function invalidAnswer(message: string): never {
+  throw new AppError(message, { code: 'INVALID_QUESTION_ANSWERS', statusCode: 400 });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// A wake-up notification is not evidence that a question is still pending.
+export function findLiveQuestion(pending: unknown[], sessionId: string, requestId: string) {
+  const matches = pending.filter(isRecord).filter(item => item.requestId === requestId);
+  if (!matches.length) return null;
+  const question = matches[0];
+  const toolName = question.toolName;
+  if (matches.length !== 1 || question.sessionId !== sessionId ||
+      typeof toolName !== 'string' || !isInteractiveQuestionTool(toolName)) {
+    invalidAnswer('Expected one live question belonging to the child session.');
+  }
+  return { toolName, input: question.input };
+}
+
 export function buildQuestionAnswersInput(
   originalInput: unknown,
   answers?: Record<string, string>,
   answerText?: string,
 ): Record<string, unknown> {
-  const base = originalInput && typeof originalInput === 'object'
-    ? { ...(originalInput as Record<string, unknown>) }
-    : {};
-  const resolvedAnswers: Record<string, string> = {};
+  if (!isRecord(originalInput) || !Array.isArray(originalInput.questions) || !originalInput.questions.length)
+    invalidAnswer('The original questions are required.');
+  const keys = Array.from(originalInput.questions, (item: unknown) => {
+    if (!isRecord(item) || typeof item.question !== 'string' || !item.question.trim())
+      invalidAnswer('Each question requires nonempty text.');
+    return item.question;
+  });
+  if (new Set(keys.map(key => key.trim())).size !== keys.length)
+    invalidAnswer('Duplicate question text cannot be answered unambiguously.');
 
-  if (answers && typeof answers === 'object') {
-    for (const [key, value] of Object.entries(answers)) {
-      if (typeof value === 'string' && value.trim()) {
-        resolvedAnswers[key] = value.trim();
-      }
-    }
+  if (answerText !== undefined) {
+    if (keys.length !== 1 || answers !== undefined || typeof answerText !== 'string' || !answerText.trim())
+      invalidAnswer('Use answerText alone for a single question.');
+    return { ...originalInput, answers: { [keys[0]]: answerText.trim() } };
   }
-
-  const trimmedText = typeof answerText === 'string' ? answerText.trim() : '';
-  if (trimmedText && Object.keys(resolvedAnswers).length === 0) {
-    const items = extractQuestionItems(originalInput);
-    if (items.length > 0) {
-      for (const item of items) {
-        if (typeof item.question === 'string' && item.question.trim()) {
-          resolvedAnswers[item.question] = trimmedText;
-        }
-      }
-    } else {
-      resolvedAnswers.answer = trimmedText;
-    }
-  }
-
-  return {
-    ...base,
-    answers: resolvedAnswers,
-  };
+  if (!isRecord(answers) || Object.keys(answers).length !== keys.length)
+    invalidAnswer('Supply one answer per question using the exact question text.');
+  const entries = keys.map(key => {
+    const value = answers[key];
+    if (!Object.hasOwn(answers, key) || typeof value !== 'string' || !value.trim())
+      invalidAnswer('Missing or invalid answer.');
+    return [key, value.trim()];
+  });
+  return { ...originalInput, answers: Object.fromEntries(entries) };
 }
 
 export function buildParentQuestionWakeupPrompt(input: {
@@ -362,7 +376,7 @@ export function buildParentQuestionWakeupPrompt(input: {
 
   lines.push(
     '',
-    `The sub-agent is blocked waiting for an answer. If the answer follows directly from the user's instructions or codebase context, call \`task_answer_question\` with taskId="${input.task.id}", requestId="${input.requestId}", and \`answers\` (mapping each exact question string to your chosen answer) or \`answerText\`.`,
+    `The sub-agent is blocked waiting for an answer. If the answer follows directly from the user's instructions or codebase context, call \`task_answer_question\` with taskId="${input.task.id}", requestId="${input.requestId}", and \`answers\` (mapping each exact question string to your chosen answer) or, for a single question only, \`answerText\`.`,
     'If the question genuinely depends on the user\'s personal preference or an ambiguous product decision, ask the user first and then answer the sub-agent once they reply. If the user already answered directly in the UI, `task_answer_question` will report that it is no longer pending.',
   );
 

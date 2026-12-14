@@ -124,6 +124,7 @@ export const EXTERNAL_MCP_TOOLS: ExternalMcpToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        turnId: { type: 'string', description: 'Optional turn returned by start or send. Older turns return status only.' },
         sessionId: { type: 'string' },
       },
       required: ['sessionId'],
@@ -135,6 +136,7 @@ export const EXTERNAL_MCP_TOOLS: ExternalMcpToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        turnId: { type: 'string', description: 'Optional turn returned by start or send. Older turns return status only.' },
         sessionId: { type: 'string' },
         timeoutSec: { type: 'number' },
       },
@@ -163,7 +165,47 @@ export const EXTERNAL_MCP_TOOLS: ExternalMcpToolDef[] = [
 
 type Run = NonNullable<ReturnType<typeof chatRunRegistry.getRun>>;
 type Settlement = 'failed' | 'cancelled' | 'settled';
-type Target = { run?: Run; outcome?: Settlement };
+type Caller = string | number | null;
+type Turn = { id: string; sessionId: string; owner: Caller; state: string; finishedAt?: number };
+type Target = { run?: Run; outcome?: Settlement; turn?: Turn };
+// Keep only correlation metadata. The registry remains the sole source of reply text.
+const recentTurns = new Map<string, Turn>();
+const MAX_RECENT_TURNS = 512;
+const TURN_RETENTION_MS = 30 * 60_000;
+
+function newTarget(sessionId: string, owner: Caller): Target {
+  if (typeof owner !== 'string' && typeof owner !== 'number') return {};
+  if (typeof owner === 'string' ? !owner.trim() : !Number.isSafeInteger(owner)) return {};
+  const turn = { id: randomUUID(), sessionId, owner, state: 'queued' };
+  if (recentTurns.size >= MAX_RECENT_TURNS) {
+    // Prefer settled entries so rapid submissions cannot displace an active waiter.
+    const oldest = [...recentTurns.values()].find(item => item.finishedAt !== undefined);
+    if (!oldest) return {};
+    recentTurns.delete(oldest.id);
+  }
+  recentTurns.set(turn.id, turn);
+  return { turn };
+}
+
+function findTurn(sessionId: string, userId: Caller, id: unknown) {
+  if (id === undefined) return undefined;
+  const turn = typeof id === 'string' && recentTurns.get(id);
+  if (!turn || turn.owner !== userId || turn.sessionId !== sessionId ||
+      (turn.finishedAt !== undefined && Date.now() - turn.finishedAt >= TURN_RETENTION_MS))
+    throw new AppError('Turn unavailable.', { code: 'TURN_UNAVAILABLE', statusCode: 404 });
+  return turn;
+}
+
+function finish(target: Target, outcome: Settlement) {
+  if (target.outcome) return;
+  target.outcome = outcome;
+  if (target.turn) {
+    target.turn.finishedAt = Date.now();
+    target.turn.state = target.run ? runResult(target.run, outcome).state
+      : outcome === 'cancelled' ? 'cancelled' : 'failed';
+  }
+}
+
 const tracked = new WeakMap<Run, Target>();
 
 function observe(target: Target) {
@@ -171,9 +213,10 @@ function observe(target: Target) {
     runtime: providerRuntimeService,
     onRun(run: Run) {
       target.run = run;
+      if (target.turn) target.turn.state = 'running';
       tracked.set(run, target);
     },
-    onSettlement(outcome: Settlement) { target.outcome = outcome; },
+    onSettlement(outcome: Settlement) { finish(target, outcome); },
   };
 }
 
@@ -196,23 +239,28 @@ function runResult(run: Run, outcome = tracked.get(run)?.outcome) {
   return { state: 'running', latestReply };
 }
 
-async function waitForThreadSettlement(sessionId: string, timeoutSec = 180, target?: Target) {
+async function waitForThreadSettlement(sessionId: string, timeoutSec = 180, target?: Target, selected?: Turn) {
   const deadline = Date.now() + Math.min(600, Math.max(5, Math.round(timeoutSec))) * 1000;
   const initial = chatRunRegistry.getRun(sessionId);
-  const empty = { sessionId, pendingApprovals: 0, latestReply: null };
+  const empty = { sessionId, pendingApprovals: 0, latestReply: null, turnId: (target?.turn ?? selected)?.id };
   for (;;) {
-    const run = target ? target.run : initial;
+    const current = chatRunRegistry.getRun(sessionId);
+    const run = selected ? (current && tracked.get(current)?.turn === selected ? current : undefined)
+      : target ? target.run : initial;
+    if (selected && !run && selected.state !== 'queued' && selected.state !== 'running')
+      return { ...empty, state: selected.state };
     if (run) {
       const result = runResult(run, target?.outcome);
       if (result.state !== 'running') return { ...empty, ...result };
     } else if (target?.outcome) {
       return { ...empty, state: target.outcome === 'cancelled' ? 'cancelled' : 'failed' };
     }
-    if ((!target || run) && run === chatRunRegistry.getRun(sessionId)) {
+    const canReadPending = selected ? run?.status === 'running' : Boolean(run || !target);
+    if (canReadPending && run === current) {
       const pending = providerRuntimeService.getPendingApprovalsForSession(sessionId);
       if (pending.length) return { ...empty, state: 'waiting_for_input', pendingApprovals: pending.length };
     }
-    if (!target && !run) return { ...empty, state: 'idle' };
+    if (!selected && !target && !run) return { ...empty, state: 'idle' };
     const remaining = deadline - Date.now();
     if (!(remaining > 0)) return { ...empty, state: 'timeout' };
     await new Promise(resolve => setTimeout(resolve, Math.min(remaining, 250)));
@@ -245,21 +293,30 @@ export const externalMcpService = {
     }));
   },
 
-  async getThreadStatus(sessionId: string) {
+  async getThreadStatus(sessionId: string, userId: Caller = null, turnId?: unknown) {
+    const selected = findTurn(sessionId, userId, turnId);
     const row = sessionsDb.getSessionById(sessionId);
     if (!row) {
       throw new AppError(`Thread "${sessionId}" not found.`, { code: 'THREAD_NOT_FOUND', statusCode: 404 });
     }
-    const isProcessing = chatRunRegistry.isProcessing(sessionId);
-    const pendingApprovals = providerRuntimeService.getPendingApprovalsForSession(sessionId);
     const run = chatRunRegistry.getRun(sessionId);
+    if (selected && (!run || tracked.get(run)?.turn !== selected)) {
+      return {
+        sessionId, turnId: selected.id, state: selected.state, isProcessing: selected.state === 'running',
+        pendingApprovalsCount: 0, latestReply: null,
+      };
+    }
+    const pendingApprovals = !selected || run?.status === 'running'
+      ? providerRuntimeService.getPendingApprovalsForSession(sessionId) : [];
     const { state, latestReply } = run ? runResult(run) : { state: 'idle', latestReply: null };
+    const isProcessing = selected ? state === 'running' : chatRunRegistry.isProcessing(sessionId);
 
     return {
       sessionId: row.session_id,
       provider: row.provider,
       projectPath: row.project_path,
       title: row.custom_name || row.session_id,
+      turnId: selected?.id,
       state: pendingApprovals.length ? 'waiting_for_input' : state,
       isProcessing,
       pendingApprovalsCount: pendingApprovals.length,
@@ -294,7 +351,7 @@ export const externalMcpService = {
 
     const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
     if (prompt) {
-      const target: Target = {};
+      const target = newTarget(created.sessionId, input.userId);
       const turnPromise = runDetachedChatTurn(
         {
           sessionId: created.sessionId,
@@ -309,24 +366,19 @@ export const externalMcpService = {
         observe(target),
       );
       const settledDispatch = turnPromise.then(result => {
-        if (!result.started || result.error) target.outcome = 'failed';
-      }, () => { target.outcome = 'failed'; });
+        if (!result.started || result.error) finish(target, 'failed');
+      }, () => { finish(target, 'failed'); });
       // A detached start reserves its run synchronously, before the first provider await.
       if (!target.run) await settledDispatch;
       if (!input.wait && target.outcome === 'failed')
-        return { sessionId: created.sessionId, provider, projectPath, state: 'failed' };
+        return { sessionId: created.sessionId, provider, projectPath, turnId: target.turn?.id, state: 'failed' };
       if (input.wait) {
         const settled = await waitForThreadSettlement(created.sessionId, input.timeoutSec, target);
         return { ...settled, provider, projectPath };
       }
+      return { sessionId: created.sessionId, provider, projectPath, turnId: target.turn?.id, state: 'running' };
     }
-
-    return {
-      sessionId: created.sessionId,
-      provider,
-      projectPath,
-      state: prompt ? 'running' : 'idle',
-    };
+    return { sessionId: created.sessionId, provider, projectPath, state: 'idle' };
   },
 
   async sendMessage(input: {
@@ -346,7 +398,7 @@ export const externalMcpService = {
       throw new AppError(`Thread "${sessionId}" not found.`, { code: 'THREAD_NOT_FOUND', statusCode: 404 });
     }
 
-    const target: Target = {};
+    const target = newTarget(sessionId, input.userId);
     const dispatchPromise = queueOrRunDetachedChatTurn(
       {
         sessionId,
@@ -359,11 +411,11 @@ export const externalMcpService = {
       observe(target),
     );
     const admission = dispatchPromise.then(result => {
-      if (result.error || (!result.started && !result.queued)) target.outcome = 'failed';
-    }, () => { target.outcome = 'failed'; });
+      if (result.error || (!result.started && !result.queued)) finish(target, 'failed');
+    }, () => { finish(target, 'failed'); });
     if (input.wait) return waitForThreadSettlement(sessionId, input.timeoutSec, target);
     await admission;
-    return { sessionId, state: target.outcome === 'failed' ? 'failed' : 'queued_or_running' };
+    return { sessionId, turnId: target.turn?.id, state: target.outcome === 'failed' ? 'failed' : 'queued_or_running' };
   },
 
   registerWebhook(input: { url: string; events?: string[]; secret?: string }): ExternalWebhookRecord {
@@ -469,14 +521,16 @@ export const externalMcpService = {
           });
           break;
         case 'mintcli_get_thread_status':
-          data = await this.getThreadStatus(String(args.sessionId || ''));
+          data = await this.getThreadStatus(String(args.sessionId || ''), userId, args.turnId);
           break;
-        case 'mintcli_wait_thread':
+        case 'mintcli_wait_thread': {
+          const sessionId = String(args.sessionId || '');
           data = await waitForThreadSettlement(
-            String(args.sessionId || ''),
-            args.timeoutSec !== undefined ? Number(args.timeoutSec) : 180,
+            sessionId, args.timeoutSec !== undefined ? Number(args.timeoutSec) : 180,
+            undefined, findTurn(sessionId, userId, args.turnId),
           );
           break;
+        }
         case 'mintcli_register_webhook':
           data = this.registerWebhook({
             url: String(args.url || ''),
@@ -501,6 +555,7 @@ export const externalMcpService = {
   },
 
   _resetForTests(): void {
+    recentTurns.clear();
     memoryWebhooks = [];
   },
 };

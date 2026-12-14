@@ -138,3 +138,64 @@ test('one wait timeout leaves the same run available for another waiter', async 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal((await wait(sessionId)).latestReply, 'later');
 });
+
+async function readTurn(name, { sessionId, turnId }, owner = 1) {
+  const result = await service.handleJsonRpc({
+    method: 'tools/call',
+    params: { name, arguments: { sessionId, turnId, timeoutSec: 5 } },
+  }, owner);
+  return JSON.parse(result.content[0].text);
+}
+
+test('explicit turn waits follow the queued caller without inheriting another approval or reply', async t => {
+  const gate = Promise.withResolvers();
+  runtime.run = async (_provider, command, _options, writer) => {
+    if (command === 'first') await gate.promise;
+    writer.send(reply(command));
+    writer.send(complete);
+  };
+  const first = await service.startThread({ ...start, wait: false });
+  const queued = await service.sendMessage({ ...start, sessionId: first.sessionId, prompt: 'second', wait: false });
+  assert.ok(first.turnId && queued.turnId);
+  assert.notEqual(first.turnId, queued.turnId);
+  const pending = t.mock.method(runtime, 'getPendingApprovalsForSession', () => [{}]);
+  assert.equal((await readTurn('mintcli_wait_thread', first)).state, 'waiting_for_input');
+  const status = await readTurn('mintcli_get_thread_status', queued);
+  assert.equal(status.state, 'queued');
+  assert.equal(status.pendingApprovalsCount, 0);
+  assert.equal(status.latestReply, null);
+  const result = readTurn('mintcli_wait_thread', queued);
+  pending.mock.restore();
+  gate.resolve();
+  assert.equal((await result).latestReply, 'second');
+  for (const name of ['mintcli_wait_thread', 'mintcli_get_thread_status']) {
+    const old = await readTurn(name, first);
+    assert.equal(old.state, 'completed');
+    assert.equal(old.latestReply, null);
+    assert.ok(!Object.hasOwn(old, 'title'));
+  }
+});
+
+test('wrong caller, session, invalid and expired turn IDs never fall back to the latest run', async t => {
+  runtime.run = async (_provider, _command, _options, writer) => writer.send(complete);
+  const turn = await service.startThread(start);
+  assert.equal(turn.state, 'failed');
+  for (const name of ['mintcli_wait_thread', 'mintcli_get_thread_status']) {
+    assert.equal((await readTurn(name, turn)).state, 'failed');
+    for (const owner of [2, null, '1']) await assert.rejects(readTurn(name, turn, owner), /Turn unavailable/);
+    await assert.rejects(readTurn(name, { ...turn, sessionId: 'other' }), /Turn unavailable/);
+    await assert.rejects(readTurn(name, { ...turn, turnId: null }), /Turn unavailable/);
+  }
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(30 * 60_000);
+  await assert.rejects(readTurn('mintcli_wait_thread', turn), /Turn unavailable/);
+});
+
+test('admission failures remain queryable without a registry entry', async t => {
+  t.mock.method(runtime, 'hasRuntime', () => false);
+  const rejected = await service.startThread({ ...start, wait: false });
+  assert.equal((await readTurn('mintcli_get_thread_status', rejected)).state, 'failed');
+  assert.equal((await readTurn('mintcli_wait_thread', rejected)).state, 'failed');
+  const anonymous = await service.startThread({ ...start, userId: null });
+  assert.equal(anonymous.turnId, undefined);
+});

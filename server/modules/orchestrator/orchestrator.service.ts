@@ -32,6 +32,7 @@ import {
   buildParentQuestionWakeupPrompt,
   buildParentWakeupPrompt,
   buildQuestionAnswersInput,
+  findLiveQuestion,
   buildWorktreeBranchName,
   DEFAULT_ORCHESTRATOR_CONFIG,
   deriveTaskTitle,
@@ -204,7 +205,6 @@ const sessionIdToToken = new Map<string, string>();
 const activeTaskPromises = new Map<string, Promise<DelegatedTaskRecord>>();
 const cancelledTaskIds = new Set<string>();
 const questionWakeSentRequests = new Set<string>();
-const pendingChildQuestions = new Map<string, ChildPendingApprovalSummary>();
 let latestAntigravitySessionId: string | null = null;
 let memoryAntigravityBridgeToken: string | null = null;
 
@@ -887,12 +887,8 @@ export const orchestratorService = {
     }
 
     const pending = providerRuntimeService.getPendingApprovalsForSession(task.childSessionId);
-    const matching = pending.find(
-      (entry) => entry && typeof entry === 'object' && (entry as Record<string, unknown>).requestId === requestId,
-    ) as Record<string, unknown> | undefined;
-    const cached = pendingChildQuestions.get(requestId);
-
-    if (!matching && !cached) {
+    const matching = findLiveQuestion(pending, task.childSessionId, requestId);
+    if (!matching) {
       return {
         resolved: false,
         alreadyResolved: true,
@@ -902,10 +898,9 @@ export const orchestratorService = {
       };
     }
 
-    const originalInput = matching ? matching.input : cached?.input;
     const allow = input.allow !== false;
     const updatedInput = allow
-      ? buildQuestionAnswersInput(originalInput, input.answers, input.answerText)
+      ? buildQuestionAnswersInput(matching.input, input.answers, input.answerText)
       : undefined;
 
     providerRuntimeService.resolveToolApproval(requestId, {
@@ -915,7 +910,6 @@ export const orchestratorService = {
     });
 
     questionWakeSentRequests.delete(requestId);
-    pendingChildQuestions.delete(requestId);
     broadcastEvent({
       kind: 'orchestrator_child_permission',
       parentSessionId: task.parentSessionId,
@@ -925,7 +919,7 @@ export const orchestratorService = {
       childProvider: task.provider,
       eventKind: 'permission_resolved',
       requestId,
-      toolName: (matching?.toolName as string | undefined) ?? cached?.toolName ?? 'AskUserQuestion',
+      toolName: matching.toolName,
       isQuestion: true,
       timestamp: new Date().toISOString(),
     });
@@ -1535,19 +1529,6 @@ export const orchestratorService = {
         parentWoken = true;
       }
 
-      pendingChildQuestions.set(input.requestId, {
-        taskId: task.id,
-        childSessionId: task.childSessionId,
-        childTitle: task.title,
-        childProvider: task.provider,
-        requestId: input.requestId,
-        toolName: input.toolName || 'AskUserQuestion',
-        input: input.input,
-        isQuestion: true,
-        parentWoken,
-        receivedAt: new Date().toISOString(),
-      });
-
       if (shouldWake) {
         const parentToken = sessionIdToToken.get(task.parentSessionId);
         const parentScope = parentToken ? sessionTokens.get(parentToken) : null;
@@ -1576,7 +1557,6 @@ export const orchestratorService = {
       }
     } else if (input.kind === 'permission_resolved' || input.kind === 'permission_cancelled') {
       questionWakeSentRequests.delete(input.requestId);
-      pendingChildQuestions.delete(input.requestId);
     }
 
     broadcastEvent({
@@ -1826,7 +1806,6 @@ export const orchestratorService = {
     activeTaskPromises.clear();
     cancelledTaskIds.clear();
     questionWakeSentRequests.clear();
-    pendingChildQuestions.clear();
     latestAntigravitySessionId = null;
     memoryAntigravityBridgeToken = null;
   },

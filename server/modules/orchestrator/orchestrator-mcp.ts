@@ -206,11 +206,11 @@ const tools: ToolDefinition[] = [
         answers: {
           type: 'object',
           additionalProperties: { type: 'string' },
-          description: 'Optional map from exact question text to chosen answer string.',
+          description: 'Map each exact question text to one answer. Required for multiple questions.',
         },
         answerText: {
           type: 'string',
-          description: 'Optional single plain-text answer applied to the pending question(s) when answers map is omitted.',
+          description: 'For one question only, supply plain text instead of an answers map.',
         },
       },
       required: ['taskId', 'requestId'],
