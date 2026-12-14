@@ -17,6 +17,21 @@ describe('Removed themes and UI adjustment settings', () => {
     expect(allIds).not.toContain('bewly-blue');
   });
 
+  it('starts transparent, remembers bubbles on remount and restores transparency on reset', () => {
+    const toggle = () => screen.getByRole('switch', { name: '显示消息气泡' });
+    const root = document.documentElement;
+    const view = render(<UiAdjustmentSettingsTab />);
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+    expect(root.dataset.messageBubbles).toBe('false');
+    fireEvent.click(toggle());
+    expect(root.dataset.messageBubbles).toBe('true');
+    view.unmount();
+    render(<UiAdjustmentSettingsTab />);
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByText('恢复默认 UI'));
+    expect(root.dataset.messageBubbles).toBe('false');
+  });
+
   it('renders UiAdjustmentSettingsTab and applies live UI adjustments', () => {
     render(<UiAdjustmentSettingsTab />);
     expect(screen.getByText('UI 布局与显示微调')).toBeTruthy();

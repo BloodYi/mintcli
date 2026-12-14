@@ -20,6 +20,7 @@ export type UiAppearanceSettings = {
   cornerRadius: UiCornerRadius;
   quotaWidgetMode: UiQuotaWidgetMode;
   rightDrawerWidth: UiRightDrawerWidth;
+  showMessageBubbles: boolean;
   showTimelineMinimap: boolean;
   enablePromptSuggestions: boolean;
   autoAdvanceNextThread: boolean;
@@ -33,6 +34,7 @@ export const DEFAULT_UI_APPEARANCE: UiAppearanceSettings = {
   cornerRadius: 'default',
   quotaWidgetMode: 'auto',
   rightDrawerWidth: 'medium',
+  showMessageBubbles: false,
   showTimelineMinimap: true,
   enablePromptSuggestions: true,
   autoAdvanceNextThread: false,
@@ -96,6 +98,9 @@ export function normalizeUiAppearance(raw: unknown): UiAppearanceSettings {
     rightDrawerWidth: VALID_DRAWER_WIDTH.has(record.rightDrawerWidth as UiRightDrawerWidth)
       ? (record.rightDrawerWidth as UiRightDrawerWidth)
       : DEFAULT_UI_APPEARANCE.rightDrawerWidth,
+    showMessageBubbles: typeof record.showMessageBubbles === 'boolean'
+      ? record.showMessageBubbles
+      : DEFAULT_UI_APPEARANCE.showMessageBubbles,
     showTimelineMinimap:
       typeof record.showTimelineMinimap === 'boolean'
         ? record.showTimelineMinimap
@@ -128,6 +133,7 @@ export function applyUiAppearanceToDocument(settings: UiAppearanceSettings): voi
   root.style.setProperty('--mint-right-drawer-width', RIGHT_DRAWER_WIDTH_MAP[settings.rightDrawerWidth]);
   root.style.setProperty('--radius', CORNER_RADIUS_MAP[settings.cornerRadius]);
   root.dataset.uiDensity = settings.density;
+  root.dataset.messageBubbles = String(settings.showMessageBubbles);
   if (settings.reducedMotion) {
     root.dataset.reducedMotion = 'true';
   } else {

@@ -983,6 +983,20 @@
     contain-intrinsic-size: auto 180px;
   }
 
+  /* Only decorate message text in the live transcript. Attachments, tools,
+     code blocks and exported documents keep their own surface styles. */
+  html[data-message-bubbles="true"] .chat-messages-pane [data-chat-bubble] {
+    @apply rounded-2xl border border-border/60 bg-card/80 px-3 py-2 shadow-sm sm:px-4;
+  }
+
+  html[data-message-bubbles="true"] .chat-messages-pane [data-chat-bubble="user"] {
+    @apply rounded-br-md bg-muted/80 dark:bg-gray-800/80;
+  }
+
+  html[data-message-bubbles="true"] .chat-messages-pane [data-chat-bubble="reply"] {
+    @apply rounded-bl-md;
+  }
+
   .chat-message.assistant {
     contain-intrinsic-size: auto 240px;
   }

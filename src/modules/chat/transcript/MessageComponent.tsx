@@ -155,7 +155,12 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               <ChatMessageFiles files={message.files} />
             )}
             {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
-              <div className="group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4">
+              <div
+                data-chat-bubble="user"
+                className={isExporting
+                  ? 'group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4'
+                  : 'group max-w-full text-foreground'}
+              >
                 <div dir="auto" className="break-words font-serif text-sm">
                   <Markdown
                     breaks
@@ -274,7 +279,11 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
         </div>
       ) : (
         /* Claude/Error/Tool messages on the left */
-        <div className="w-full">
+        <div
+          className="w-full"
+          data-chat-bubble={!message.isToolUse && !message.isThinking && (message.type === 'assistant' || message.type === 'error')
+            ? 'reply' : undefined}
+        >
           {!isGrouped && (
             <div className="mb-2 flex items-center space-x-3">
               {message.type === 'error' ? (

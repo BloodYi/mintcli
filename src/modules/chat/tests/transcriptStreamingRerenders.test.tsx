@@ -144,3 +144,13 @@ test('a stream tick re-renders the growing row, not the collapsed tool groups ab
     `only the streaming row may re-render per flush; got ${JSON.stringify(perFlush)}`,
   );
 });
+
+test('only text turns receive the optional bubble surface', () => {
+  const view = render(pane([
+    { type: 'user', content: 'Hello', timestamp: '2026-01-01T00:00:00.000Z' },
+    toolRow(1, 0),
+    assistantRow(2),
+  ]));
+  const surfaces = view.container.querySelectorAll('.chat-messages-pane [data-chat-bubble]');
+  assert.deepEqual(Array.from(surfaces, node => node.getAttribute('data-chat-bubble')), ['user', 'reply']);
+});

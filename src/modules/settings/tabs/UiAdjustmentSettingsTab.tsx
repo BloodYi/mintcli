@@ -81,6 +81,21 @@ export default function UiAdjustmentSettingsTab() {
         </button>
       </div>
 
+      <SettingsSection title="聊天外观">
+        <SettingsCard>
+          <SettingsRow
+            label="显示消息气泡"
+            description="关闭后，你和助手的消息背景完全透明，可以直接看到壁纸。"
+          >
+            <SettingsToggle
+              checked={settings.showMessageBubbles}
+              onChange={(value) => update('showMessageBubbles', value)}
+              ariaLabel="显示消息气泡"
+            />
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
       <SettingsSection title="工作区布局（PC / 宽屏适配）">
         <SettingsCard divided>
           <SettingsRow
