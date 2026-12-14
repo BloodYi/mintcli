@@ -50,12 +50,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('opens a completed conversation in one batch and consumes each sidebar update once', async () => {
+it('opens a completed conversation with a small first page and consumes each sidebar update once', async () => {
   history.mockImplementation(async () => page(100));
   const { result, rerender } = openSession();
   await act(async () => {});
   expect(history).toHaveBeenCalledTimes(1);
-  expect(history.mock.calls[0][1]).toEqual({ limit: 100, offset: 0 });
+  expect(history.mock.calls[0][1]).toEqual({ limit: 20, offset: 0 });
   expect(result.current.visibleMessages).toHaveLength(100);
   await act(async () => rerender({ id: 'a', update: 8 }));
   await act(async () => rerender({ id: 'b', update: 8 }));
@@ -69,7 +69,7 @@ it('falls back to a small page, then lets the reader retry after both reads fail
     .mockResolvedValueOnce(page(100));
   const { result } = openSession();
   await act(async () => {});
-  expect(history.mock.calls.map(([, options]) => options?.limit)).toEqual([100, 20]);
+  expect(history.mock.calls.map(([, options]) => options?.limit)).toEqual([20, 10]);
   expect(result.current.sessionLoadFailed).toBe(true);
   expect(result.current.isLoadingSessionMessages).toBe(false);
   await act(async () => result.current.retrySessionMessages());
@@ -170,7 +170,7 @@ it('refreshes only the tail of a stale conversation without blocking cached mess
   await act(async () => rerender({ id: 'b', update: 7 }));
   clock.mockReturnValue(140000);
   await act(async () => rerender({ id: 'a', update: 7 }));
-  expect(history.mock.calls.map(([, options]) => options?.limit)).toEqual([100, 100, 20]);
+  expect(history.mock.calls.map(([, options]) => options?.limit)).toEqual([20, 20, 20]);
   expect(result.current.isLoadingSessionMessages).toBe(false);
   expect(result.current.visibleMessages).toHaveLength(100);
   await act(async () => finish(Response.json({ data: { messages: [], total: 0, hasMore: false } })));
@@ -186,11 +186,54 @@ it('releases a stalled first batch for a small retry without waiting for the nor
     await act(async () => {});
     await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
     expect(history.mock.calls[0][2]?.signal?.aborted).toBe(true);
-    expect(history.mock.calls.map(([, options]) => options?.limit)).toEqual([100, 20]);
+    expect(history.mock.calls.map(([, options]) => options?.limit)).toEqual([20, 10]);
     expect(result.current.visibleMessages).toHaveLength(20);
     expect(result.current.isLoadingSessionMessages).toBe(false);
     unmount();
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('paints the tail before warming two older pages and preserves chronological order', async () => {
+  vi.useFakeTimers();
+  try {
+    history.mockImplementation(async (_, options) => {
+      const count = options?.limit ?? 0;
+      const end = 130 - (options?.offset ?? 0);
+      const body = await page(count).json();
+      for (const [index, row] of body.data.messages.entries()) {
+        const id = end - count + index;
+        Object.assign(row, { id: String(id), content: 'reply ' + id, timestamp: new Date(id * 1000).toISOString() });
+      }
+      return Response.json(body);
+    });
+    const { result, unmount } = openSession();
+    Object.assign(result.current.scrollContainerRef, { current: document.createElement('div') });
+    await act(async () => {});
+    expect(result.current.visibleMessages).toHaveLength(20);
+    expect(result.current.isLoadingSessionMessages).toBe(false);
+    for (const count of [60, 100, 100]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+      expect(result.current.visibleMessages).toHaveLength(count);
+    }
+    expect(history.mock.calls.map(([, options]) => options?.offset)).toEqual([0, 20, 60]);
+    expect(result.current.visibleMessages[0].content).toBe('reply 30');
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reopens expanded history and reveals cached rows before fetching older pages', async () => {
+  history.mockResolvedValueOnce(page(120)).mockResolvedValueOnce(page(20));
+  const { result, rerender } = openSession();
+  await act(async () => {});
+  await act(async () => rerender({ id: 'b', update: 7 }));
+  await act(async () => rerender({ id: 'a', update: 7 }));
+  expect(result.current.visibleMessages).toHaveLength(100);
+  Object.assign(result.current.scrollContainerRef, { current: document.createElement('div') });
+  await act(async () => { await result.current.handleScroll(); });
+  expect(result.current.visibleMessages).toHaveLength(120);
+  expect(history).toHaveBeenCalledTimes(2);
 });

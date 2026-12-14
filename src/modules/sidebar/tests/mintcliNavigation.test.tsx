@@ -79,3 +79,13 @@ it('does not advertise an upgrade when a revision is missing or has diverged', a
   expect((await api.appVersion.check('', signal)).status).toBe('unknown');
   expect((await api.appVersion.check('a'.repeat(40), signal)).status).toBe('custom');
 });
+
+it.each([
+  [['README.md', 'README.en.md', 'docs/setup.md'], 'current'],
+  [['README.md', 'src/main.tsx'], 'available'],
+])('checks changed files %j for deployable updates', async (paths, status) => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === headUrl
+    ? Response.json({ object: { sha: latest } })
+    : Response.json({ status: 'ahead', files: paths.map(filename => ({ filename })) })));
+  expect((await api.appVersion.check('a'.repeat(40), new AbortController().signal)).status).toBe(status);
+});

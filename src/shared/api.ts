@@ -401,10 +401,20 @@ export const api = {
       if (!commit) return { latest, status: 'unknown' as const };
       if (latest === commit) return { latest, status: 'current' as const };
       // A custom build can be ahead of main or on a different branch.
-      // GitHub only includes the potentially large changed-file list on page one.
-      const comparison = await readMintRevision(`compare/${commit}...${latest}?page=2&per_page=1`, signal);
+      // Page one includes changed files. Treat incomplete comparisons conservatively.
+      const comparison = await readMintRevision(`compare/${commit}...${latest}?page=1&per_page=1`, signal);
       switch (comparison.status) {
-        case 'ahead': return { latest, status: 'available' as const };
+        case 'ahead': {
+          const files = comparison.files;
+          const documentation = (path: unknown) => typeof path === 'string'
+            && /^(?:README(?:[.][a-z-]+)?|docs\/.+)[.]md$/i.test(path);
+          if (Array.isArray(files) && files.length > 0 && files.length < 300
+              && files.every(file => documentation(file?.filename)
+                && (file.status !== 'renamed' || documentation(file.previous_filename)))) {
+            return { latest, status: 'current' as const };
+          }
+          return { latest, status: 'available' as const };
+        }
         case 'behind': case 'diverged': return { latest, status: 'custom' as const };
         default: throw new Error('Invalid comparison');
       }

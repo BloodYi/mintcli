@@ -480,15 +480,21 @@ export function useChatSessionState({
   }, []);
 
   const loadOlderMessages = useCallback(
-    async (container: HTMLDivElement) => {
+    async (container: HTMLDivElement, background = false) => {
       if (!isActive) return false;
       if (!container || paginationRef.current || isLoadingMoreMessages) return false;
+      // A reopened transcript may have many pages already in memory.
+      if (!background && chatMessages.length > visibleMessageCount) {
+        pendingScrollRestoreRef.current = captureScrollRestoreState(container);
+        setVisibleMessageCount(count => count + SESSION_MESSAGES_PAGE_SIZE);
+        return true;
+      }
       if (allMessagesLoadedRef.current) return false;
       if (!hasMoreMessages || !selectedSession || !selectedProject) return false;
 
       const request = Symbol();
       paginationRef.current = request;
-      setIsLoadingMoreMessages(true);
+      if (!background) setIsLoadingMoreMessages(true);
 
       try {
         const result = await sessionStore.fetchMore(selectedSession.id, {
@@ -496,7 +502,7 @@ export function useChatSessionState({
           beforePrepend: () => {
             pendingScrollRestoreRef.current = captureScrollRestoreState(container);
           },
-          limit: SESSION_MESSAGES_PAGE_SIZE,
+          limit: background ? Math.min(40, INITIAL_VISIBLE_MESSAGES - messagesOffsetRef.current) : SESSION_MESSAGES_PAGE_SIZE,
           canRequest: () => (
             isActiveRef.current
             && paginationRef.current === request
@@ -512,7 +518,7 @@ export function useChatSessionState({
           setTokenBudget((slot.tokenUsage as Record<string, unknown> | null) ?? null);
         }
 
-        if (prependedCount > 0) {
+        if (prependedCount > 0 && !background) {
           setVisibleMessageCount((prev) => prev + prependedCount);
         }
         if (!slot.hasMore) {
@@ -532,7 +538,7 @@ export function useChatSessionState({
         }
       }
     },
-    [hasMoreMessages, isActive, isLoadingMoreMessages, selectedProject, selectedSession, sessionStore],
+    [chatMessages.length, hasMoreMessages, isActive, isLoadingMoreMessages, selectedProject, selectedSession, sessionStore, visibleMessageCount],
   );
 
   const handleScroll = useCallback(async () => {
@@ -569,7 +575,7 @@ export function useChatSessionState({
     if (!allMessagesLoadedRef.current) {
       // Start one page early on upward motion. Keep the overlay at the actual top.
       const approachingTop = movingUp && !nearBottom
-        && container.scrollTop < Math.min(container.clientHeight, 800);
+        && container.scrollTop < Math.min(container.clientHeight * 2, 1600);
       if (!scrolledNearTop) topLoadLockRef.current = false;
       if (!scrolledNearTop && !approachingTop) return;
       if (topLoadLockRef.current) {
@@ -608,7 +614,7 @@ export function useChatSessionState({
         ? scrollPositionRef.current.top
         : container.scrollHeight;
     }
-  }, [chatMessages.length, isActive, isUserScrolledUp]);
+  }, [chatMessages.length, isActive, isUserScrolledUp, visibleMessageCount]);
 
   // Reset scroll/pagination state on session change
   useEffect(() => {
@@ -740,7 +746,7 @@ export function useChatSessionState({
       limit,
       signal: read.controller.signal,
       // Give a stalled first batch a short head start before the smaller retry.
-      timeoutMs: limit === INITIAL_VISIBLE_MESSAGES ? 8000 : undefined,
+      timeoutMs: limit === SESSION_MESSAGES_PAGE_SIZE ? 8000 : undefined,
       offset: 0,
       canRequest: () => (
         isActiveRef.current
@@ -748,11 +754,10 @@ export function useChatSessionState({
         && activeSessionIdRef.current === selectedSessionId
       ),
     });
-    // Fill the render window in one read. Retry a failed large response once
-    // with the smaller scroll page, only while this view still owns the read.
-    void fetchPage(INITIAL_VISIBLE_MESSAGES).then(slot => {
+    // Let the first page paint before filling the rest of the window.
+    void fetchPage(SESSION_MESSAGES_PAGE_SIZE).then(slot => {
       if (slot?.status === 'error' && initialReadRef.current === read && isActiveRef.current) {
-        return fetchPage(SESSION_MESSAGES_PAGE_SIZE);
+        return fetchPage(10);
       }
       return slot;
     }).then(slot => {
@@ -876,10 +881,9 @@ export function useChatSessionState({
     lastLoadedSessionKeyRef.current = sessionKey;
 
     // A cached return must also release the previous session's pending read.
-    // Keep cold reads for empty, failed or expanded histories so a reset
-    // render window cannot hide rows above the pagination offset.
+    // Expanded histories reveal cached rows before requesting another page.
     if (existingSlot?.fetchedAt && existingSlot.serverMessages?.length && existingSlot.status === 'idle'
-        && existingSlot.offset > 0 && existingSlot.offset <= INITIAL_VISIBLE_MESSAGES) {
+        && existingSlot.offset > 0) {
       initialReadRef.current?.controller.abort();
       initialReadRef.current = null;
       setIsLoadingSessionMessages(false);
@@ -1107,6 +1111,22 @@ export function useChatSessionState({
     fetchInitialTokenUsage();
     return () => { cancelled = true; };
   }, [selectedSession?.id]);
+
+  // Fill the recent window in bounded chunks. A failed page waits for a
+  // manual scroll, and switching conversations cancels the scheduled read.
+  const historyOffset = selectedSessionId ? sessionStore.getSessionSlot(selectedSessionId)?.offset : 0;
+  useEffect(() => {
+    if (!isActive || !hasMoreMessages || isLoadingSessionMessages || isLoadingAllMessages
+        || !historyOffset || historyOffset >= INITIAL_VISIBLE_MESSAGES || searchTarget) return;
+    const timer = window.setTimeout(() => {
+      const container = scrollContainerRef.current;
+      if (container && historyOffset === messagesOffsetRef.current) {
+        void loadOlderMessages(container, true);
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [hasMoreMessages, historyOffset, isActive, isLoadingAllMessages, isLoadingSessionMessages,
+    loadOlderMessages, searchTarget, selectedSessionId]);
 
   const visibleMessages = useMemo(() => {
     if (chatMessages.length <= visibleMessageCount) return chatMessages;
