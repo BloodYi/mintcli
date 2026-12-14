@@ -161,3 +161,20 @@ test('hidden mount waits for visibility, retries errors and ignores a late respo
   assert.equal(json.mock.calls.length, 0);
   assert.equal(runningSessions.mock.calls.length, 3);
 });
+
+test('malformed poll results preserve running sessions until a valid empty list arrives', async () => {
+  let payload: unknown = { data: { sessions: [{ sessionId: 'running' }] } };
+  runningSessions.mockResolvedValue({ ok: true, json: async () => payload });
+  const hook = await mountPoll();
+  assert.ok(hook.result.current.has('running'));
+
+  for (const invalid of [{ data: {} }, { data: { sessions: {} } }, { data: { sessions: null } }, null]) {
+    payload = invalid;
+    await advance(5000);
+    assert.ok(hook.result.current.has('running'));
+  }
+
+  payload = { data: { sessions: [] } };
+  await advance(5000);
+  assert.equal(hook.result.current.size, 0);
+});

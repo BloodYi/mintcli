@@ -140,8 +140,8 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
       }
 
       const payload = (await response.json()) as RunningSessionsApiPayload;
-      if (!isCurrent()) return;
-      const sessions = Array.isArray(payload.data?.sessions) ? payload.data.sessions : [];
+      const sessions = payload?.data?.sessions;
+      if (!isCurrent() || !Array.isArray(sessions)) return;
 
       syncProcessingSessions(
         sessions
