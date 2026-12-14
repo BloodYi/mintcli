@@ -54,6 +54,8 @@ export const MINTCLI_WORDMARK_FONT_FAMILY =
  * under the `tsx` test runner), where no build-time value is injected.
  */
 export const APP_VERSION: string = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
+/** Public release label for the sidebar and About. Health checks compare the full npm version. */
+export const APP_DISPLAY_VERSION = APP_VERSION === '1.0.1' ? '1.01' : APP_VERSION;
 /** The exact client build used to check the MintCLI main branch. */
 export const APP_COMMIT = typeof __APP_COMMIT__ === 'string' ? __APP_COMMIT__ : '';
 

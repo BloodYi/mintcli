@@ -37,7 +37,7 @@ it('Antigravity appears alongside all CLI providers and uses its native connecti
 it('switching from a CLI settings editor to Antigravity never mounts unsupported native editors', async () => {
   renderSettings();
   fireEvent.click(screen.getByRole('tab', { name: /MCP/ }));
-  expect(screen.getByText('CLI MCP editor')).toBeTruthy();
+  expect(await screen.findByText('CLI MCP editor')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Antigravity' }));
   await waitFor(() => expect(screen.getByText('统一账号管理')).toBeTruthy());
   expect(screen.queryByText('CLI MCP editor')).toBeNull();

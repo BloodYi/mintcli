@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 
 import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, ProviderAuthStatus } from '@/shared/types';
 import AgentCategoryContentSection from '@/modules/settings/tabs/agents-settings/sections/AgentCategoryContentSection';
@@ -96,18 +96,20 @@ export default function AgentsSettingsTab({
           onSelectCategory={setSelectedCategory}
         />
 
-        <AgentCategoryContentSection
-          selectedAgent={selectedAgent}
-          selectedCategory={selectedCategory}
-          agentContextById={agentContextById}
-          claudePermissions={claudePermissions}
-          onClaudePermissionsChange={onClaudePermissionsChange}
-          cursorPermissions={cursorPermissions}
-          onCursorPermissionsChange={onCursorPermissionsChange}
-          codexPermissionMode={codexPermissionMode}
-          onCodexPermissionModeChange={onCodexPermissionModeChange}
-          projects={projects}
-        />
+        <Suspense fallback={<div role="status">…</div>}>
+          <AgentCategoryContentSection
+            selectedAgent={selectedAgent}
+            selectedCategory={selectedCategory}
+            agentContextById={agentContextById}
+            claudePermissions={claudePermissions}
+            onClaudePermissionsChange={onClaudePermissionsChange}
+            cursorPermissions={cursorPermissions}
+            onCursorPermissionsChange={onCursorPermissionsChange}
+            codexPermissionMode={codexPermissionMode}
+            onCodexPermissionModeChange={onCodexPermissionModeChange}
+            projects={projects}
+          />
+        </Suspense>
       </div>
     </div>
   );

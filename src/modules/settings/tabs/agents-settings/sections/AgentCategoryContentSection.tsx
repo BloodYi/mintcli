@@ -1,8 +1,12 @@
-import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, McpProject, SkillsProject } from '@/shared/types';
-import { McpServers } from '@/modules/mcp';
-import { ProviderSkills } from '@/modules/skills';
+import { lazy } from 'react';
+
+import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, McpProject } from '@/shared/types';
 import AccountContent from '@/modules/settings/tabs/agents-settings/sections/content/AccountContent';
-import PermissionsContent from '@/modules/settings/tabs/agents-settings/sections/content/PermissionsContent';
+
+// The category pane provides Suspense. Account is the only initial category.
+const McpServers = lazy(async () => ({ default: (await import('@/modules/mcp')).McpServers }));
+const ProviderSkills = lazy(async () => ({ default: (await import('@/modules/skills')).ProviderSkills }));
+const PermissionsContent = lazy(() => import('@/modules/settings/tabs/agents-settings/sections/content/PermissionsContent'));
 
 type AgentCategoryContentSectionProps = {
   selectedAgent: AgentProvider;
@@ -30,6 +34,10 @@ export default function AgentCategoryContentSection({
   onCodexPermissionModeChange,
   projects,
 }: AgentCategoryContentSectionProps) {
+  const categoryProjects: McpProject[] = selectedCategory === 'mcp' || selectedCategory === 'skills'
+    ? projects.map(({ name, displayName, fullPath, path }) => ({ projectId: name, displayName, fullPath, path }))
+    : [];
+
   return (
     <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-3 md:p-4">
       {selectedCategory === 'account' && (
@@ -85,28 +93,16 @@ export default function AgentCategoryContentSection({
       )}
 
       {selectedCategory === 'mcp' && selectedAgent !== 'antigravity' && (
-        // AgentSettingsProject.name is populated from the DB projectId by
-        // normalizeProjectForSettings, so we can map it straight through.
         <McpServers
           selectedProvider={selectedAgent}
-          currentProjects={projects.map<McpProject>((project) => ({
-            projectId: project.name,
-            displayName: project.displayName,
-            fullPath: project.fullPath,
-            path: project.path,
-          }))}
+          currentProjects={categoryProjects}
         />
       )}
 
       {selectedCategory === 'skills' && selectedAgent !== 'opencode' && selectedAgent !== 'antigravity' && (
         <ProviderSkills
           selectedProvider={selectedAgent}
-          currentProjects={projects.map<SkillsProject>((project) => ({
-            projectId: project.name,
-            displayName: project.displayName,
-            fullPath: project.fullPath,
-            path: project.path,
-          }))}
+          currentProjects={categoryProjects}
         />
       )}
     </div>

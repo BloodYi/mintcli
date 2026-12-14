@@ -2,7 +2,7 @@ import { ArrowUpRight, RefreshCw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { useVersionCheck } from '@/modules/sidebar/hooks/useVersionCheck';
-import { APP_COMMIT, APP_VERSION } from '@/shared/constants';
+import { APP_COMMIT, APP_DISPLAY_VERSION } from '@/shared/constants';
 import { Dialog, DialogContent, DialogTitle } from '@/shared/ui';
 
 type VersionDialogProps = {
@@ -29,7 +29,7 @@ export function VersionDialog({ open, onOpenChange, version }: VersionDialogProp
         <dl className="my-3 space-y-3 rounded-xl bg-muted/60 p-4 text-sm">
           <div className="flex flex-wrap justify-between gap-2">
             <dt>{t('version.installed')}</dt>
-            <dd className="font-mono">v{APP_VERSION}{APP_COMMIT && ' · ' + APP_COMMIT.slice(0, 8)}</dd>
+            <dd className="font-mono">v{APP_DISPLAY_VERSION}{APP_COMMIT && ' · ' + APP_COMMIT.slice(0, 8)}</dd>
           </div>
           <div className="flex justify-between gap-2">
             <dt>GitHub · main</dt><dd className="font-mono">{version.latest?.slice(0, 8) ?? '—'}</dd>

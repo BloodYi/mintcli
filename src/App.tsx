@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Route, Routes, Navigate } from 'react-router-dom';
 import { I18nextProvider } from 'react-i18next';
 
@@ -8,9 +9,13 @@ import { AuthProvider, ProtectedRoute } from '@/modules/auth';
 import { TaskMasterProvider,TasksSettingsProvider } from '@/modules/task-master';
 import { WebSocketProvider } from '@/shared/context/WebSocketContext';
 import { PluginsProvider } from '@/modules/plugins';
-import { ProjectWorkspaceRoute } from '@/modules/project-workspace';
-import { GuestSessionView } from '@/modules/chat';
 import { i18n } from '@/modules/i18n';
+
+// Sign-in and setup can render without downloading the full chat workspace.
+const ProjectWorkspaceRoute = lazy(async () => ({
+  default: (await import('@/modules/project-workspace')).ProjectWorkspaceRoute,
+}));
+const GuestSessionView = lazy(async () => ({ default: (await import('@/modules/chat')).GuestSessionView }));
 
 const DEPLOYMENT_ASSET_DIRECTORIES = new Set(['assets', 'static', 'icons', 'images']);
 
@@ -127,6 +132,7 @@ export default function App() {
               <TasksSettingsProvider>
                 <TaskMasterProvider>
                   <Router basename={routerBasename}>
+                    <Suspense fallback={<div role="status">{i18n.t('common:status.loading')}</div>}>
                     <Routes>
                       <Route path="/guest/:token" element={<GuestSessionView />} />
                       <Route
@@ -142,6 +148,7 @@ export default function App() {
                         )}
                       />
                     </Routes>
+                    </Suspense>
                   </Router>
                 </TaskMasterProvider>
               </TasksSettingsProvider>

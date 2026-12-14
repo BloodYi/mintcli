@@ -11,6 +11,7 @@ import { useVersionCheck } from '@/modules/sidebar/hooks/useVersionCheck';
 
 vi.mock('@/shared/constants', async importOriginal => ({
   ...await importOriginal<Record<string, unknown>>(),
+  APP_DISPLAY_VERSION: '1.01',
   APP_COMMIT: 'a'.repeat(40),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -62,6 +63,7 @@ it('shows a retry on failure, then recognises the current build without comparin
   }
   render(<View />);
   await screen.findByText('version.failed');
+  expect(screen.getByText('v1.01 · aaaaaaaa')).toBeTruthy();
   fetcher.mockResolvedValueOnce(Response.json({ object: { sha: 'a'.repeat(40) } }));
   fireEvent.click(screen.getByText('version.check'));
   await screen.findByText('version.current');

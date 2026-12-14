@@ -1,7 +1,7 @@
 // Service Worker for the mintcli PWA
 // Cache only manifest (needed for PWA install). HTML and JS are never pre-cached
 // so a rebuild + refresh always picks up the latest assets.
-const CACHE_NAME = 'claude-ui-v2';
+const CACHE_NAME = 'claude-ui-v3';
 const urlsToCache = [
   '/manifest.json'
 ];
@@ -17,44 +17,35 @@ self.addEventListener('install', event => {
 
 // Fetch event — network-first for everything except hashed assets
 self.addEventListener('fetch', event => {
-  const url = event.request.url;
-
-  // Never intercept API requests or WebSocket upgrades
-  if (url.includes('/api/') || url.includes('/ws')) {
+  const { request } = event;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (request.mode === 'navigate') {
+    event.respondWith(fetch(request).catch(() => new Response(
+      '<h1>Offline</h1><p>Please check your connection.</p>',
+      { headers: { 'Content-Type': 'text/html' } }
+    )));
     return;
   }
-
-  // Navigation requests (HTML) — always go to network, no caching
-  if (event.request.mode === 'navigate') {
-    event.respondWith(
-      fetch(event.request).catch(() => caches.match('/manifest.json').then(() =>
-        new Response('<h1>Offline</h1><p>Please check your connection.</p>', {
-          headers: { 'Content-Type': 'text/html' }
-        })
-      ))
-    );
+  if (url.pathname === '/manifest.json') {
+    event.respondWith(fetch(request).catch(() => caches.match(request)));
     return;
   }
+  // Leave API and media requests to the browser.
+  if (request.headers.has('range') || !url.pathname.startsWith('/assets/')) return;
 
-  // Hashed assets (JS/CSS in /assets/) — cache-first since filenames change per build
-  if (url.includes('/assets/')) {
-    event.respondWith(
-      caches.match(event.request).then(cached => {
-        if (cached) return cached;
-        return fetch(event.request).then(response => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
-          return response;
-        });
-      })
-    );
-    return;
-  }
-
-  // Everything else — network-first
-  event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
-  );
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME).catch(() => null);
+    const cached = await cache?.match(request).catch(() => undefined);
+    if (cached) return cached;
+    const response = await fetch(request);
+    // A missing chunk can return a transient error or the SPA's HTML fallback.
+    if (cache && response.status === 200 && !response.redirected &&
+        !response.headers.get('content-type')?.includes('text/html')) {
+      event.waitUntil(cache.put(request, response.clone()).catch(() => undefined));
+    }
+    return response;
+  })());
 });
 
 // Activate event — purge old caches
@@ -63,7 +54,7 @@ self.addEventListener('activate', event => {
     caches.keys().then(cacheNames =>
       Promise.all(
         cacheNames
-          .filter(name => name !== CACHE_NAME)
+          .filter(name => /^claude-ui-v\d+$/.test(name) && name !== CACHE_NAME)
           .map(name => caches.delete(name))
       )
     )
