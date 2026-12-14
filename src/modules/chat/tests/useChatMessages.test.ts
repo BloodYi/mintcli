@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 
 import type { NormalizedMessage } from '@/shared/types';
-import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
+import { createChatMessageProjector, normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 
 function message(
   id: string,
@@ -270,4 +270,63 @@ test('an updated event finds a call launched before this page loaded through its
 
   const [row] = normalizedToChatMessages([workflowCall, launchAck, killed]);
   assert.equal(row?.taskStatus?.status, 'stopped');
+});
+
+test('stream replacements skip history conversion and invalidate on session changes', () => {
+  const project = createChatMessageProjector();
+  let reads = 0;
+  const history = new Proxy(message('history', {}), {
+    get(target, key) {
+      if (key === 'kind') reads++;
+      return Reflect.get(target, key);
+    },
+  });
+  const tail = message('stream', { kind: 'stream_delta', content: '' });
+  const initial = project('session-1', [history, tail]);
+  reads = 0;
+  const next = project('session-1', [history, { ...tail, content: 'new' }]);
+  assert.equal(reads, 0);
+  assert.equal(next[0], initial[0]);
+  assert.equal(next[1].content, 'new');
+  assert.equal(initial.length, 1);
+  project('session-2', [history, { ...tail, sessionId: 'session-2' }]);
+  assert.ok(reads > 0);
+});
+
+test('stream prefix rebuilds for prepended calls, replaced results, nested streams and final text', () => {
+  const project = createChatMessageProjector();
+  const call = message('call', { kind: 'tool_use', toolId: 't', toolName: 'Agent' });
+  const result = message('result', { kind: 'tool_result', toolId: 't' });
+  const tail = message('stream', { kind: 'stream_delta' });
+  const changed = { ...result, content: 'updated' };
+  for (const sources of [
+    [result, tail],
+    [call, result, tail],
+    [call, changed, tail],
+    [call, changed, { ...tail, parentToolUseId: 't' }],
+    [call, changed, message('final', {})],
+    [message('summary', { isCompactSummary: true, content: 'stream' }), tail],
+  ]) {
+    assert.deepEqual(project('session-1', sources), normalizedToChatMessages(sources));
+  }
+});
+
+test('live assistant text and thinking reuse history until the stream ends', () => {
+  const project = createChatMessageProjector();
+  let reads = 0;
+  const history = message('first', {});
+  Object.defineProperty(history, 'kind', { get() { reads++; return 'text'; } });
+  for (const kind of ['text', 'thinking'] as const) {
+    const tail = { ...message('live', { kind }), isStreaming: true };
+    project('session-1', [history, tail]);
+    reads = 0;
+    const rows = project('session-1', [history, { ...tail, content: 'next' }]);
+    assert.equal(reads, 0);
+    assert.equal(rows[1].isStreaming, true);
+    assert.equal(rows[1].content, 'next');
+    const completed = { ...tail, isStreaming: false };
+    const final = project('session-1', [history, completed]);
+    assert.ok(reads > 0);
+    assert.equal(final[1].isStreaming, undefined);
+  }
 });

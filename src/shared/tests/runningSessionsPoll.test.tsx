@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import React from 'react';
-import { beforeEach, test, vi } from 'vitest';
+import { afterEach, beforeEach, test, vi } from 'vitest';
 
 /**
  * The running-sessions poll is what a refreshed page or a second tab learns a
@@ -85,4 +85,79 @@ test('one task entry in a shape the client does not read hides only itself', asy
 
   await waitFor(() => assert.ok(result.current.get('held-session')));
   assert.deepEqual(result.current.get('held-session')?.tasks?.map((task) => task.taskId), ['w1']);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+async function mountPoll(hidden = false) {
+  const { SessionProtectionProvider, useProcessingSessions } = await import('@/shared/context/SessionProtectionContext');
+  vi.useFakeTimers();
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+  const wrapper = ({ children }: { children: React.ReactNode }) =>
+    React.createElement(React.StrictMode, null, React.createElement(SessionProtectionProvider, null, children));
+  const hook = renderHook(() => useProcessingSessions(), { wrapper });
+  await advance(0);
+  return {
+    ...hook,
+    setHidden(value: boolean) {
+      visibility.mockReturnValue(value);
+      document.dispatchEvent(new Event('visibilitychange'));
+    },
+  };
+}
+
+async function advance(ms: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
+test('StrictMode and slow JSON stay single-flight across hide and resume, dropping stale data', async () => {
+  let finish!: (value: unknown) => void;
+  const body = new Promise((resolve) => { finish = resolve; });
+  runningSessions.mockResolvedValueOnce({ ok: true, json: () => body })
+    .mockResolvedValue({ ok: true, json: async () => ({ data: { sessions: [{ sessionId: 'fresh' }] } }) });
+  const hook = await mountPoll();
+  await advance(16000);
+  hook.setHidden(true);
+  await advance(10000);
+  hook.setHidden(false);
+  await advance(6000);
+  assert.equal(runningSessions.mock.calls.length, 1);
+  finish({ data: { sessions: [{ sessionId: 'old' }] } });
+  await advance(0);
+  assert.deepEqual([...hook.result.current.keys()], ['fresh']);
+  assert.equal(runningSessions.mock.calls.length, 2);
+  await advance(4999);
+  assert.equal(runningSessions.mock.calls.length, 2);
+  await advance(1);
+  assert.equal(runningSessions.mock.calls.length, 3);
+  hook.setHidden(true);
+  await advance(15000);
+  assert.equal(runningSessions.mock.calls.length, 3);
+});
+
+test('hidden mount waits for visibility, retries errors and ignores a late response after unmount', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  let finish!: (value: unknown) => void;
+  const response = new Promise((resolve) => { finish = resolve; });
+  runningSessions.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ ok: false })
+    .mockReturnValueOnce(response);
+  const hook = await mountPoll(true);
+  await advance(10000);
+  assert.equal(runningSessions.mock.calls.length, 0);
+  hook.setHidden(false);
+  await advance(0);
+  assert.equal(runningSessions.mock.calls.length, 1);
+  await advance(10000);
+  assert.equal(runningSessions.mock.calls.length, 3);
+  hook.unmount();
+  const json = vi.fn();
+  finish({ ok: true, json });
+  await advance(0);
+  hook.setHidden(false);
+  await advance(10000);
+  assert.equal(json.mock.calls.length, 0);
+  assert.equal(runningSessions.mock.calls.length, 3);
 });

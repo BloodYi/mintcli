@@ -132,14 +132,15 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
     getSessionActivity,
   } = useSessionProtection();
 
-  const refreshRunningSessions = useCallback(async () => {
+  const refreshRunningSessions = useCallback(async (isCurrent: () => boolean) => {
     try {
       const response = await api.runningSessions();
-      if (!response.ok) {
+      if (!response.ok || !isCurrent()) {
         return;
       }
 
       const payload = (await response.json()) as RunningSessionsApiPayload;
+      if (!isCurrent()) return;
       const sessions = Array.isArray(payload.data?.sessions) ? payload.data.sessions : [];
 
       syncProcessingSessions(
@@ -161,20 +162,47 @@ export function SessionProtectionProvider({ children }: { children: ReactNode })
           .filter((session): session is NonNullable<typeof session> => Boolean(session)),
       );
     } catch (error) {
+      if (!isCurrent()) return;
       console.error('[SessionProtection] Failed to sync running sessions:', error);
     }
   }, [syncProcessingSessions]);
 
   useEffect(() => {
-    void refreshRunningSessions();
-  }, [refreshRunningSessions]);
+    let disposed = false;
+    let inFlight = false;
+    let generation = 0;
+    let timer: number | undefined;
 
-  useEffect(() => {
-    const interval = window.setInterval(() => {
-      void refreshRunningSessions();
-    }, 5000);
+    async function poll() {
+      if (disposed || document.hidden || inFlight) return;
+      inFlight = true;
+      const started = generation;
+      try {
+        await refreshRunningSessions(() => !disposed && !document.hidden && started === generation);
+      } finally {
+        inFlight = false;
+        if (!disposed && !document.hidden) {
+          // A resume during a slow request owes one fresh snapshot after it settles.
+          if (started !== generation) void poll();
+          else timer = window.setTimeout(poll, 5000);
+        }
+      }
+    }
 
-    return () => window.clearInterval(interval);
+    function onVisibilityChange() {
+      generation += 1;
+      window.clearTimeout(timer);
+      if (!document.hidden) void poll();
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    // Let StrictMode dispose its probe effect before starting any I/O.
+    void Promise.resolve().then(poll);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [refreshRunningSessions]);
 
   const actions = useMemo<SessionProtectionActions>(

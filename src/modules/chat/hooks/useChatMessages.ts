@@ -605,3 +605,34 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
 
   return converted;
 }
+
+// The store replaces immutable records. Check every prefix identity because
+// a late result or older page may change an earlier tool's displayed content.
+export function createChatMessageProjector() {
+  let cached: { sessionId: string; prefix: NormalizedMessage[]; rows: ChatMessage[] } | undefined;
+
+  return (sessionId: string | null, messages: NormalizedMessage[]): ChatMessage[] => {
+    const tail = messages[messages.length - 1];
+    const streamingReply = tail?.isStreaming === true
+      && (tail.kind === 'thinking' || (tail.kind === 'text' && tail.role === 'assistant'));
+    if (!sessionId || !tail || (tail.kind !== 'stream_delta' && !streamingReply)
+      || tail.sessionId !== sessionId
+      || tail.parentToolUseId || tail.compact || tail.isCompactSummary) {
+      cached = undefined;
+      return normalizedToChatMessages(messages);
+    }
+
+    if (!cached || cached.sessionId !== sessionId || cached.prefix.length !== messages.length - 1
+      || !cached.prefix.every((source, index) => source === messages[index])) {
+      const prefix = messages.slice(0, -1);
+      // Summary deduplication depends on text across the split.
+      if (prefix.some((source) => source.isCompactSummary || source.compact)) {
+        cached = undefined;
+        return normalizedToChatMessages(messages);
+      }
+      cached = { sessionId, prefix, rows: normalizedToChatMessages(prefix) };
+    }
+
+    return cached.rows.concat(normalizedToChatMessages([tail]));
+  };
+}

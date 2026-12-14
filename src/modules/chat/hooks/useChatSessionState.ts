@@ -8,7 +8,7 @@ import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
 import { createMessageHistoryRefreshCoordinator } from '@/modules/chat/utils/messageHistoryRefreshCoordinator';
 import { createCachedDiffCalculator } from '@/modules/chat/utils/messageTransforms';
-import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
+import { createChatMessageProjector, normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import { findExactSearchTargetIndex, findSearchTargetIndex, resolveSearchWindowSize } from '@/modules/chat/utils/searchTargetLocator';
 import { readSelectedProvider } from '@/shared/selectedProvider';
 import type { SearchTarget } from '@/modules/chat/utils/searchTargetLocator';
@@ -423,14 +423,16 @@ export function useChatSessionState({
 
   const storeMessages = activeSessionId ? sessionStore.getMessages(activeSessionId) : NO_MESSAGES;
 
+  // Keep only this mounted transcript's latest streaming prefix.
+  const projectMessages = useMemo(() => createChatMessageProjector(), []);
   const chatMessages = useMemo(() => {
-    const all = normalizedToChatMessages(storeMessages);
+    const all = projectMessages(activeSessionId, storeMessages);
     // Show pending user message when no session data exists yet (new session, pre-backend-response)
     if (pendingUserMessage && all.length === 0) {
       return [pendingUserMessage];
     }
     return all;
-  }, [storeMessages, pendingUserMessage]);
+  }, [activeSessionId, projectMessages, storeMessages, pendingUserMessage]);
 
   /* ---------------------------------------------------------------- */
   /*  addMessage                                                       */
