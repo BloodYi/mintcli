@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import test from 'node:test';
@@ -18,6 +21,7 @@ function createFakeServices(overrides: Partial<FileTreeServices> = {}): FileTree
     browseWorkspace: unexpectedOperation,
     createWorkspaceFolder: unexpectedOperation,
     readTextFile: unexpectedOperation,
+    resolveContentFile: unexpectedOperation,
     openFile: unexpectedOperation,
     saveTextFile: unexpectedOperation,
     listProjectFiles: unexpectedOperation,
@@ -223,4 +227,29 @@ test('files/content releases the opened file when the client disconnected while 
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('video seeks read only the requested bytes from the authorized target', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'video-range-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const filePath = path.join(root, 'authorized.mp4');
+  await writeFile(filePath, '0123456789');
+  const services = createFakeServices({
+    resolveContentFile: async (project, requested) => {
+      assert.equal(project, 'p');
+      assert.equal(requested, 'clip.mp4');
+      return { filePath, contentType: 'video/mp4' };
+    },
+  });
+  await withFileTreeServer(services, async base => {
+    const url = `${base}/api/file-tree/projects/p/files/content?path=clip.mp4`;
+    const head = await fetch(url, { method: 'HEAD' });
+    assert.equal(head.headers.get('accept-ranges'), 'bytes');
+    const part = await fetch(url, { headers: { Range: 'bytes=3-5' } });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get('content-range'), 'bytes 3-5/10');
+    assert.equal(await part.text(), '345');
+    const invalid = await fetch(url, { headers: { Range: 'bytes=12-' } });
+    assert.equal(invalid.status, 416);
+  });
 });

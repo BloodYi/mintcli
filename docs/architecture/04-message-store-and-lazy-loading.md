@@ -224,11 +224,11 @@ and a hidden tab fails it — except export, which is allowed to finish.**
 | Session selected (not already hydrated) | `fetchFromServer(limit: INITIAL_VISIBLE_MESSAGES, offset: 0)` | Guarded by `lastLoadedSessionKeyRef` = `sessionId:projectId` plus `slot.fetchedAt`, so tab switches do not refetch. |
 | Session re-activated and stale | `requestLatestMessages` | Only when `isStale`. |
 | `complete` frame for the viewed session | `requestLatestMessages` | In `useChatRealtimeHandlers`. |
-| `websocket_reconnected` | `requestLatestMessages`, awaited, then `chat.subscribe` | `ChatInterface.tsx` `handleWebSocketReconnect`. |
+| `websocket_reconnected` | `requestLatestMessages` alongside the new socket’s `chat.subscribe` | `ChatInterface.tsx` `handleWebSocketReconnect`. |
 | `externalMessageUpdate` bumped by the sidebar | `requestLatestMessages` | Each counter change is consumed once. Updates during processing are covered by completion. |
 | Scroll within 100 px of the top | `fetchMore` | Locked by `topLoadLockRef` until `scrollTop > 20`. |
 | "Load all" clicked | `fetchFromServer(limit: null)` | Also sets `visibleMessageCount = Infinity`. |
-| Search jump, unless the transcript is already fully loaded | `fetchFromServer(limit: null)` | Fetches everything; widens the window only as far as the hit needs. |
+| Search jump when a partial page lacks an exact timestamp and text match | `fetchFromServer(limit: null)` | Fetches everything; widens the window only as far as the hit needs. |
 | Export | `loadFullTranscript` → `fetchFromServer(limit: null)` | Does not touch the render window. |
 
 Each of these passes a `canRequest` predicate, and all but one are
@@ -474,7 +474,7 @@ Three callers need the full array, and they differ only in what they do to the r
 | Consumer | Path | Window |
 | --- | --- | --- |
 | "Load all" click | `loadAllMessages` → `fetchFromServer(limit: null)` | `visibleMessageCount = Infinity` — the user asked to see it. |
-| Search jump | the search effect → `fetchFromServer(limit: null)` | Grown to at least `resolveSearchWindowSize` = `length - targetIndex + SEARCH_TARGET_CONTEXT_MESSAGES`; never shrunk, because the window is a `Math.max` against what was already showing. |
+| Search jump | the search effect → `fetchFromServer(limit: null)` for a missing hit on a partial page | Grown to at least `resolveSearchWindowSize` = `length - targetIndex + SEARCH_TARGET_CONTEXT_MESSAGES`; never shrunk, because the window is a `Math.max` against what was already showing. |
 | Export | `loadFullTranscript` → `fetchFromServer(limit: null)` | Untouched. Export reads the returned array, never the DOM. |
 
 Search needs it because a hit resolved by the sidebar may live in a page that was never

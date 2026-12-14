@@ -396,6 +396,12 @@ export const sessionsDb = {
     ).run(sessionId);
   },
 
+  /** Conversation search only needs membership, never the serialized transcript payloads. */
+  getSessionHandoffIds(): Set<string> {
+    const rows = getConnection().prepare('SELECT session_id FROM session_handoffs').all() as { session_id: string }[];
+    return new Set(rows.map(row => row.session_id));
+  },
+
   /** Fast index-only check for whether a session has a stored handoff snapshot. */
   hasSessionHandoff(sessionId: string): boolean {
     const db = getConnection();

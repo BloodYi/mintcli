@@ -8,7 +8,7 @@ import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessageP
 import { createMessageHistoryRefreshCoordinator } from '@/modules/chat/utils/messageHistoryRefreshCoordinator';
 import { createCachedDiffCalculator } from '@/modules/chat/utils/messageTransforms';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
-import { findSearchTargetIndex, resolveSearchWindowSize } from '@/modules/chat/utils/searchTargetLocator';
+import { findExactSearchTargetIndex, findSearchTargetIndex, resolveSearchWindowSize } from '@/modules/chat/utils/searchTargetLocator';
 import { readSelectedProvider } from '@/shared/selectedProvider';
 import type { SearchTarget } from '@/modules/chat/utils/searchTargetLocator';
 
@@ -224,6 +224,8 @@ export function useChatSessionState({
   // and it is cleared once the row is on screen or the retries run out.
   const [searchTarget, setSearchTarget] = useState<SearchTarget | null>(null);
   const searchScrollActiveRef = useRef(false);
+  // A new hit or navigation cancels a previous full-history lookup.
+  const searchReadRef = useRef<AbortController | null>(null);
   /**
    * The pending step of the search-jump retry chain, so a session change can
    * cancel a jump that belongs to the transcript the user just left.
@@ -706,23 +708,24 @@ export function useChatSessionState({
     };
   }, [chatMessages.length, isActive, isLoadingSessionMessages]);
 
-  // Session replay/subscription remains active regardless of which main tab is
-  // visible. Only persisted-history HTTP traffic is visibility-gated below.
-  useEffect(() => {
-    if (!selectedSession || !selectedProject || !ws) return;
+  const selectedSessionId = selectedSession?.id;
+  const projectId = selectedProject?.projectId;
 
-    statusCheckSentAtRef.current.set(selectedSession.id, Date.now());
+  // Subscribe once per socket and selection. Sidebar metadata updates replace
+  // the session object without changing the live stream.
+  useEffect(() => {
+    if (!selectedSessionId || projectId === undefined || !ws) return;
+
+    statusCheckSentAtRef.current.set(selectedSessionId, Date.now());
     sendMessage({
       type: 'chat.subscribe',
       sessions: [{
-        sessionId: selectedSession.id,
-        lastSeq: lastSeqRef.current.get(selectedSession.id) ?? 0,
+        sessionId: selectedSessionId,
+        lastSeq: lastSeqRef.current.get(selectedSessionId) ?? 0,
       }],
     });
-  }, [lastSeqRef, selectedProject, selectedSession, sendMessage, statusCheckSentAtRef, ws]);
+  }, [lastSeqRef, projectId, selectedSessionId, sendMessage, statusCheckSentAtRef, ws]);
 
-  const selectedSessionId = selectedSession?.id;
-  const projectId = selectedProject?.projectId;
   const loadSessionMessages = useCallback(() => {
     if (!selectedSessionId || projectId === undefined || !isActiveRef.current) return;
     const sessionKey = `${selectedSessionId}:${projectId}`;
@@ -921,12 +924,19 @@ export function useChatSessionState({
     isProcessing,
   ]);
 
+  useEffect(() => () => {
+    searchReadRef.current?.abort();
+    if (searchScrollTimerRef.current) clearTimeout(searchScrollTimerRef.current);
+  }, [selectedSessionId, projectId]);
+
   // Search navigation target
   useEffect(() => {
     const session = selectedSession as Record<string, unknown> | null;
     const targetSnippet = session?.__searchTargetSnippet;
     const targetTimestamp = session?.__searchTargetTimestamp;
     if (typeof targetSnippet === 'string' && targetSnippet) {
+      searchReadRef.current?.abort();
+      if (searchScrollTimerRef.current) clearTimeout(searchScrollTimerRef.current);
       searchScrollActiveRef.current = true;
       setSearchTarget({
         snippet: targetSnippet,
@@ -943,41 +953,42 @@ export function useChatSessionState({
     setSearchTarget(null);
 
     const scrollToTarget = async () => {
-      if (!allMessagesLoadedRef.current && selectedSession && selectedProject) {
-          try {
-            // Load all messages into the store for search navigation
-            const slot = await sessionStore.fetchFromServer(selectedSession.id, {
-              limit: null,
-              offset: 0,
-              canRequest: () => (
-                isActiveRef.current
-                && activeSessionIdRef.current === selectedSession.id
-              ),
-            });
-            if (slot) {
-              // Fetch the whole transcript so an old hit can be found, but do
-              // not render all of it — the window below is widened to exactly
-              // what the resolved target needs.
-              setHasMoreMessages(false);
-              setTotalMessages(slot.total);
-              messagesOffsetRef.current = slot.offset;
-              setAllMessagesLoaded(true);
-              allMessagesLoadedRef.current = true;
-            } else if (!isActiveRef.current) {
-              setSearchTarget(target);
-              return;
-            }
-          } catch {
-            // Fall through and scroll in current messages
+      let messagesForSearch = chatMessages;
+      let targetIndex = findExactSearchTargetIndex(chatMessages, target);
+      if (targetIndex < 0 && hasMoreMessages && !allMessagesLoadedRef.current && selectedSessionId) {
+        const controller = new AbortController();
+        searchReadRef.current = controller;
+        try {
+          const slot = await sessionStore.fetchFromServer(selectedSessionId, {
+            limit: null,
+            offset: 0,
+            signal: controller.signal,
+            canRequest: () => isActiveRef.current && activeSessionIdRef.current === selectedSessionId,
+          });
+          if (controller.signal.aborted || activeSessionIdRef.current !== selectedSessionId) return;
+          if (!isActiveRef.current) {
+            setSearchTarget(target);
+            return;
           }
+          if (!slot || slot.status === 'error') {
+            searchScrollActiveRef.current = false;
+            return;
+          }
+          setHasMoreMessages(slot.hasMore);
+          setTotalMessages(slot.total);
+          messagesOffsetRef.current = slot.offset;
+          setAllMessagesLoaded(!slot.hasMore);
+          allMessagesLoadedRef.current = !slot.hasMore;
+          messagesForSearch = normalizedToChatMessages(sessionStore.getMessages(selectedSessionId));
+          targetIndex = findExactSearchTargetIndex(messagesForSearch, target);
+        } catch {
+          if (!controller.signal.aborted) searchScrollActiveRef.current = false;
+          return;
+        } finally {
+          if (searchReadRef.current === controller) searchReadRef.current = null;
+        }
       }
-      // Resolve the target against the loaded transcript rather than the DOM.
-      // The store is the freshest source here: the `fetchFromServer` above has
-      // landed but `chatMessages` is from the render that scheduled this effect.
-      const messagesForSearch = activeSessionIdRef.current
-        ? normalizedToChatMessages(sessionStore.getMessages(activeSessionIdRef.current))
-        : chatMessages;
-      const targetIndex = findSearchTargetIndex(messagesForSearch, target);
+      if (targetIndex < 0) targetIndex = findSearchTargetIndex(messagesForSearch, target);
       if (targetIndex < 0) {
         // The target is not in the transcript at all. Scrolling somewhere
         // plausible would claim a hit that does not exist.
@@ -1032,7 +1043,7 @@ export function useChatSessionState({
 
       searchScrollTimerRef.current = setTimeout(
         () => scrollToRenderedTarget(SEARCH_SCROLL_RETRIES),
-        150,
+        0,
       );
     };
 

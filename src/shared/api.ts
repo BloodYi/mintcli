@@ -664,6 +664,9 @@ export const api = {
     get(`/api/file-tree/projects/${projectId}/file${query({ filePath })}`),
   // Raw bytes for a workspace file. The endpoint requires the auth header, so
   // media call sites fetch a blob through here instead of using a bare `src`.
+  // Native players cannot supply a bearer header. Only offer bare URLs where
+  // the platform authenticates the browser request without a token in the URL.
+  fileContentUrl: IS_PLATFORM ? fileContentPath : undefined,
   readFileBlob: (projectId: string, filePath: string, options: ApiRequestOptions = {}) =>
     get(fileContentPath(projectId, filePath), options),
   saveFile: (projectId: string, filePath: string, content: string) =>
@@ -898,6 +901,7 @@ export const api = {
           }),
     uploadFilesWithProgress: (formData: FormData, options: UploadFilesOptions = {}) =>
       uploadFormDataWithProgress('/api/assets/files', formData, options),
+    fileUrl: IS_PLATFORM ? (name: string) => `/api/assets/files/${encodeURIComponent(name)}` : undefined,
     file: (storedName: string, options: ApiRequestOptions = {}) =>
       get(`/api/assets/files/${encodeURIComponent(storedName)}`, options),
     image: (filename: string, options: ApiRequestOptions = {}) =>

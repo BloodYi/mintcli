@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { beforeEach, test, vi } from 'vitest';
 
 import { Markdown } from '@/modules/chat/transcript/Markdown';
@@ -8,8 +8,10 @@ import StreamingMarkdown from '@/modules/chat/transcript/StreamingMarkdown';
 import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
 
 const readFileBlob = vi.fn();
+let directVideo = false;
 vi.mock('@/shared/api', () => ({
   api: {
+    get fileContentUrl() { return directVideo ? () => '/stream/video' : undefined; },
     readFileBlob: (...args: unknown[]) => readFileBlob(...args),
   },
 }));
@@ -30,6 +32,7 @@ URL.createObjectURL = createObjectURL;
 URL.revokeObjectURL = revokeObjectURL;
 
 beforeEach(() => {
+  directVideo = false;
   readFileBlob.mockReset();
   createObjectURL.mockClear();
   revokeObjectURL.mockClear();
@@ -242,4 +245,34 @@ test('StreamingMarkdown deduplicates a download link in the pending half when th
     assert.equal(view.container.querySelectorAll('video').length, 1);
   });
   assert.ok(view.getByRole('button', { name: '📥 点击下载 v2.mp4' }));
+});
+
+test('offscreen video stays idle and a fallback blob remains valid until unmount', async () => {
+  let show!: () => void;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+      show = () => callback([{ isIntersecting: true }]);
+    }
+    observe() {}
+    disconnect() {}
+  });
+  directVideo = true;
+  readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['mp4'], { type: 'video/mp4' }) });
+  try {
+    const view = renderInProject('![clip](clip.mp4)');
+    assert.equal(view.container.querySelector('video'), null);
+    assert.equal(readFileBlob.mock.calls.length, 0);
+    act(() => show());
+    const player = view.container.querySelector('video')!;
+    assert.equal(player.preload, 'metadata');
+    assert.equal(player.getAttribute('src'), '/stream/video');
+    assert.equal(readFileBlob.mock.calls.length, 0);
+    fireEvent.error(player);
+    await waitFor(() => assert.equal(view.container.querySelector('video')?.getAttribute('src'), OBJECT_URL));
+    assert.equal(revokeObjectURL.mock.calls.length, 0);
+    view.unmount();
+    assert.equal(revokeObjectURL.mock.calls.length, 1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

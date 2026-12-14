@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Film, VideoOff } from 'lucide-react';
 
-import { api } from '@/shared/api';
 import { useMarkdownWorkspaceProjectId } from '@/modules/chat/context/MarkdownWorkspaceContext';
-import { fetchMediaBlob, isBrowserLoadableMediaSrc } from '@/modules/chat/transcript/markdownMedia';
-import { isAppAssetPath } from '@/shared/utils';
+import {
+  fetchMediaBlob,
+  getDirectVideoSources,
+  isBrowserLoadableMediaSrc,
+} from '@/modules/chat/transcript/markdownMedia';
 
 type MarkdownVideoProps = {
   src?: string;
@@ -12,107 +14,105 @@ type MarkdownVideoProps = {
   title?: string;
 };
 
-type LoadedVideo = { key: string; url: string | null; failed: boolean };
-
-function useMarkdownVideoSrc(src: string, projectId: string | null): { src: string | null; failed: boolean } {
-  const passthrough = isBrowserLoadableMediaSrc(src);
-  const canFetch = Boolean(projectId || api.antigravity?.download || isAppAssetPath(src));
-  const key = `${projectId ?? ''}:${src}`;
-  const [loaded, setLoaded] = useState<LoadedVideo | null>(null);
-
-  useEffect(() => {
-    if (passthrough || !canFetch) {
-      return;
-    }
-
-    let objectUrl: string | null = null;
-    const controller = new AbortController();
-
-    const load = async () => {
-      try {
-        const blob = await fetchMediaBlob(src, projectId, 'video', controller.signal);
-        if (controller.signal.aborted) return;
-        if (!blob) {
-          setLoaded({ key, url: null, failed: true });
-          return;
-        }
-        objectUrl = URL.createObjectURL(blob);
-        setLoaded({ key, url: objectUrl, failed: false });
-      } catch (error) {
-        if (error instanceof Error && error.name === 'AbortError') {
-          return;
-        }
-        setLoaded({ key, url: null, failed: true });
-      }
-    };
-
-    void load();
-
-    return () => {
-      controller.abort();
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
-    };
-  }, [canFetch, key, passthrough, projectId, src]);
-
-  if (passthrough) {
-    return { src, failed: false };
-  }
-  if (!canFetch) {
-    return { src: null, failed: true };
-  }
-  const current = loaded && loaded.key === key ? loaded : null;
-  return { src: current?.url ?? null, failed: current?.failed ?? false };
-}
-
-/**
- * Inline video player for chat markdown. Loads workspace/server videos through
- * the authenticated file routes and plays them directly inside the transcript.
- */
+/** Used by chat markdown and attachment previews to defer offscreen video requests. */
 export function MarkdownVideo({ src, alt, title }: MarkdownVideoProps) {
   const projectId = useMarkdownWorkspaceProjectId();
-  const source = src ?? '';
-  const { src: resolved, failed } = useMarkdownVideoSrc(source, projectId);
+  if (!src) return null;
+  const label = alt || title || src.split('/').pop() || src;
+  return <VideoPlayer key={JSON.stringify([projectId, src])} source={src} projectId={projectId} label={label} />;
+}
 
-  if (!source) {
-    return null;
-  }
+function VideoPlayer({ source, projectId, label }: {
+  source: string;
+  projectId: string | null;
+  label: string;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  // Start loading once per source. Scrolling past a playing video must not pause it.
+  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
+  // Try native streaming sources first and only buffer a file when those fail.
+  const [index, setIndex] = useState(0);
+  // A fallback URL belongs to this mounted player until unmount or retry.
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  // Keep the failure recoverable after a network interruption.
+  const [failed, setFailed] = useState(false);
+  // Preserve the loading indicator while the browser is reading the metadata.
+  const [ready, setReady] = useState(false);
+  const direct = near ? getDirectVideoSources(source, projectId)[index] : undefined;
+  const fallback = near && !direct && !isBrowserLoadableMediaSrc(source) && !failed;
+  const url = direct ?? blobUrl;
 
-  const label = alt || title || source.split('/').pop() || source;
+  useEffect(() => {
+    const node = containerRef.current;
+    if (near || !node) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        setNear(true);
+      }
+    }, { rootMargin: '300px 0px' });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [near]);
 
-  if (failed) {
-    return (
-      <span
-        className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/60 bg-muted px-2 py-1 text-xs text-muted-foreground"
-        title={source}
-      >
-        <VideoOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="truncate">{label}</span>
-      </span>
-    );
-  }
+  useEffect(() => {
+    if (!fallback) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    void fetchMediaBlob(source, projectId, 'video', controller.signal).then(blob => {
+      if (controller.signal.aborted) return;
+      if (!blob) {
+        setFailed(true);
+        return;
+      }
+      objectUrl = URL.createObjectURL(blob);
+      setBlobUrl(objectUrl);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [fallback, projectId, source]);
 
-  if (!resolved) {
-    return (
-      <span className="my-2 flex h-44 max-w-md animate-pulse items-center justify-center gap-2 rounded-xl border border-border/50 bg-muted text-xs text-muted-foreground">
-        <Film className="h-4 w-4 shrink-0" aria-hidden="true" />
-        <span className="truncate px-2">正在加载视频…</span>
-      </span>
-    );
-  }
+  const handleReady = () => {
+    setReady(true);
+  };
 
   return (
-    <div className="my-2 max-w-full overflow-hidden rounded-xl border border-border/50 bg-black/90 shadow-sm">
-      <video
-        src={resolved}
-        controls
-        playsInline
-        preload="metadata"
-        title={label}
-        aria-label={label}
-        className="block max-h-[420px] w-full max-w-2xl bg-black object-contain"
-      />
+    <div ref={containerRef} className="relative my-2 max-w-2xl overflow-hidden rounded-xl border border-border/50 bg-black/90 shadow-sm">
+      {failed ? (
+        <button type="button" className="flex h-40 w-full items-center justify-center gap-2 text-sm text-white"
+          onClick={() => { setBlobUrl(null); setIndex(0); setFailed(false); }}>
+          <VideoOff className="h-4 w-4" aria-hidden="true" />
+          视频加载失败，点击重试
+        </button>
+      ) : url ? (
+        <video
+          key={url}
+          src={url}
+          controls
+          playsInline
+          preload="metadata"
+          title={label}
+          aria-label={label}
+          onLoadedMetadata={handleReady}
+          onCanPlay={handleReady}
+          onError={() => {
+            setReady(false);
+            if (direct && !isBrowserLoadableMediaSrc(source)) setIndex(index + 1);
+            else setFailed(true);
+          }}
+          className="block max-h-[420px] min-h-[160px] w-full object-contain"
+        />
+      ) : <div className="h-40" />}
+      {!failed && !ready && (
+        <span className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-xs text-white/90">
+          <Film className="h-4 w-4" aria-hidden="true" />
+          {near ? '正在加载视频…' : label}
+        </span>
+      )}
     </div>
   );
 }

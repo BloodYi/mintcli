@@ -202,6 +202,17 @@ export const inferVideoMimeType = (path: string, fallbackType?: string): string 
   return fallbackType || 'video/mp4';
 };
 
+/** Direct playback URLs are only available on deployments with browser-native auth. */
+export function getDirectVideoSources(raw: string, projectId: string | null): string[] {
+  if (isBrowserLoadableMediaSrc(raw)) return [raw];
+  const path = extractMediaPath(raw);
+  if (!path) return [];
+  const url = isAppAssetPath(path)
+    ? api.assets?.fileUrl?.(path.split('/').pop()!)
+    : projectId && api.fileContentUrl?.(projectId, path);
+  return url ? [url] : [];
+}
+
 export async function fetchMediaBlob(
   rawSrc: string,
   projectId: string | null,

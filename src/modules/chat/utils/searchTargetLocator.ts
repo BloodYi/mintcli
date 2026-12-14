@@ -47,6 +47,16 @@ function normalizeSearchSnippet(snippet: string): string {
     .trim();
 }
 
+/** A partial page can only prove a hit with an exact time and matching text. */
+export function findExactSearchTargetIndex(messages: ChatMessage[], target: SearchTarget): number {
+  const time = Date.parse(target.timestamp ?? '');
+  const phrase = normalizeSearchSnippet(target.snippet ?? '');
+  if (!Number.isFinite(time) || !phrase) return -1;
+  return messages.findIndex(message =>
+    new Date(message.timestamp).getTime() === time && getSearchableText(message).includes(phrase),
+  );
+}
+
 /**
  * Returns the index of the best match, or -1 when the target is not in the
  * loaded transcript. The snippet is authoritative; the timestamp only breaks a

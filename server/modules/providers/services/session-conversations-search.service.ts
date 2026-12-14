@@ -96,6 +96,8 @@ type ProjectBucket = {
 
 const SUPPORTED_PROVIDERS = new Set<SearchableProvider>(['claude', 'codex', 'cursor', 'opencode', 'antigravity']);
 const MAX_MATCHES_PER_SESSION = 2;
+// Adapter reads can each materialize a full transcript. Bound concurrency per search.
+const HISTORY_READ_CONCURRENCY = 2;
 const RIPGREP_FILE_CHUNK_SIZE = 40;
 const RIPGREP_CHUNK_CONCURRENCY = 6;
 const UNKNOWN_PROJECT_KEY = '__unknown_project__';
@@ -716,7 +718,6 @@ async function runRipgrepFilesWithMatches(
 
 async function findMatchedFileKeys(
   searchablePathEntries: SearchablePathEntry[],
-  rawQuery: string,
   words: string[],
   signal?: AbortSignal,
 ): Promise<Set<string>> {
@@ -724,58 +725,13 @@ async function findMatchedFileKeys(
     return new Set();
   }
 
-  const normalizedQuery = rawQuery.trim().replace(/\s+/g, ' ');
-  const requireExactPhrase = words.length > 1 && normalizedQuery.length > 0;
-
-  if (requireExactPhrase) {
-    let matchedForPhrase = searchablePathEntries.slice();
-
-    // Keep ripgrep as an over-approximation for exact phrase mode by requiring
-    // each word to appear somewhere in the file, then defer strict phrase
-    // validation to the in-memory matcher.
-    for (const word of words) {
-      if (signal?.aborted) {
-        return new Set();
-      }
-
-      const matchedForWord = new Set<string>();
-      const fileChunks = chunkArray(
-        matchedForPhrase.map((entry) => entry.absolutePath),
-        RIPGREP_FILE_CHUNK_SIZE,
-      );
-
-      let nextChunkIndex = 0;
-      const workerCount = Math.min(RIPGREP_CHUNK_CONCURRENCY, fileChunks.length);
-      const workers = Array.from({ length: workerCount }, async () => {
-        while (nextChunkIndex < fileChunks.length && !signal?.aborted) {
-          const currentIndex = nextChunkIndex;
-          nextChunkIndex += 1;
-          const chunkMatches = await runRipgrepFilesWithMatches(word, fileChunks[currentIndex], signal);
-          for (const matchedPath of chunkMatches) {
-            matchedForWord.add(matchedPath);
-          }
-        }
-      });
-
-      await Promise.all(workers);
-      if (signal?.aborted) {
-        return new Set();
-      }
-
-      matchedForPhrase = matchedForPhrase.filter((entry) => matchedForWord.has(entry.normalizedPath));
-      if (matchedForPhrase.length === 0) {
-        break;
-      }
-    }
-
-    return new Set(matchedForPhrase.map((entry) => entry.normalizedPath));
-  }
-
   let remainingEntries = searchablePathEntries.slice();
 
   // Run one ripgrep pass per term and intersect by keeping only files that
   // matched every query word.
-  for (const word of words) {
+  // Test more selective terms first. Phrase order and repetitions are checked
+  // by the message matcher, so the file prefilter needs each term only once.
+  for (const word of [...new Set(words)].sort((a, b) => b.length - a.length)) {
     if (signal?.aborted) {
       return new Set();
     }
@@ -884,8 +840,9 @@ async function parseClaudeSessionMatches(
 
     let currentSessionId: string | null = null;
 
+    let fileStream: fsSync.ReadStream | undefined;
     try {
-      const fileStream = fsSync.createReadStream(session.jsonl_path);
+      fileStream = fsSync.createReadStream(session.jsonl_path);
       const rl = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
 
       for await (const line of rl) {
@@ -954,7 +911,7 @@ async function parseClaudeSessionMatches(
           state.fallbackAssistantText = text;
         }
 
-        if (!runtime.matchesQuery(text)) {
+        if (state.matches.length >= MAX_MATCHES_PER_SESSION || !runtime.matchesQuery(text)) {
           continue;
         }
 
@@ -967,10 +924,15 @@ async function parseClaudeSessionMatches(
           provider: 'claude',
           messageUuid: entry.uuid ? String(entry.uuid) : null,
         });
+        // Unnamed conversations still need the latest summary from the file.
+        if (targetSessionIds.size === 1 && session.custom_name?.trim()
+          && state.matches.length >= MAX_MATCHES_PER_SESSION) break;
       }
     } catch {
       runtime.claudeFileResultsCache.set(fileKey, new Map());
       return null;
+    } finally {
+      fileStream?.destroy();
     }
 
     const fileResults = new Map<string, SessionConversationResult>();
@@ -1019,8 +981,9 @@ async function parseCodexSessionMatches(
   let latestUserMessageText: string | null = null;
   const seenMessageFingerprints = new Set<string>();
 
+  let fileStream: fsSync.ReadStream | undefined;
   try {
-    const fileStream = fsSync.createReadStream(session.jsonl_path);
+    fileStream = fsSync.createReadStream(session.jsonl_path);
     const rl = readline.createInterface({ input: fileStream, crlfDelay: Infinity });
 
     for await (const line of rl) {
@@ -1084,15 +1047,12 @@ async function parseCodexSessionMatches(
         latestUserMessageText = text;
       }
 
+      if (matches.length >= MAX_MATCHES_PER_SESSION || !runtime.matchesQuery(text)) continue;
       const fingerprint = `${role}:${text.trim().toLowerCase()}`;
       if (seenMessageFingerprints.has(fingerprint)) {
         continue;
       }
       seenMessageFingerprints.add(fingerprint);
-
-      if (!runtime.matchesQuery(text)) {
-        continue;
-      }
 
       const { snippet, highlights } = runtime.buildSnippet(text);
       addSessionMatch(runtime, matches, {
@@ -1102,9 +1062,12 @@ async function parseCodexSessionMatches(
         timestamp: entry.timestamp ? String(entry.timestamp) : null,
         provider: 'codex',
       });
+      if (matches.length >= MAX_MATCHES_PER_SESSION && session.custom_name?.trim()) break;
     }
   } catch {
     return null;
+  } finally {
+    fileStream?.destroy();
   }
 
   if (matches.length === 0) {
@@ -1208,13 +1171,14 @@ export async function searchConversations(
   const sessionsByPathKey = new Map<string, SearchableSessionRow[]>();
   const searchablePathEntries: SearchablePathEntry[] = [];
   const historySessionKeys = new Set<string>();
+  const handoffIds = sessionsDb.getSessionHandoffIds();
 
   for (const session of searchableSessions) {
     // Native JSONL search stays fast. Other engines and cross-engine conversations
     // need their history adapter: a file-only scan cannot see their full transcript.
     if ((session.provider !== 'claude' && session.provider !== 'codex')
       || !session.jsonl_path || !fsSync.existsSync(session.jsonl_path)
-      || sessionsDb.getSessionHandoff(session.session_id)) {
+      || handoffIds.has(session.session_id)) {
       historySessionKeys.add(getSessionKey(session));
       continue;
     }
@@ -1237,7 +1201,7 @@ export async function searchConversations(
 
   let matchedFileKeys: Set<string>;
   try {
-    matchedFileKeys = await findMatchedFileKeys(searchablePathEntries, safeQuery, words, signal ?? undefined);
+    matchedFileKeys = await findMatchedFileKeys(searchablePathEntries, words, signal ?? undefined);
   } catch {
     // Under process limits ripgrep can fail to start (EAGAIN). The prefilter is
     // optional: directly parse the indexed transcripts so content remains searchable.
@@ -1293,20 +1257,33 @@ export async function searchConversations(
       sessions: [],
     };
 
-    for (const session of bucket.sessions) {
-      if (runtime.totalMatches >= runtime.limit || runtime.isAborted()) {
-        break;
-      }
-      const useHistory = historySessionKeys.has(getSessionKey(session));
-      if (!useHistory && !matchedSessionKeys.has(getSessionKey(session))) {
+    const candidates = bucket.sessions.filter(session =>
+      historySessionKeys.has(getSessionKey(session)) || matchedSessionKeys.has(getSessionKey(session)),
+    );
+    for (let index = 0; index < candidates.length;) {
+      if (runtime.totalMatches >= runtime.limit || runtime.isAborted()) break;
+      const session = candidates[index++];
+      if (!historySessionKeys.has(getSessionKey(session))) {
+        const result = await parseSessionMatches(session, runtime);
+        if (result) projectResult.sessions.push(result);
         continue;
       }
 
-      const sessionResult = useHistory
-        ? await parseHistorySessionMatches(session, runtime)
-        : await parseSessionMatches(session, runtime);
-      if (sessionResult) {
-        projectResult.sessions.push(sessionResult);
+      // Parse independent provider histories concurrently but commit hits in
+      // sidebar order so a faster older session cannot consume the result limit.
+      const batch = [session];
+      const capacity = Math.min(HISTORY_READ_CONCURRENCY, runtime.limit - runtime.totalMatches);
+      while (batch.length < capacity && index < candidates.length
+        && historySessionKeys.has(getSessionKey(candidates[index]))) {
+        batch.push(candidates[index++]);
+      }
+      const hits = await Promise.all(batch.map(row => parseHistorySessionMatches(row, { ...runtime })));
+      for (const hit of hits) {
+        if (runtime.isAborted() || runtime.totalMatches >= runtime.limit) break;
+        if (!hit) continue;
+        hit.matches = hit.matches.slice(0, runtime.limit - runtime.totalMatches);
+        runtime.totalMatches += hit.matches.length;
+        projectResult.sessions.push(hit);
       }
     }
 

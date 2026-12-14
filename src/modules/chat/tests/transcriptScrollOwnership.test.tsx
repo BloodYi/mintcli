@@ -303,3 +303,51 @@ it('shares a pending first page and ignores it after switching sessions', async 
   expect(result.current.totalMessages).toBe(0);
   expect(result.current.hasMoreMessages).toBe(false);
 });
+
+it('uses a matching timestamp and snippet without fetching a complete long transcript', async () => {
+  const timestamp = '2026-01-01T00:00:00.000Z';
+  const store = createStore(new Map([[SESSION_A, [buildMessage(1, timestamp)]]]));
+  store.fetchFromServer.mockResolvedValueOnce({ ...store.getSessionSlot(SESSION_A), hasMore: true });
+  const session = { id: SESSION_A, __searchTargetSnippet: 'message 1', __searchTargetTimestamp: timestamp } as unknown as ProjectSession;
+  const { result } = await renderChatSessionState({ session, store });
+  await act(async () => {});
+  expect(store.fetchFromServer).toHaveBeenCalledTimes(1);
+  expect(result.current.hasMoreMessages).toBe(true);
+});
+
+it('cancels the full lookup for an older hit when leaving the session', async () => {
+  const store = createStore(new Map([[SESSION_A, [buildMessage(1, '2026-01-01T00:00:00Z')]]]));
+  let finish!: (slot: ReturnType<typeof store.getSessionSlot>) => void;
+  store.fetchFromServer.mockResolvedValueOnce({ ...store.getSessionSlot(SESSION_A), hasMore: true })
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const session = { id: SESSION_A, __searchTargetSnippet: 'message 1', __searchTargetTimestamp: '2025-01-01T00:00:00Z' } as unknown as ProjectSession;
+  const { result, rerender } = await renderChatSessionState({ session, store });
+  await act(async () => {});
+  expect(store.fetchFromServer).toHaveBeenCalledTimes(2);
+  const [, request] = store.fetchFromServer.mock.calls[1] as unknown as [string, { signal: AbortSignal; limit: number | null }];
+  expect(request.limit).toBeNull();
+  await act(async () => rerender({ session: { id: SESSION_B } as ProjectSession }));
+  expect(request.signal.aborted).toBe(true);
+  await act(async () => finish({ ...store.getSessionSlot(SESSION_A), total: 999 }));
+  expect(result.current.totalMessages).toBe(0);
+});
+
+it('subscribes once per socket and session even while the history read is blocked', async () => {
+  const { useChatSessionState } = await import('@/modules/chat/hooks/useChatSessionState');
+  const store = createStore(new Map());
+  store.fetchFromServer.mockImplementationOnce(() => new Promise(() => {}));
+  const sendMessage = vi.fn();
+  const socket = {} as WebSocket;
+  const lastSeqRef = { current: new Map([[SESSION_A, 14]]) };
+  const statusCheckSentAtRef = { current: new Map() };
+  const resetStreamingState = vi.fn();
+  const hook = renderHook(({ ws }) => useChatSessionState({
+    isActive: true, ws, selectedProject: { ...project }, selectedSession: { id: SESSION_A } as ProjectSession,
+    sessionStore: store as never, sendMessage, lastSeqRef, statusCheckSentAtRef, resetStreamingState,
+  }), { initialProps: { ws: socket } });
+  hook.rerender({ ws: socket });
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  hook.rerender({ ws: {} as WebSocket });
+  expect(sendMessage).toHaveBeenCalledTimes(2);
+  expect(sendMessage).toHaveBeenLastCalledWith({ type: 'chat.subscribe', sessions: [{ sessionId: SESSION_A, lastSeq: 14 }] });
+});

@@ -43,6 +43,15 @@ function shouldForceAttachmentDownload(filePath: string, contentType: string): b
   return ACTIVE_DOCUMENT_EXTENSIONS.has(extension);
 }
 
+function setContentHeaders(response: Response, filePath: string, contentType: string): void {
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+  if (shouldForceAttachmentDownload(filePath, contentType)) {
+    response.attachment(path.basename(filePath) || 'download');
+  }
+  response.setHeader('Content-Type', contentType);
+}
+
 type FileTreeUploadLimits = {
   maximumFileSizeMegabytes: number;
   maximumFileCount: number;
@@ -173,6 +182,16 @@ export function createFileTreeRouter(
 
   router.get('/projects/:projectId/files/content', createRouteHandler(async (request, response) => {
     const filePath = readRequiredString(request.query.path, 'path', 'Invalid file path');
+    // Let Express handle byte ranges, HEAD and aborted seeks without opening
+    // a second stream. Use the same authorization and document policy as downloads.
+    if (/\.(?:mp4|webm|mov|m4v|ogv)$/i.test(filePath)) {
+      const file = await services.resolveContentFile(readProjectId(request), filePath);
+      if (response.destroyed) return;
+      setContentHeaders(response, filePath, file.contentType);
+      response.setHeader('Cache-Control', 'private, no-cache');
+      response.sendFile(file.filePath, { dotfiles: 'allow', cacheControl: false });
+      return;
+    }
     const file = await services.openFile(readProjectId(request), filePath);
     // pipeline() throws synchronously into a destroyed response and would never
     // take ownership of the stream, leaking its file descriptor.
@@ -180,13 +199,7 @@ export function createFileTreeRouter(
       file.stream.destroy();
       return;
     }
-    response.setHeader('X-Content-Type-Options', 'nosniff');
-    response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
-    if (shouldForceAttachmentDownload(filePath, file.contentType)) {
-      const safeName = path.basename(filePath).replace(/["\r\n]/g, '_') || 'download';
-      response.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
-    }
-    response.setHeader('Content-Type', file.contentType);
+    setContentHeaders(response, filePath, file.contentType);
     await new Promise<void>((resolve) => {
       pipeline(file.stream, response, (error) => {
         if (error && (error as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {

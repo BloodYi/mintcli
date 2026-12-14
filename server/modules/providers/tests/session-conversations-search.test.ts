@@ -167,3 +167,46 @@ test('one unavailable provider history does not suppress matches from another co
     } finally { adapter.fetchHistory = original; }
   });
 });
+
+test('overlapping adapter reads respect the session order and the global match limit', async () => {
+  await isolated(async () => {
+    for (const id of ['one', 'two', 'three']) {
+      sessionsDb.createSession(id, 'antigravity', '/tmp/search-project');
+    }
+    const adapter = providerRegistry.resolveProvider('antigravity').sessions;
+    const original = adapter.fetchHistory;
+    const started: string[] = [];
+    let pending = 0;
+    let peak = 0;
+    adapter.fetchHistory = async id => {
+      started.push(id);
+      peak = Math.max(peak, ++pending);
+      if (started.length === 1) await new Promise(resolve => setImmediate(resolve));
+      pending--;
+      const messages = [message('antigravity', 'needle first'), message('antigravity', 'needle second')];
+      return { messages, total: messages.length, hasMore: false, offset: 0, limit: null };
+    };
+    try {
+      const result = await searchConversations('needle', 3);
+      assert.equal(peak, 2);
+      assert.equal(started.length, 2);
+      assert.deepEqual(result.results[0].sessions.map(row => row.sessionId), started);
+      assert.deepEqual(result.results[0].sessions.map(row => row.matches.length), [2, 1]);
+      assert.equal(result.totalMatches, 3);
+    } finally { adapter.fetchHistory = original; }
+  });
+});
+
+test('native search keeps phrase order and repetition while limiting results per session', async () => {
+  await isolated(async directory => {
+    const file = path.join(directory, 'named.jsonl');
+    const lines = ['longword go go', 'go longword', 'go go longword one', 'go go longword two', 'go go longword three'];
+    await writeFile(file, lines.map(text => JSON.stringify({
+      type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
+    })).join('\n'));
+    sessionsDb.createSession('named', 'codex', directory, 'Named session', undefined, undefined, file);
+    const result = await searchConversations('go go longword');
+    assert.equal(result.totalMatches, 2);
+    assert.deepEqual(result.results[0].sessions[0].matches.map(hit => hit.snippet), lines.slice(2, 4));
+  });
+});
