@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig, loadEnv } from 'vite'
@@ -74,21 +75,16 @@ export default defineConfig(({ mode }) => {
       rollupOptions: {
         output: {
           manualChunks: {
+            ...Object.fromEntries(readdirSync('src/modules/i18n/locales')
+              .filter(language => !['en', 'zh-CN', 'zh-TW'].includes(language))
+              .map(language => {
+                const directory = `src/modules/i18n/locales/${language}`
+                return [`locale-${language}`, readdirSync(directory)
+                  .filter(file => file.endsWith('.json')).map(file => `./${directory}/${file}`)]
+              })),
             'vendor-react': ['react', 'react/jsx-runtime', 'react-dom', 'react-router-dom'],
-            // Keep the JSX runtime in the eager React chunk so editor imports stay lazy.
+            // Let Rollup split CodeMirror automatically so shared JSX and Babel helpers stay eager.
             'vendor-xterm': ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-clipboard', '@xterm/addon-webgl'],
-            'vendor-codemirror': [
-              '@uiw/react-codemirror',
-              '@codemirror/lang-css',
-              '@codemirror/lang-html',
-              '@codemirror/lang-javascript',
-              '@codemirror/lang-json',
-              '@codemirror/lang-markdown',
-              '@codemirror/lang-python',
-              '@codemirror/merge',
-              '@codemirror/theme-one-dark',
-              '@replit/codemirror-minimap',
-            ],
             'vendor-markdown': ['react-markdown', 'remark-gfm', 'remark-math', 'remark-breaks', 'rehype-katex', 'katex'],
             'vendor-syntax': ['react-syntax-highlighter'],
           }

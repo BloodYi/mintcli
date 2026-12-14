@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -6,21 +6,22 @@ import { ProviderLoginModal } from '@/modules/provider-auth';
 import { Button } from '@/shared/ui';
 import SettingsSidebar from '@/modules/settings/SettingsSidebar';
 import AgentsSettingsTab from '@/modules/settings/tabs/agents-settings/AgentsSettingsTab';
-import AppearanceSettingsTab from '@/modules/settings/tabs/AppearanceSettingsTab';
-import UiAdjustmentSettingsTab from '@/modules/settings/tabs/UiAdjustmentSettingsTab';
-import CredentialsSettingsTab from '@/modules/settings/tabs/api-settings/CredentialsSettingsTab';
-import VoiceSettingsTab from '@/modules/settings/tabs/VoiceSettingsTab';
-import GitSettingsTab from '@/modules/settings/tabs/git-settings/GitSettingsTab';
-import BrowserUseSettingsTab from '@/modules/settings/tabs/browser-use-settings/BrowserUseSettingsTab';
-import NotificationsSettingsTab from '@/modules/settings/tabs/NotificationsSettingsTab';
-import TasksSettingsTab from '@/modules/settings/tabs/tasks-settings/TasksSettingsTab';
 import { PluginSettingsTab } from '@/modules/plugins';
-import AboutTab from '@/modules/settings/tabs/AboutTab';
 import { useSettingsController } from '@/modules/settings/hooks/useSettingsController';
 import { useWebPush } from '@/modules/settings/hooks/useWebPush';
 import type { AgentSettingsProject } from '@/shared/types';
 import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
 import { getDesktopNotificationsBridge } from '@/shared/utils';
+
+const AppearanceSettingsTab = lazy(() => import('@/modules/settings/tabs/AppearanceSettingsTab'));
+const UiAdjustmentSettingsTab = lazy(() => import('@/modules/settings/tabs/UiAdjustmentSettingsTab'));
+const CredentialsSettingsTab = lazy(() => import('@/modules/settings/tabs/api-settings/CredentialsSettingsTab'));
+const VoiceSettingsTab = lazy(() => import('@/modules/settings/tabs/VoiceSettingsTab'));
+const GitSettingsTab = lazy(() => import('@/modules/settings/tabs/git-settings/GitSettingsTab'));
+const BrowserUseSettingsTab = lazy(() => import('@/modules/settings/tabs/browser-use-settings/BrowserUseSettingsTab'));
+const NotificationsSettingsTab = lazy(() => import('@/modules/settings/tabs/NotificationsSettingsTab'));
+const TasksSettingsTab = lazy(() => import('@/modules/settings/tabs/tasks-settings/TasksSettingsTab'));
+const AboutTab = lazy(() => import('@/modules/settings/tabs/AboutTab'));
 
 type SettingsProps = {
   isOpen: boolean;
@@ -77,22 +78,13 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     unsubscribe: pushUnsubscribe,
   } = useWebPush();
 
-  const handleEnablePush = async () => {
-    await pushSubscribe();
-    // Server sets webPush: true in preferences on subscribe; sync local state
-    setNotificationPreferences({
-      ...notificationPreferences,
-      channels: { ...notificationPreferences.channels, webPush: true },
-    });
-  };
-
-  const handleDisablePush = async () => {
-    await pushUnsubscribe();
-    // Server sets webPush: false in preferences on unsubscribe; sync local state
-    setNotificationPreferences({
-      ...notificationPreferences,
-      channels: { ...notificationPreferences.channels, webPush: false },
-    });
+  const updatePush = async (webPush: boolean) => {
+    const success = await (webPush ? pushSubscribe() : pushUnsubscribe());
+    if (!success) return;
+    setNotificationPreferences(current => ({
+      ...current,
+      channels: { ...current.channels, webPush },
+    }));
   };
 
   useEffect(() => {
@@ -222,63 +214,65 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
           {/* Content */}
           <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
             <div key={activeTab} className="settings-content-enter min-w-0 space-y-6 overflow-x-hidden p-4 pb-safe-area-inset-bottom md:space-y-8 md:p-6">
-              {activeTab === 'appearance' && (
-                <AppearanceSettingsTab
-                  projectSortOrder={projectSortOrder}
-                  onProjectSortOrderChange={setProjectSortOrder}
-                  codeEditorSettings={codeEditorSettings}
-                  onCodeEditorWordWrapChange={(value) => updateCodeEditorSetting('wordWrap', value)}
-                  onCodeEditorShowMinimapChange={(value) => updateCodeEditorSetting('showMinimap', value)}
-                  onCodeEditorLineNumbersChange={(value) => updateCodeEditorSetting('lineNumbers', value)}
-                  onCodeEditorFontSizeChange={(value) => updateCodeEditorSetting('fontSize', value)}
-                />
-              )}
+              <Suspense fallback={<div role="status">{t('common:status.loading')}</div>}>
+                {activeTab === 'appearance' && (
+                  <AppearanceSettingsTab
+                    projectSortOrder={projectSortOrder}
+                    onProjectSortOrderChange={setProjectSortOrder}
+                    codeEditorSettings={codeEditorSettings}
+                    onCodeEditorWordWrapChange={(value) => updateCodeEditorSetting('wordWrap', value)}
+                    onCodeEditorShowMinimapChange={(value) => updateCodeEditorSetting('showMinimap', value)}
+                    onCodeEditorLineNumbersChange={(value) => updateCodeEditorSetting('lineNumbers', value)}
+                    onCodeEditorFontSizeChange={(value) => updateCodeEditorSetting('fontSize', value)}
+                  />
+                )}
 
-              {activeTab === 'ui' && <UiAdjustmentSettingsTab />}
+                {activeTab === 'ui' && <UiAdjustmentSettingsTab />}
 
-              {activeTab === 'git' && <GitSettingsTab />}
+                {activeTab === 'git' && <GitSettingsTab />}
 
-              {activeTab === 'agents' && (
-                <AgentsSettingsTab
-                  providerAuthStatus={providerAuthStatus}
-                  onProviderLogin={openLoginForProvider}
-                  claudePermissions={claudePermissions}
-                  onClaudePermissionsChange={setClaudePermissions}
-                  cursorPermissions={cursorPermissions}
-                  onCursorPermissionsChange={setCursorPermissions}
-                  codexPermissionMode={codexPermissionMode}
-                  onCodexPermissionModeChange={setCodexPermissionMode}
-                  projects={projects}
-                />
-              )}
+                {activeTab === 'agents' && (
+                  <AgentsSettingsTab
+                    providerAuthStatus={providerAuthStatus}
+                    onProviderLogin={openLoginForProvider}
+                    claudePermissions={claudePermissions}
+                    onClaudePermissionsChange={setClaudePermissions}
+                    cursorPermissions={cursorPermissions}
+                    onCursorPermissionsChange={setCursorPermissions}
+                    codexPermissionMode={codexPermissionMode}
+                    onCodexPermissionModeChange={setCodexPermissionMode}
+                    projects={projects}
+                  />
+                )}
 
-              {activeTab === 'tasks' && <TasksSettingsTab />}
+                {activeTab === 'tasks' && <TasksSettingsTab />}
 
-              {activeTab === 'browser' && <BrowserUseSettingsTab />}
+                {activeTab === 'browser' && <BrowserUseSettingsTab />}
 
-              {activeTab === 'notifications' && (
-                <NotificationsSettingsTab
-                  notificationPreferences={notificationPreferences}
-                  onNotificationPreferencesChange={setNotificationPreferences}
-                  pushPermission={pushPermission}
-                  isPushSubscribed={isPushSubscribed}
-                  isPushLoading={isPushLoading}
-                  onEnablePush={handleEnablePush}
-                  onDisablePush={handleDisablePush}
-                  isDesktop={Boolean(desktopNotificationsBridge)}
-                  desktopNotifications={desktopNotificationsState}
-                  onEnableDesktopNotifications={handleEnableDesktopNotifications}
-                  onDisableDesktopNotifications={handleDisableDesktopNotifications}
-                />
-              )}
+                {activeTab === 'notifications' && (
+                  <NotificationsSettingsTab
+                    notificationPreferences={notificationPreferences}
+                    onNotificationPreferencesChange={setNotificationPreferences}
+                    pushPermission={pushPermission}
+                    isPushSubscribed={isPushSubscribed}
+                    isPushLoading={isPushLoading}
+                    onEnablePush={() => updatePush(true)}
+                    onDisablePush={() => updatePush(false)}
+                    isDesktop={Boolean(desktopNotificationsBridge)}
+                    desktopNotifications={desktopNotificationsState}
+                    onEnableDesktopNotifications={handleEnableDesktopNotifications}
+                    onDisableDesktopNotifications={handleDisableDesktopNotifications}
+                  />
+                )}
 
-              {activeTab === 'api' && <CredentialsSettingsTab />}
+                {activeTab === 'api' && <CredentialsSettingsTab />}
 
-              {activeTab === 'voice' && <VoiceSettingsTab />}
+                {activeTab === 'voice' && <VoiceSettingsTab />}
 
-              {activeTab === 'plugins' && <PluginSettingsTab />}
+                {activeTab === 'plugins' && <PluginSettingsTab />}
 
-              {activeTab === 'about' && <AboutTab />}
+                {activeTab === 'about' && <AboutTab />}
+              </Suspense>
             </div>
           </main>
         </div>

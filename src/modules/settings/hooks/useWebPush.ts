@@ -7,8 +7,8 @@ type WebPushState = {
   permission: NotificationPermission | 'unsupported';
   isSubscribed: boolean;
   isLoading: boolean;
-  subscribe: () => Promise<void>;
-  unsubscribe: () => Promise<void>;
+  subscribe: () => Promise<boolean>;
+  unsubscribe: () => Promise<boolean>;
 };
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
@@ -42,7 +42,7 @@ export function useWebPush(): WebPushState {
     if (permission === 'unsupported') return;
 
     navigator.serviceWorker.ready.then((registration) => {
-      registration.pushManager.getSubscription().then((sub) => {
+      return registration.pushManager.getSubscription().then((sub) => {
         setIsSubscribed(sub !== null);
       });
     }).catch(() => {
@@ -51,13 +51,13 @@ export function useWebPush(): WebPushState {
   }, [permission]);
 
   const subscribe = useCallback(async () => {
-    if (permission === 'unsupported') return;
+    if (permission === 'unsupported') return false;
     setIsLoading(true);
 
     try {
       const perm = await Notification.requestPermission();
       setPermission(perm);
-      if (perm !== 'granted') return;
+      if (perm !== 'granted') return false;
 
       const keyRes = await api.settings.push.vapidPublicKey();
       const { publicKey } = await keyRes.json();
@@ -69,14 +69,17 @@ export function useWebPush(): WebPushState {
       });
 
       const subJson = subscription.toJSON();
-      await api.settings.push.subscribe({
+      const response = await api.settings.push.subscribe({
         endpoint: subJson.endpoint,
         keys: subJson.keys,
       });
 
+      if (!response.ok) throw new Error('Push registration failed');
       setIsSubscribed(true);
+      return true;
     } catch (err) {
       console.error('Push subscribe failed:', err);
+      return false;
     } finally {
       setIsLoading(false);
     }
@@ -89,12 +92,15 @@ export function useWebPush(): WebPushState {
       const subscription = await registration.pushManager.getSubscription();
       if (subscription) {
         const endpoint = subscription.endpoint;
+        const response = await api.settings.push.unsubscribe(endpoint);
+        if (!response.ok) throw new Error('Push removal failed');
         await subscription.unsubscribe();
-        await api.settings.push.unsubscribe(endpoint);
       }
       setIsSubscribed(false);
+      return true;
     } catch (err) {
       console.error('Push unsubscribe failed:', err);
+      return false;
     } finally {
       setIsLoading(false);
     }

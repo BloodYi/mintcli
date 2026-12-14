@@ -204,3 +204,13 @@ test('two edits in one batch both survive', async () => {
   assert.equal(result.current.codeEditorSettings.fontSize, '20');
   assert.equal(result.current.codeEditorSettings.wordWrap, true);
 });
+
+test('opening settings writes nothing and quick close flushes the last sort edit', async () => {
+  const { result, unmount } = await renderSettings();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 550)); });
+  const store = await loadPreferenceStore();
+  assert.equal(store.readUserPreference('projectSortOrder', null), null);
+  act(() => result.current.setProjectSortOrder('date'));
+  unmount();
+  assert.equal(store.readUserPreference('projectSortOrder', null), 'date');
+});

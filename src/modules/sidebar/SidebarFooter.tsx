@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 
 import { UsageShortcuts } from '@/modules/sidebar/UsageShortcuts';
 import SidebarHostPressureWarning from '@/modules/sidebar/SidebarHostPressureWarning';
+import { preloadSettingsDialog } from '@/modules/sidebar/utils/settingsLoader';
 
 type SidebarFooterProps = {
   updateAvailable: boolean;
@@ -23,7 +24,9 @@ export default function SidebarFooter({ updateAvailable, onShowVersionModal, res
     {restartRequired && <div role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-amber-600"><AlertTriangle className="h-4 w-4" />{t('version.restartRequired')}</div>}
     <div className="px-3 py-2">
       <UsageShortcuts />
-      <button type="button" onClick={onShowSettings} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"><Settings className="h-4 w-4" />{t('actions.settings')}</button>
+      <button type="button" onPointerEnter={preloadSettingsDialog}
+        onFocus={preloadSettingsDialog}
+        onClick={onShowSettings} className="flex min-h-10 w-full items-center gap-2 rounded-lg px-2.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"><Settings className="h-4 w-4" />{t('actions.settings')}</button>
     </div>
     <button type="button" onClick={onShowVersionModal} aria-haspopup="dialog"
       className="flex min-h-11 w-full flex-wrap items-center justify-between gap-1 px-5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
