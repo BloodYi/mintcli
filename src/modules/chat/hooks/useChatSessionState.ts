@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { MutableRefObject } from 'react';
 
 import { api } from '@/shared/api';
+import { CHAT_TRANSPORT_RESUMED } from '@/shared/constants';
 import type { MarkSessionIdle, SessionActivityMap,Project,ProjectSession,LLMProvider,NormalizedMessage,ChatMessage,DiffCalculator } from '@/shared/types';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
@@ -770,6 +771,18 @@ export function useChatSessionState({
       setIsLoadingSessionMessages(false);
     });
   }, [projectId, selectedSessionId, sessionStore]);
+
+  // A failed opening read may have exhausted both attempts while offline.
+  // Leave hydrated sessions to the normal bounded reconnect refresh.
+  useEffect(() => {
+    if (!isActive || !selectedSessionId) return;
+    const retryFailedOpen = () => {
+      const slot = sessionStore.getSessionSlot(selectedSessionId);
+      if (slot?.status === 'error' && !slot.fetchedAt) loadSessionMessages();
+    };
+    window.addEventListener(CHAT_TRANSPORT_RESUMED, retryFailedOpen);
+    return () => window.removeEventListener(CHAT_TRANSPORT_RESUMED, retryFailedOpen);
+  }, [isActive, loadSessionMessages, selectedSessionId, sessionStore]);
 
   // Main session loading effect — store-based.
   //

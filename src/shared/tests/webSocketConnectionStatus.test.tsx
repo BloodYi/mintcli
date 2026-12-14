@@ -312,3 +312,55 @@ test('reconnect replays only unconfirmed chat sends with stable delivery identif
   act(() => socket(2).serverOpens());
   assert.deepEqual(socket(2).sent,[]);
 });
+
+test('a long background stay replaces a falsely open socket once and preserves pending sends', () => {
+  renderProvider();
+  act(() => socket(0).serverOpens());
+  const lateClose = socket(0).onclose;
+  const lateOpen = socket(0).onopen;
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  act(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    vi.advanceTimersByTime(60000);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('focus'));
+    send({ type: 'chat.send', sessionId: 's', content: 'hello' });
+  });
+  assert.equal(socket(0).readyState, FakeWebSocket.CLOSED);
+  assert.equal(FakeWebSocket.instances.length, 2);
+  act(() => { lateClose?.(); lateOpen?.(); socket(1).serverOpens(); });
+  assert.equal(lastStatus(), 'connected');
+  assert.deepEqual(sentTypes(1), ['chat.send']);
+  assert.deepEqual(sentTypes(0), []);
+  hidden.mockRestore();
+});
+
+test('missing receipts force replay with the same id even when close never fires', () => {
+  renderProvider();
+  act(() => socket(0).serverOpens());
+  socket(0).close = vi.fn();
+  act(() => send({ type: 'chat.send', sessionId: 's', content: 'hello' }));
+  act(() => vi.advanceTimersByTime(10000));
+  act(() => socket(1).serverOpens());
+  assert.deepEqual(socket(1).sent, socket(0).sent);
+  const { deliveryId } = JSON.parse(socket(1).sent[0]);
+  act(() => socket(1).onmessage?.({ data: JSON.stringify({ kind: 'chat.received', deliveryId }) }));
+  act(() => vi.advanceTimersByTime(30000));
+  assert.equal(FakeWebSocket.instances.length, 2);
+});
+
+test('online bypasses backoff and cancels abandoned retries, including a stalled handshake', () => {
+  const view = renderProvider();
+  act(() => { vi.advanceTimersByTime(12000); });
+  assert.equal(lastStatus(), 'disconnected');
+  act(() => { window.dispatchEvent(new Event('online')); socket(1).serverOpens(); });
+  act(() => { vi.advanceTimersByTime(30000); });
+  assert.equal(FakeWebSocket.instances.length, 2);
+  act(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  assert.equal(FakeWebSocket.instances.length, 3);
+  view.unmount();
+  act(() => { window.dispatchEvent(new Event('online')); vi.advanceTimersByTime(60000); });
+  assert.equal(FakeWebSocket.instances.length, 3);
+});

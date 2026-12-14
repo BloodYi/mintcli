@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useAuth } from '@/modules/auth';
+import { CHAT_TRANSPORT_RESUMED } from '@/shared/constants';
 import { IS_PLATFORM } from '@/shared/utils';
 import { expireAuthSession, isAuthTokenExpired } from '@/shared/authToken';
 import type { ServerEvent } from '@/shared/types';
@@ -22,6 +23,19 @@ type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
  * the cap the oldest frame is dropped, so memory stays bounded.
  */
 const OUTBOX_LIMIT = 200;
+const RESUME_AFTER_MS = 15_000;
+const HANDSHAKE_TIMEOUT_MS = 12_000;
+const RECEIPT_TIMEOUT_MS = 10_000;
+
+// Mobile browsers can leave an abandoned connection OPEN or CLOSING indefinitely.
+// Detach first so a delayed close cannot disconnect its replacement.
+function retireSocket(socket: WebSocket) {
+  socket.onopen = null;
+  socket.onmessage = null;
+  socket.onclose = null;
+  socket.onerror = null;
+  socket.close();
+}
 
 type WebSocketContextType = {
   ws: WebSocket | null;
@@ -90,6 +104,18 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   // not read as a lost connection, or every page load would flash the indicator.
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // One deadline per socket, first for opening and then for outstanding receipts.
+  const deadlineRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearDeadline = useCallback(() => {
+    if (deadlineRef.current !== null) clearTimeout(deadlineRef.current);
+    deadlineRef.current = null;
+  }, []);
+  const watchReceipts = useCallback((socket: WebSocket, reconnect: () => void) => {
+    if (deadlineRef.current !== null || !unconfirmed.current.size) return;
+    deadlineRef.current = setTimeout(() => {
+      if (wsRef.current === socket && unconfirmed.current.size) reconnect();
+    }, RECEIPT_TIMEOUT_MS);
+  }, []);
   const { isLoading: isAuthLoading, token, user } = useAuth();
   // The socket authenticates once, at the handshake; the server never checks
   // the token of an open socket again. So a refreshed token only has to reach
@@ -139,6 +165,20 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   const connect = useCallback(function connect() {
     if (unmountedRef.current) return; // Prevent connection if unmounted
     if (!IS_PLATFORM && (isAuthLoading || !user)) return;
+    if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+    reconnectTimeoutRef.current = null;
+    clearDeadline();
+    if (wsRef.current) {
+      retireSocket(wsRef.current);
+      wsRef.current = null;
+      setConnectionStatus('disconnected');
+    }
+    const scheduleRetry = () => {
+      clearDeadline();
+      setConnectionStatus('disconnected');
+      reconnectTimeoutRef.current = setTimeout(connect,
+        Math.min(30000, 3000 * 2 ** Math.max(0, failures.current++ - 1)));
+    };
     try {
       // Read at call time, so a reconnect after a drop uses the latest token.
       const wsUrl = buildWebSocketUrl(tokenRef.current);
@@ -150,7 +190,16 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       // handshake completes.
       wsRef.current = websocket;
 
+      deadlineRef.current = setTimeout(() => {
+        if (wsRef.current !== websocket) return;
+        retireSocket(websocket);
+        wsRef.current = null;
+        scheduleRetry();
+      }, HANDSHAKE_TIMEOUT_MS);
+
       websocket.onopen = () => {
+        if (wsRef.current !== websocket) return;
+        clearDeadline();
         failures.current = 0;
         setConnectionStatus('connected');
         // What was sent during the handshake or the outage goes out before the
@@ -158,10 +207,13 @@ const useWebSocketProviderState = (): WebSocketContextType => {
         // session state: those checks then already see the queued sends.
         try {
           for (const payload of unconfirmed.current.values()) websocket.send(payload);
+          watchReceipts(websocket, connect);
           flushOutbox(websocket);
         } catch (error) {
           console.error('Error sending queued WebSocket messages:', error);
-          websocket.close();
+          retireSocket(websocket);
+          wsRef.current = null;
+          scheduleRetry();
           return;
         }
         if (hasConnectedRef.current) {
@@ -172,11 +224,13 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       };
 
       websocket.onmessage = (event) => {
+        if (wsRef.current !== websocket) return;
         try {
           const data = JSON.parse(event.data) as ServerEvent;
           const receipt = data as { kind?: string; deliveryId?: string };
           if (receipt.kind === 'chat.received' && receipt.deliveryId) {
             unconfirmed.current.delete(receipt.deliveryId);
+            if (!unconfirmed.current.size) clearDeadline();
             return;
           }
           dispatch(data);
@@ -189,17 +243,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
         if (wsRef.current !== websocket) {
           return;
         }
-        // Also reached when the very first attempt fails, which is a lost
-        // connection too. The effect cleanup detaches this handler before
-        // closing a socket on purpose, so a sign-out never gets here.
-        setConnectionStatus('disconnected');
         wsRef.current = null;
-
-        // Attempt to reconnect after 3 seconds
-        reconnectTimeoutRef.current = setTimeout(() => {
-          if (unmountedRef.current) return; // Prevent reconnection if unmounted
-          connect();
-        }, Math.min(30000, 3000 * 2 ** Math.max(0, failures.current++ - 1)));
+        scheduleRetry();
       };
 
       websocket.onerror = (error) => {
@@ -208,8 +253,9 @@ const useWebSocketProviderState = (): WebSocketContextType => {
 
     } catch (error) {
       console.error('Error creating WebSocket connection:', error);
+      scheduleRetry();
     }
-  }, [dispatch, flushOutbox, isAuthLoading, user]); // the token is read from tokenRef, see above
+  }, [clearDeadline, dispatch, flushOutbox, isAuthLoading, user, watchReceipts]); // the token is read from tokenRef, see above
 
   // Declared after `connect` so the effect body does not reference it before
   // initialization. `connect` is memoized on [dispatch, flushOutbox,
@@ -228,7 +274,44 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     acceptsQueuedFramesRef.current = true;
     connect();
 
+    // A real resume can deliver visibilitychange, pageshow and online together.
+    // Replace even a nominally OPEN socket, without dropping this login's outbox.
+    let hiddenAt = document.hidden ? Date.now() : null;
+    let networkChanged = false;
+    let lastRecovery = -Infinity;
+    const hide = () => { hiddenAt ??= Date.now(); };
+    const resume = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      const longSleep = hiddenAt !== null && now - hiddenAt >= RESUME_AFTER_MS;
+      hiddenAt = null;
+      const lost = !wsRef.current || wsRef.current.readyState >= WebSocket.CLOSING;
+      if (!longSleep && !networkChanged && !lost) return;
+      networkChanged = false;
+      if (!lost && now - lastRecovery < 1000) return;
+      lastRecovery = now;
+      failures.current = 0;
+      connect();
+      window.dispatchEvent(new Event(CHAT_TRANSPORT_RESUMED));
+    };
+    const visibility = () => document.hidden ? hide() : resume();
+    const online = () => { networkChanged = true; resume(); };
+    const show = (event: PageTransitionEvent) => {
+      if (event.persisted) online();
+    };
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', show);
+    window.addEventListener('online', online);
+    window.addEventListener('focus', resume);
+
     return () => {
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pageshow', show);
+      window.removeEventListener('online', online);
+      window.removeEventListener('focus', resume);
+      clearDeadline();
       unmountedRef.current = true;
       // Whatever is still waiting belongs to the session that just ended.
       acceptsQueuedFramesRef.current = false;
@@ -240,13 +323,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       }
       const activeSocket = wsRef.current;
       if (activeSocket) {
-        // Prevent the intentionally closed, old-token socket from scheduling
-        // a reconnect after the refreshed-token effect has already started.
-        activeSocket.onopen = null;
-        activeSocket.onmessage = null;
-        activeSocket.onclose = null;
-        activeSocket.onerror = null;
-        activeSocket.close();
+        retireSocket(activeSocket);
         wsRef.current = null;
       }
       // What comes next is a socket for a new sign-in, or none after a
@@ -255,7 +332,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       // before must not show as "Reconnecting" after the next sign-in.
       setConnectionStatus('connecting');
     };
-  }, [connect, hasToken, isAuthLoading, user]); // reconnect after authentication changes
+  }, [clearDeadline, connect, hasToken, isAuthLoading, user]); // reconnect after authentication changes
 
   const sendMessage = useCallback((message: unknown) => {
     const payload = message as { type?: string; sessionId?: string };
@@ -269,7 +346,12 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       const body = JSON.stringify({ ...payload, deliveryId });
       unconfirmed.current.set(deliveryId, body);
       if (socket?.readyState === WebSocket.OPEN) {
-        try { socket.send(body); } catch { socket.close(); }
+        try {
+          socket.send(body);
+          watchReceipts(socket, connect);
+        } catch {
+          connect();
+        }
       }
       return true;
     }
@@ -299,7 +381,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       outboxRef.current.shift();
       console.warn('WebSocket outbox full; dropped the oldest queued message');
     }
-  }, [flushOutbox]);
+  }, [connect, flushOutbox, watchReceipts]);
 
   const subscribe = useCallback((listener: ServerEventListener) => {
     listenersRef.current.add(listener);

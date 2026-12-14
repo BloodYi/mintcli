@@ -10,6 +10,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
+import { CHAT_TRANSPORT_RESUMED } from '@/shared/constants';
 import type { LLMProvider, NormalizedMessage } from '@/shared/types';
 import { removeOptimisticUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
 import {
@@ -99,35 +100,55 @@ async function requestSessionHistoryPage(
   options: SessionMessagesRequestOptions,
   signal?: AbortSignal,
 ): Promise<SessionHistoryPage> {
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
-  const timer = setTimeout(cancel, SESSION_HISTORY_REQUEST_TIMEOUT_MS);
-  signal?.addEventListener('abort', cancel, { once: true });
-  try {
-    const response = await api.providers.sessionMessages(sessionId, options, {
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-    const body = await response.json();
-    const data = body?.data ?? body;
-    if (!Array.isArray(data?.messages)) throw new Error('Invalid session history response');
-    const messages: NormalizedMessage[] = data.messages;
-
-    return {
-      messages,
-      total: typeof data.total === 'number' ? data.total : messages.length,
-      hasMore: Boolean(data.hasMore),
-      ...(
-        data && typeof data === 'object' && 'tokenUsage' in data
-          ? { tokenUsage: data.tokenUsage }
-          : {}
-      ),
-    };
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', cancel);
+  // Keep the slot's position in the mutation queue, but discard the old
+  // transport after suspension. Even a hung body reader must release the queue.
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) throw signal.reason;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    let resumed = false;
+    const restart = () => { resumed = true; cancel(); };
+    const timer = setTimeout(cancel, SESSION_HISTORY_REQUEST_TIMEOUT_MS);
+    signal?.addEventListener('abort', cancel, { once: true });
+    window.addEventListener(CHAT_TRANSPORT_RESUMED, restart, { once: true });
+    try {
+      const cancelled = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+      });
+      return await Promise.race([readHistoryPage(sessionId, options, controller.signal), cancelled]);
+    } catch (error) {
+      if (!resumed || signal?.aborted || attempt > 0) throw error;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      window.removeEventListener(CHAT_TRANSPORT_RESUMED, restart);
+    }
   }
+}
+
+async function readHistoryPage(
+  sessionId: string,
+  options: SessionMessagesRequestOptions,
+  signal: AbortSignal,
+): Promise<SessionHistoryPage> {
+  const response = await api.providers.sessionMessages(sessionId, options, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+  const body = await response.json();
+  const data = body?.data ?? body;
+  if (!Array.isArray(data?.messages)) throw new Error('Invalid session history response');
+  const messages: NormalizedMessage[] = data.messages;
+
+  return {
+    messages,
+    total: typeof data.total === 'number' ? data.total : messages.length,
+    hasMore: Boolean(data.hasMore),
+    ...(
+      data && typeof data === 'object' && 'tokenUsage' in data
+        ? { tokenUsage: data.tokenUsage }
+        : {}
+    ),
+  };
 }
 
 /**
@@ -521,6 +542,7 @@ async function refreshLatestSlotFromServer(
     return { applied: false, changed, deferred: false };
   }
 
+  if (slot.status === 'error') slot.status = 'idle';
   slot.serverMessages = nextServerMessages;
   slot.total = latestPage.total;
   slot.offset = nextServerMessages.length;

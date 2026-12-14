@@ -244,6 +244,9 @@ export const PROVIDER_PERMISSION_PREFERENCE_KEYS: Record<LLMProvider, UserPrefer
 
 //----------------- CROSS-MODULE WINDOW EVENTS ------------
 
+/** A suspended page or restored network needs fresh chat history transports. */
+export const CHAT_TRANSPORT_RESUMED = 'mintcli:chat-transport-resumed';
+
 /**
  * Window event that asks the chat's account switcher to open the account manager.
  * Dispatched by settings (which also closes itself on it) so account actions live in one place.

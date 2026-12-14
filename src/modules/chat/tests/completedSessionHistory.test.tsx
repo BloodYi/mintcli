@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
 import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { api } from '@/shared/api';
+import { CHAT_TRANSPORT_RESUMED } from '@/shared/constants';
 import type { Project, ProjectSession } from '@/shared/types';
 
 vi.mock('@/shared/api', () => ({
@@ -113,4 +114,31 @@ it('recovers from a malformed opening response without treating it as an empty c
   expect(result.current.sessionLoadFailed).toBe(false);
   expect(result.current.visibleMessages).toHaveLength(20);
   expect(result.current.hasMoreMessages).toBe(true);
+});
+
+it('restarts a frozen body read on resume and ignores its late response', async () => {
+  let finish!: (value: unknown) => void;
+  history.mockResolvedValueOnce({
+    ok: true, json: () => new Promise(resolve => { finish = resolve; }),
+  } as Response).mockResolvedValueOnce(page(100));
+  const { result } = openSession();
+  await act(async () => {});
+  await act(async () => { window.dispatchEvent(new Event(CHAT_TRANSPORT_RESUMED)); });
+  expect(history.mock.calls[0][2]?.signal?.aborted).toBe(true);
+  expect(result.current.visibleMessages).toHaveLength(100);
+  await act(async () => finish(await page(1).json()));
+  expect(result.current.visibleMessages).toHaveLength(100);
+  expect(history).toHaveBeenCalledTimes(2);
+});
+
+it('recovers a failed opening read when connectivity returns', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  history.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(page(100));
+  const { result } = openSession();
+  await act(async () => {});
+  expect(result.current.sessionLoadFailed).toBe(true);
+  await act(async () => { window.dispatchEvent(new Event(CHAT_TRANSPORT_RESUMED)); });
+  expect(result.current.visibleMessages).toHaveLength(100);
+  expect(result.current.sessionLoadFailed).toBe(false);
 });
