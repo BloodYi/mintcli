@@ -187,7 +187,7 @@ function SidebarSessionItem({
               : 'border-border/30',
             isChecked && 'border-primary/40 bg-primary/10',
           )}
-          onClick={isSelecting ? (isSelectable ? toggleSelected : undefined) : selectMobileSession}
+          onClick={isSelecting ? (isSelectable ? toggleSelected : undefined) : undefined}
           onKeyDown={isSelecting ? handleSelectionKeyDown : undefined}
         >
           <div className="flex items-center gap-2">
@@ -207,7 +207,17 @@ function SidebarSessionItem({
                   className="min-w-0 flex-1 truncate text-sm font-normal text-foreground"
                   title={sessionView.sessionName}
                 >
-                  {sessionView.sessionName}
+                  {isSelecting ? sessionView.sessionName : (
+                    <a href={`/session/${session.id}`} aria-current={isSelected ? 'page' : undefined}
+                      className="after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-primary"
+                      onClick={event => {
+                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                        event.preventDefault();
+                        selectMobileSession();
+                      }}>
+                      {sessionView.sessionName}
+                    </a>
+                  )}
                 </div>
                 {isProcessing ? (
                   <span className="ml-auto flex-shrink-0">
@@ -236,7 +246,7 @@ function SidebarSessionItem({
                 aria-label={`Session options for ${sessionView.sessionName}`}
                 aria-haspopup="dialog"
                 aria-expanded={isMobileOptionsOpen}
-                className="ml-1 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted active:scale-95"
+                className="relative z-10 ml-1 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted active:scale-95"
                 onClick={(event) => {
                   event.stopPropagation();
                   setMobileOptionsOpen(true);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { render } from '@testing-library/react';
+import { fireEvent, render } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, test, vi } from 'vitest';
 
@@ -14,6 +14,9 @@ import type { Project, SessionWithProvider, SidebarProjectListProps } from '@/sh
  * on — while the spinner and the destructive-action lockout stay reserved for
  * a response in flight.
  */
+
+import { useCompactSidebar } from '@/modules/sidebar/hooks/useCompactSidebar';
+vi.mock('@/modules/sidebar/hooks/useCompactSidebar', () => ({ useCompactSidebar: vi.fn(() => false) }));
 
 const recordedOptionsProps: Record<string, unknown>[] = [];
 
@@ -34,11 +37,13 @@ const PROJECT = { projectId: 'project-1', name: 'project-1', displayName: 'proje
 // Touched a minute ago, so the green "recently active" dot would apply.
 const SESSION = { id: 's1', summary: 'session one', lastActivity: '2026-08-21T09:59:00.000Z', __provider: 'claude' } as unknown as SessionWithProvider;
 
-const renderRow = (state: { isProcessing: boolean; hasBackgroundWork: boolean }) => render(
+const renderRow = (state: Partial<React.ComponentProps<typeof SidebarSessionItem>>) => render(
   React.createElement(SidebarSessionItem, {
     project: PROJECT,
     session: SESSION,
     selectedSession: null,
+    isProcessing: false,
+    hasBackgroundWork: false,
     needsAttention: false,
     currentTime: NOW,
     isEditing: false,
@@ -84,4 +89,27 @@ test('a response in flight still spins and shows no dot', () => {
   assert.equal(container.querySelector('[role="status"]'), null);
   assert.equal(container.querySelectorAll('.animate-spin').length, 1);
   assert.equal(recordedOptionsProps[0].isProcessing, true);
+});
+
+test('compact link, options and selection have independent activation', () => {
+  vi.mocked(useCompactSidebar).mockReturnValue(true);
+  const onSessionSelect = vi.fn();
+  const view = renderRow({ selectedSession: SESSION, onSessionSelect });
+  const link = view.getByRole('link', { name: 'session one' });
+  assert.equal(link.getAttribute('href'), '/session/s1');
+  assert.equal(link.getAttribute('aria-current'), 'page');
+  link.focus();
+  assert.equal(document.activeElement, link);
+  fireEvent.click(link, { detail: 0 });
+  assert.equal(onSessionSelect.mock.calls.length, 1);
+  fireEvent.click(view.getByRole('button', { name: /Session options/ }));
+  assert.ok(view.getByRole('dialog'));
+  view.unmount();
+  const onToggleSessionSelected = vi.fn();
+  const bulk = renderRow({ isSelecting: true, onSessionSelect, onToggleSessionSelected });
+  assert.equal(bulk.queryByRole('link'), null);
+  fireEvent.keyDown(bulk.getByRole('checkbox'), { key: ' ' });
+  assert.equal(onToggleSessionSelected.mock.calls.length, 1);
+  assert.equal(onSessionSelect.mock.calls.length, 1);
+  bulk.unmount();
 });

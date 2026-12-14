@@ -25,6 +25,16 @@ const NATIVE_PROTOCOLS: Record<ApiAgent, ApiProtocol> = { codex: 'responses', cl
 const PROTOCOL_LABELS: Record<ApiProtocol, string> = { chat_completions: 'Chat Completions（自动转换）', responses: 'Responses（原生）', anthropic: 'Anthropic Messages（原生）', gemini: 'Gemini（原生）' };
 const rawAccountId = (item: AgentConnectionChoice) => item.kind === 'api' ? item.accountId.replace(/^api:/, '') : item.accountId;
 const labels: Record<string, string> = { chatgpt: 'Codex', api: '第三方 API', claude: 'Claude', antigravity: 'agy', cursor: 'Cursor', opencode: 'OpenCode' };
+function apiDetails(item: AgentConnectionChoice) {
+  if (item.kind !== 'api') return '';
+  const executor = item.agent ? AGENT_LABELS[item.agent] : '未标注';
+  return `执行器：${executor} · 配置模型：${item.model || '未指定'}`;
+}
+
+function apiSuffix(item: AgentConnectionChoice) {
+  return item.kind === 'api' ? ' · ' + apiDetails(item) : '';
+}
+
 /** The only account picker and manager in the shared workbench. Models remain in the existing composer. */
 export function AgentConnections({
   provider,
@@ -174,6 +184,9 @@ export function AgentConnections({
   const mobileFoldedContent = (
     <div className="space-y-3.5" data-testid="agent-connections">
       <section className="space-y-2" aria-label="切换账号">
+        {active?.kind === 'api' && (
+          <p className="break-all px-1 text-xs">当前账号：{active.name}{apiSuffix(active)}</p>
+        )}
         <div className="flex items-center justify-between px-1">
           {mobileActiveGroup ? (
             <button
@@ -259,9 +272,7 @@ export function AgentConnections({
                 const badge = blocked ? '需验证' : item.subscriptionTier || undefined;
                 const inlineBadge = shouldInlineAccountBadge(item.name, badge);
                 const subtitleParts: string[] = [];
-                if (item.kind === 'api' && item.agent) {
-                  subtitleParts.push(AGENT_LABELS[item.agent]);
-                }
+                if (item.kind === 'api') subtitleParts.push(apiDetails(item));
                 if (item.email && item.email.trim().toLowerCase() !== item.name.trim().toLowerCase()) {
                   subtitleParts.push(item.email);
                 }
@@ -305,7 +316,7 @@ export function AgentConnections({
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-snug text-foreground">
+                        <span className={cn('min-w-0 flex-1 text-[13px] font-semibold leading-snug text-foreground', item.kind === 'api' ? 'break-all' : 'truncate')}>
                           {item.name}
                         </span>
                         {inlineBadge && badge && (
@@ -335,7 +346,7 @@ export function AgentConnections({
                               {badge}
                             </span>
                           )}
-                          {subtitle && <span className="min-w-0 truncate">{subtitle}</span>}
+                          {subtitle && <span className={item.kind === 'api' ? 'min-w-0 break-all' : 'min-w-0 truncate'}>{subtitle}</span>}
                           {isSelected && <span className="font-medium text-primary">当前使用</span>}
                         </span>
                       )}
@@ -417,7 +428,7 @@ export function AgentConnections({
           connections={catalog.connections}
           active={active}
           kindLabels={labels}
-          agentLabel={item => item.agent && item.kind === 'api' ? ' · ' + AGENT_LABELS[item.agent] : ''}
+          agentLabel={apiSuffix}
           locked={disabled || pending}
           status={!open ? notice || catalog.warning || '' : ''}
           entitlementCheck={catalog.entitlementCheck}
@@ -443,9 +454,10 @@ export function AgentConnections({
           <label htmlFor="agent-account" className="shrink-0 font-medium text-muted-foreground">账号</label>
           <select id="agent-account" aria-label="切换账号" value={active?.id || ''} disabled={disabled || pending} className="h-8 min-w-0 flex-1 truncate rounded-lg border border-border bg-background pl-2.5 pr-7 text-xs leading-tight sm:max-w-md" onChange={event => void run(() => select(event.target.value))}>
             {!active && <option value="">请添加或选择账号</option>}
-            {catalog.connections.map(item => <option key={item.id} value={item.id}>{labels[item.kind]} · {item.name}{item.agent && item.kind === 'api' ? ' · ' + AGENT_LABELS[item.agent] : ''}{item.email ? ' · ' + item.email : ''}{item.subscriptionTier ? ' · ' + item.subscriptionTier : ''}{item.authorized ? '' : '（待登录）'}</option>)}
+            {catalog.connections.map(item => <option key={item.id} value={item.id}>{labels[item.kind]} · {item.name}{apiSuffix(item)}{item.email ? ' · ' + item.email : ''}{item.subscriptionTier ? ' · ' + item.subscriptionTier : ''}{item.authorized ? '' : '（待登录）'}</option>)}
           </select>
           <button type="button" className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-border bg-background px-2.5 text-xs font-medium transition-colors hover:bg-muted/60" onClick={() => edit(active)}>管理账号</button>
+          {active?.kind === 'api' && <span className="min-w-0 break-all">{active.name}{apiSuffix(active)}</span>}
           {(active?.email || active?.subscriptionTier) && <span className="hidden max-w-[18rem] truncate text-muted-foreground sm:inline">{[active.email, active.subscriptionTier].filter(Boolean).join(' · ')}</span>}
           {!open && (notice || catalog.warning) && <span className="w-full text-[11px] text-muted-foreground sm:w-auto" role="status">{notice || catalog.warning}</span>}
         </div>
@@ -502,7 +514,7 @@ export function AgentConnections({
             <span className="flex min-w-0 items-center gap-1.5">
               <LLMProviderLogo provider={item.provider} className="h-3.5 w-3.5 shrink-0" />
               <span className="shrink-0 text-xs text-muted-foreground">{labels[item.kind]}</span>
-              <strong className="min-w-0 truncate">{item.name}</strong>
+              <strong className={item.kind === 'api' ? 'min-w-0 break-all' : 'min-w-0 truncate'}>{item.name}{apiSuffix(item)}</strong>
               {item.subscriptionTier && !blocked && <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold text-primary">{item.subscriptionTier}</span>}
               {item.verification?.required && <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-700 dark:text-amber-400">需验证</span>}
             </span>

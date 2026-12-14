@@ -26,6 +26,49 @@ type PermissionRequestsBannerProps = {
   handleGrantToolPermission: (suggestion: { entry: string; toolName: string }) => { success: boolean };
 };
 
+type Target = { id: string; input: string; label: string };
+
+function targetLabel(request: PendingPermissionRequest) {
+  const input = request.input;
+  if (input && typeof input === 'object' && 'file_path' in input && typeof input.file_path === 'string') {
+    return input.file_path;
+  }
+  return '';
+}
+
+function BatchApproval({ targets, decide }: {
+  targets: Target[];
+  decide: PermissionRequestsBannerProps['handlePermissionDecision'];
+}) {
+  const [review, setReview] = React.useState<Target[] | null>(null);
+  if (!review) {
+    return <button type="button" className="self-start text-sm underline" onClick={() => setReview(targets)}>
+      查看匹配的 {targets.length} 项
+    </button>;
+  }
+  // Confirm only the inputs displayed when review began, even if more arrive.
+  const changed = review.some(old => !targets.some(item => item.id === old.id && item.input === old.input));
+  return (
+    <div className="min-w-0 space-y-2 rounded border p-2 text-sm">
+      <ol className="max-h-48 list-inside list-decimal overflow-auto" aria-label="待批量批准的目标">
+        {review.map(item => <li key={item.id} className="break-all">
+          {item.label || '请求'} · {item.id}
+          <details open={!item.label}>
+            <summary className="cursor-pointer">完整输入</summary>
+            <pre className="whitespace-pre-wrap">{item.input || '无输入'}</pre>
+          </details>
+        </li>)}
+      </ol>
+      {changed && <p role="alert">请求已变化，请取消后重新核对。</p>}
+      <button type="button" className="mr-3 underline" onClick={() => setReview(null)}>取消</button>
+      <button type="button" className="underline disabled:opacity-50" disabled={changed}
+        onClick={() => decide(review.map(item => item.id), { allow: true })}>
+        确认仅本次批准以上 {review.length} 项
+      </button>
+    </div>
+  );
+}
+
 /**
  * Rendered by chat's ChatComposer above the input to surface pending tool
  * permission requests and their allow/deny/remember actions.
@@ -45,10 +88,24 @@ export default function PermissionRequestsBanner({
     return null;
   }
 
+  // Format long tool inputs once, then group only generic requests from the same session.
+  const groups = new Map<string, Target[]>();
+  const cards = filteredRequests.map(request => {
+    const CustomPanel = getPermissionPanel(request.toolName);
+    const rawInput = CustomPanel ? '' : formatToolInputForDisplay(request.input);
+    const permissionEntry = CustomPanel ? null : buildClaudeToolPermissionEntry(request.toolName, rawInput);
+    const key = JSON.stringify([request.sessionId, request.toolName, permissionEntry]);
+    const matches = groups.get(key) ?? [];
+    if (permissionEntry) {
+      matches.push({ id: request.requestId, input: rawInput, label: targetLabel(request) });
+      groups.set(key, matches);
+    }
+    return { request, CustomPanel, rawInput, permissionEntry, matches };
+  });
+
   return (
-    <div className="mb-3 space-y-2">
-      {filteredRequests.map((request) => {
-        const CustomPanel = getPermissionPanel(request.toolName);
+    <div className="mb-3 max-h-[50dvh] space-y-2 overflow-y-auto">
+      {cards.map(({ request, CustomPanel, rawInput, permissionEntry, matches }) => {
         if (CustomPanel) {
           return (
             <CustomPanel
@@ -59,19 +116,7 @@ export default function PermissionRequestsBanner({
           );
         }
 
-        const rawInput = formatToolInputForDisplay(request.input);
-        const permissionEntry = buildClaudeToolPermissionEntry(request.toolName, rawInput);
-        const settings = getClaudeSettings();
-        const alreadyAllowed = permissionEntry ? settings.allowedTools.includes(permissionEntry) : false;
-        const rememberLabel = alreadyAllowed ? 'Allow (saved)' : 'Allow & remember';
-        const matchingRequestIds = permissionEntry
-          ? pendingPermissionRequests
-              .filter(
-                (item) =>
-                  buildClaudeToolPermissionEntry(item.toolName, formatToolInputForDisplay(item.input)) === permissionEntry,
-              )
-              .map((item) => item.requestId)
-          : [request.requestId];
+        const alreadyAllowed = permissionEntry && getClaudeSettings().allowedTools.includes(permissionEntry);
 
         return (
           <Confirmation key={request.requestId} approval="pending">
@@ -86,7 +131,7 @@ export default function PermissionRequestsBanner({
                 </div>
                 {permissionEntry && (
                   <div className="mt-1 text-xs text-muted-foreground">
-                    Allow rule: <code className="rounded bg-muted px-1 py-0.5 text-xs">{permissionEntry}</code>
+                    保存后，未来自动允许{request.toolName === 'Bash' ? '匹配规则的命令' : '该工具的所有输入'}： <code className="rounded bg-muted px-1 py-0.5 text-xs">{permissionEntry}</code>
                   </div>
                 )}
               </ConfirmationRequest>
@@ -97,13 +142,16 @@ export default function PermissionRequestsBanner({
                 <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">
                   View tool input
                 </summary>
-                <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/50 p-2 text-xs text-muted-foreground">
+                <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/50 p-2 text-xs text-muted-foreground">
                   {rawInput}
                 </pre>
               </details>
             )}
 
-            <ConfirmationActions>
+            {matches.length > 1 && matches[0].id === request.requestId && (
+              <BatchApproval targets={matches} decide={handlePermissionDecision} />
+            )}
+            <ConfirmationActions className="flex-wrap">
               <ConfirmationAction
                 variant="outline"
                 onClick={() => handlePermissionDecision(request.requestId, { allow: false, message: t('chat:misc.userDeniedTool') })}
@@ -116,11 +164,11 @@ export default function PermissionRequestsBanner({
                   if (permissionEntry && !alreadyAllowed) {
                     handleGrantToolPermission({ entry: permissionEntry, toolName: request.toolName });
                   }
-                  handlePermissionDecision(matchingRequestIds, { allow: true, rememberEntry: permissionEntry });
+                  handlePermissionDecision(request.requestId, { allow: true, rememberEntry: permissionEntry });
                 }}
                 disabled={!permissionEntry}
               >
-                {rememberLabel}
+                {alreadyAllowed ? '允许当前项（规则已保存）' : '允许当前项并保存未来规则'}
               </ConfirmationAction>
               <ConfirmationAction
                 variant="default"

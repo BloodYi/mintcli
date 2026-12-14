@@ -12,7 +12,7 @@ type DesktopAccountSwitcherProps = {
   active: AgentConnectionChoice | undefined;
   /** Kind → short provider label (Codex, Claude, agy…), shared with the account manager. */
   kindLabels: Record<string, string>;
-  /** Item label suffix for API accounts (which agent they drive). */
+  /** API executor and configured model, separate from the reported reply model. */
   agentLabel: (item: AgentConnectionChoice) => string;
   /** True while a reply runs or a switch is pending; switching is refused then. */
   locked: boolean;
@@ -238,7 +238,7 @@ export function DesktopAccountSwitcher({
   const activeEmail = active?.email && active.email !== active.name ? active.email : '';
   const activeKindLabel = active ? (kindLabels[active.kind] || active.kind) : '';
   const title = active
-    ? [activeKindLabel, active.name, activeEmail, active.subscriptionTier].filter(Boolean).join(' · ')
+    ? [activeKindLabel, active.name + agentLabel(active), activeEmail, active.subscriptionTier].filter(Boolean).join(' · ')
     : '请添加或选择账号';
 
   const manageSuffix = [
@@ -429,7 +429,7 @@ export function DesktopAccountSwitcher({
                   <span className="min-w-0 flex-1">
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span
-                        className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-foreground"
+                        className={cn('min-w-0 flex-1 text-[13px] font-medium leading-5 text-foreground', item.kind === 'api' ? 'whitespace-normal break-all' : 'truncate')}
                         title={label}
                       >
                         {label}
@@ -552,8 +552,8 @@ export function DesktopAccountSwitcher({
                     <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-semibold leading-none text-muted-foreground">
                       {activeKindLabel}
                     </span>
-                    <span className="min-w-0 truncate text-[13.5px] font-semibold leading-5 text-foreground">
-                      {active.name}
+                    <span className={cn('min-w-0 text-[13.5px] font-semibold leading-5 text-foreground', active.kind === 'api' ? 'whitespace-normal break-all' : 'truncate')}>
+                      {active.name}{agentLabel(active)}
                     </span>
                   </div>
                   {activeEmail && (
@@ -718,6 +718,7 @@ export function DesktopAccountSwitcher({
         size="sm"
         className="h-8 min-w-0 max-w-[20rem] gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2.5 text-xs font-medium hover:bg-muted"
         aria-label="切换账号"
+        aria-description={active?.kind === 'api' ? title : undefined}
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls={isOpen ? menuId : undefined}
@@ -732,7 +733,7 @@ export function DesktopAccountSwitcher({
           </span>
         )}
         <span className="min-w-0 truncate" title={title}>
-          {active ? formatCompactAccountLabel(active) : '选择账号'}
+          {active?.kind === 'api' ? active.name + agentLabel(active) : active ? formatCompactAccountLabel(active) : '选择账号'}
         </span>
         {active?.subscriptionTier && !active.verification?.blocked && (
           <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold leading-4 text-primary">

@@ -142,3 +142,18 @@ it('shows the reminder dot only for releases that change or may change the bundl
     cleanup(); vi.mocked(api.tokenMonitor.updates).mockClear();
   }
 });
+it('marks both triggers and details stale until a successful refresh', async () => {
+  vi.mocked(api.tokenMonitor.snapshot).mockResolvedValueOnce(Response.json(snapshot('a', 'A')))
+    .mockRejectedValue(new Error('offline'));
+  render(<TokenMonitorProvider sessionId="a"><MonitorButton variant="card" /><MonitorButton model /></TokenMonitorProvider>);
+  fireEvent.click(await screen.findByText('返回：A'));
+  const dialog = await screen.findByRole('dialog');
+  const stale = /数据已过期 · 上次返回：A · 最后成功：.+/;
+  await within(dialog).findByText(stale);
+  expect(document.querySelectorAll('button[title*="上次返回：A"]')).toHaveLength(2);
+  vi.mocked(api.tokenMonitor.snapshot).mockResolvedValueOnce(Response.json(snapshot('a', 'B')));
+  fireEvent.click(within(dialog).getByText('刷新监控'));
+  await within(dialog).findByText('B');
+  expect(screen.queryByText(stale)).toBeNull();
+  expect(screen.queryByText('已过期')).toBeNull();
+});

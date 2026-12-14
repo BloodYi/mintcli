@@ -88,7 +88,7 @@ function releaseStatusText(update: MonitorUpdate) {
   return `发现上游新版本 ${update.latestVersion}，暂无法确认解析器是否变化，可更新适配器并检查接口兼容性`;
 }
 
-type MonitorContextValue = { open: boolean; toggle: () => void; snapshot: MonitorSnapshot | null; warning: boolean };
+type MonitorContextValue = { open: boolean; toggle: () => void; snapshot: MonitorSnapshot | null; warning: boolean; stale: string | null };
 const MonitorContext = createContext<MonitorContextValue | null>(null);
 
 /** Exposes live session token monitor telemetry (tok/s, cache, breakdown) to composer widgets. */
@@ -203,11 +203,11 @@ export function MonitorButton({
     return (
       <button
         type="button"
-        aria-label="开关监控窗口"
+        aria-label={monitor.stale ? '开关监控窗口 · ' + monitor.stale : '开关监控窗口'}
         aria-haspopup="dialog"
         aria-expanded={monitor.open}
         onClick={handleClick}
-        title="Token Monitor"
+        title={monitor.stale || 'Token Monitor'}
         className="flex min-w-0 items-center gap-2.5 rounded-2xl border border-border/55 bg-card/85 px-3 py-2.5 text-left transition-all active:scale-[0.98] hover:bg-muted/50"
       >
         <span
@@ -228,18 +228,24 @@ export function MonitorButton({
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[13px] font-semibold leading-tight text-foreground">监控窗口</span>
-          <span className="mt-0.5 block truncate text-[11px] leading-tight text-muted-foreground">{subtitle}</span>
+          <span className={monitor.stale ? 'mt-0.5 block break-all text-[11px] text-amber-600' : 'mt-0.5 block truncate text-[11px] leading-tight text-muted-foreground'}>{monitor.stale || subtitle}</span>
         </span>
       </button>
     );
   }
-  return <button type="button" aria-label={model ? '查看真实返回模型与 token' : '开关监控窗口'} aria-haspopup="dialog" aria-expanded={monitor.open}
-    onClick={handleClick} title={model ? '查看接口报告的模型、速度、回复与用量' : 'Token Monitor'}
+  return <button type="button" aria-label={[(model ? '查看真实返回模型与 token' : '开关监控窗口'), monitor.stale].filter(Boolean).join(' · ')} aria-haspopup="dialog" aria-expanded={monitor.open}
+    onClick={handleClick} title={monitor.stale || (model ? '查看接口报告的模型、速度、回复与用量' : 'Token Monitor')}
     className="flex h-8 min-w-0 items-center gap-1 rounded-lg border border-border px-2 text-xs hover:bg-muted">
     <Activity className="h-3.5 w-3.5 shrink-0" />
     {/* data-composer-shrink: the chat composer may shorten this label to keep its footer on one row. */}
-    <span className={model ? 'hidden max-w-32 truncate sm:inline' : ''} data-composer-shrink={model ? '' : undefined}>{model ? (monitor.snapshot?.returnedModel ? '返回：' + monitor.snapshot.returnedModel : '真实返回') : '监控窗口'}</span>
-    {model && speedLabel && <span className="hidden shrink-0 font-mono text-[11px] text-emerald-700 dark:text-emerald-400 md:inline">· {speedLabel}</span>}
+    {monitor.stale ? (
+      <span className="flex min-w-0 items-center gap-1 text-amber-600">
+        <span className="shrink-0">{monitor.snapshot ? '已过期' : '读取失败'}</span>
+        {monitor.snapshot && <span className="hidden max-w-48 truncate sm:inline">上次返回：{monitor.snapshot.returnedModel || '未报告'}</span>}
+      </span>
+    ) :
+    <span className={model ? 'hidden max-w-32 truncate sm:inline' : ''} data-composer-shrink={model ? '' : undefined}>{model ? (monitor.snapshot?.returnedModel ? '返回：' + monitor.snapshot.returnedModel : '真实返回') : '监控窗口'}</span>}
+    {!monitor.stale && model && speedLabel && <span className="hidden shrink-0 font-mono text-[11px] text-emerald-700 dark:text-emerald-400 md:inline">· {speedLabel}</span>}
     {monitor.warning && <span role="status" className="text-amber-600" aria-label="监控有提醒">●</span>}
   </button>;
 }
@@ -254,7 +260,7 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
   // The user controls visibility without stopping background interface-health reminders.
   const [open, setOpen] = useState(false);
   // Snapshots retain session identity so a slow previous response can never appear in the new chat.
-  const [snapshot, setSnapshot] = useState<MonitorSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<(MonitorSnapshot & { receivedAt: number }) | null>(null);
   // Errors are tagged by session to keep unrelated chats from inheriting a failure.
   const [error, setError] = useState<{ sessionId: string; message: string } | null>(null);
   // Release metadata is shared by the two launch buttons and the inspector.
@@ -284,7 +290,7 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
     const poll = async () => {
       try {
         const result = await readApiJson<MonitorSnapshot>(await api.tokenMonitor.snapshot(inspectedId, controller.signal));
-        if (!cancelled && result.sessionId === inspectedId) { setSnapshot(result); setError(null); }
+        if (!cancelled && result.sessionId === inspectedId) { setSnapshot({ ...result, receivedAt: Date.now() }); setError(null); }
       } catch (reason) {
         if (!cancelled) setError({ sessionId: inspectedId, message: reason instanceof Error ? reason.message : '监控接口读取失败，请检查接口是否需要更新' });
       } finally { if (!cancelled) timer = setTimeout(poll, document.hidden ? 60000 : open ? 3000 : 15000); }
@@ -303,9 +309,12 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
   const sessionSpeedLabel = formatTokenSpeed(current?.speed);
   const latestSpeedLabel = formatTokenSpeed(current?.latestSpeed);
   const sessionDurationLabel = formatMonitorDuration(current?.timedDurationMs);
-  const warning = Boolean(currentError || current?.alerts.length || updateNeedsReminder(update));
+  const stale = currentError === null ? null : current
+    ? `数据已过期 · 上次返回：${current.returnedModel || '未报告'} · 最后成功：${new Date(current.receivedAt).toLocaleString()}`
+    : '监控读取失败 · 暂无成功记录';
+  const warning = Boolean(stale || current?.alerts.length || updateNeedsReminder(update));
   const sessionCost = current ? summarizeMonitorSessionCost(current, current.pricing) : null;
-  return <ReplyModelProvider sessionId={sessionId}><MonitorContext.Provider value={{ open, toggle: () => setOpen(value => !value), snapshot: current, warning }}>
+  return <ReplyModelProvider sessionId={sessionId}><MonitorContext.Provider value={{ open, toggle: () => setOpen(value => !value), snapshot: current, warning, stale }}>
     {children}
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
@@ -315,9 +324,10 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
         {open && <SessionHistory selectedId={inspectedId} onSelect={id => setSelection({ source: sessionId, id })} revision={revision} onData={setHistoryData} />}
         {inspectedId !== sessionId && sessionId && <button type="button" className="mb-3 rounded border border-border px-3 py-1 text-xs" onClick={() => setSelection(null)}>返回当前会话</button>}
         {!inspectedId ? <p className="text-sm text-muted-foreground">展开上方历史会话选择任意对话，或发送一条消息开始监控当前会话。</p> : <>
+          {stale && <p role="status" className="break-all text-amber-600">{stale}</p>}
           <dl className="my-3 grid gap-2 text-xs sm:grid-cols-3">
             <div className="rounded border border-border p-2.5"><dt className="text-muted-foreground">当前所选模型</dt><dd className="break-all font-mono">{inspectedId === sessionId ? model || current?.configuredModel || '默认' : current?.configuredModel || '未记录'}</dd></div>
-            <div className="rounded border border-border p-2.5"><dt className="text-muted-foreground">最近一次回复报告的模型</dt><dd className="break-all font-mono">{current?.returnedModel || '未报告（不使用所选模型推断）'}</dd></div>
+            <div className="rounded border border-border p-2.5"><dt className="text-muted-foreground">{stale ? '上次返回的模型' : '最近一次回复报告的模型'}</dt><dd className="break-all font-mono">{current?.returnedModel || '未报告（不使用所选模型推断）'}</dd></div>
             <div className="rounded border border-border p-2.5"><dt className="text-muted-foreground">模型输出速度</dt><dd className="break-all font-mono text-emerald-700 dark:text-emerald-400">{sessionSpeedLabel ? `⚡ ${sessionSpeedLabel}` : '未记录耗时'}</dd>{(latestSpeedLabel || sessionDurationLabel) && <p className="mt-0.5 font-mono text-[11px] text-muted-foreground">{[latestSpeedLabel ? `最近 ${latestSpeedLabel}` : null, sessionDurationLabel ? `累计 ${sessionDurationLabel}` : null].filter(Boolean).join(' · ')}</p>}</div>
           </dl>
           {!!current?.recordedModels?.length && <p className="mb-2 break-all text-xs text-muted-foreground">历史记录的请求模型：{current.recordedModels.join('、')}（请求记录）</p>}

@@ -368,3 +368,28 @@ it('agy accounts can be verified with a fresh Google link and deleted from the m
   await within(dialog).findByText('账号已删除，聊天记录保留');
   await waitFor(() => expect(within(dialog).queryByRole('button', { name: /Blocked/ })).toBeNull());
 });
+
+it.each(['desktop', 'mobile'])('shows configured API identity before switching on %s', async mode => {
+  const slot = document.createElement('div');
+  document.body.appendChild(slot);
+  const name = 'Shared-'.repeat(10);
+  const connections = ['A', 'B'].map(model => ({
+    id: 'codex:' + model, accountId: model, name, model, provider: 'codex', kind: 'api', agent: 'codex', authorized: true,
+  }));
+  vi.mocked(api.agentConnections.list).mockImplementation(async () => Response.json({ activeId: 'codex:A', connections }));
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  const desktop = mode === 'desktop';
+  try {
+    render(<AgentConnections provider="codex" sessionId="existing" disabled={false} onChoice={vi.fn()} onProviderChange={vi.fn()}
+      desktopHeader={desktop} mobileFolded={!desktop} desktopSlot={slot} mobileSlot={slot} />);
+    const identity = name + ' · 执行器：Codex · 配置模型：A';
+    await waitFor(() => expect(slot.textContent).toContain(identity));
+    if (desktop) fireEvent.click(within(slot).getByRole('button', { name: '切换账号' }));
+    const menu = desktop ? await screen.findByRole('menu') : slot;
+    fireEvent.click(within(menu).getByRole(desktop ? 'menuitem' : 'button', { name: /^第三方 API/ }));
+    const candidate = within(menu).getByRole(desktop ? 'menuitem' : 'radio', { name: /执行器：Codex · 配置模型：B/ });
+    expect(candidate.textContent).toContain(name);
+  } finally {
+    slot.remove();
+  }
+});
