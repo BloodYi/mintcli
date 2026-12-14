@@ -239,6 +239,15 @@ describe('ProviderCliVersion', () => {
     expect(screen.queryByRole('button', { name: /Update to|Update now/ })).toBeNull();
   });
 
+  it('recovers from a successful HTTP response with no CLI status', async () => {
+    responses.status = [json({}), claudeStatus()];
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    renderRow(null);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }));
+    expect(await screen.findByText('Installed: v2.1.200')).toBeTruthy();
+  });
+
   it('stops saying it is checking when the version cannot be loaded', async () => {
     responses.status = [json({ success: false, error: { code: 'INTERNAL_ERROR', message: 'boom' } }, 500)];
     vi.spyOn(console, 'error').mockImplementation(() => {});

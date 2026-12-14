@@ -51,7 +51,7 @@ function SidebarSearch() {
     onLoadMoreRecentConversations={noop} onRetryRecentConversations={noop}
     onArchivedSessionClick={noop} onRestoreArchivedProject={noop} onRestoreArchivedSession={noop}
     onDeleteArchivedSession={noop} onRefresh={noop} onCreateProject={noop} onCollapseSidebar={noop}
-    updateAvailable={false} restartRequired={false} releaseInfo={null} latestVersion={null} currentVersion="test"
+    updateAvailable={false} restartRequired={false} currentVersion="test"
     onShowVersionModal={noop} onShowSettings={noop} t={t}
     projectListProps={{ filteredProjects: controller.filteredProjects, currentTime: new Date(), activeRename: null } as SidebarProjectListProps}
   />;

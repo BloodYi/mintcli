@@ -49,6 +49,12 @@ For development:
 npm run dev
 ```
 
+## Check the MintCLI web version
+
+After sign-in, the browser checks the client build against [BloodYi/mintcli main](https://github.com/BloodYi/mintcli/commits/main/) in the background. Open the version row below **Settings** in the sidebar or mobile drawer, or the info icon in the collapsed sidebar. Select **Check for updates** to retry. The check never installs code or restarts services.
+
+The build records the Git commit. For source archives without Git metadata, set `MINTCLI_BUILD_COMMIT` to the full 40-character source revision before running `npm run build`. The client queries the public GitHub API without login credentials or a referrer. If the branch differs, GitHub receives the build commit ID for comparison. Missing build metadata, network failures and API rate limits leave the update status unconfirmed.
+
 ## Check and update provider CLIs
 
 Open **Settings → Agents → select a provider → Account** (设置 → 智能体 → 选择引擎 → 账户). Each of the five providers has **Check for updates / 检查更新** and **Update now / 立即更新** controls. Checks query npm for Codex, Claude and OpenCode, the official Cursor installer, and the Antigravity release manifest. A manual check bypasses the version cache; failed lookups are shown as unavailable.

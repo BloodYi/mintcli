@@ -31,7 +31,9 @@ const UPDATE_POLL_INTERVAL_MS = 3000;
 
 const fetchCliStatus = async (provider: AgentProvider, refresh = false): Promise<ProviderCliStatus> => {
   const response = await api.providers.cliStatus(provider, refresh);
-  return (await readApiJson<ProviderCliStatusResponse>(response)).data;
+  const status = (await readApiJson<ProviderCliStatusResponse>(response))?.data;
+  if (typeof status?.installed !== 'boolean') throw new Error('Invalid provider CLI status');
+  return status;
 };
 
 const wait = (ms: number) => new Promise<void>((resolve) => {

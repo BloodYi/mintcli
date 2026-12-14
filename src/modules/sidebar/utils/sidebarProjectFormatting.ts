@@ -87,36 +87,28 @@ export const createSessionViewModel = (
  * project rather than mutating it, so a stale entry is unreachable: a changed
  * project is a different key.
  */
-const sortedSessionsByProject = new WeakMap<Project, SessionWithProvider[]>();
+type SessionIndex = { sessions: SessionWithProvider[]; lastActivity: number };
+const sessionsByProject = new WeakMap<Project, SessionIndex>();
 
-export const getAllSessions = (project: Project): SessionWithProvider[] => {
-  const cached = sortedSessionsByProject.get(project);
-  if (cached) {
-    return cached;
-  }
+function getSessionIndex(project: Project): SessionIndex {
+  const cached = sessionsByProject.get(project);
+  if (cached) return cached;
 
-  const sessions = (project.sessions || []).map((session) => ({
-    ...session,
-    __provider: getSessionProvider(session),
-  })).sort(
-    (a, b) => getSessionDate(b).getTime() - getSessionDate(a).getTime(),
-  );
+  // Parse each date once. Invalid dates cannot mask a later valid activity time.
+  let lastActivity = 0;
+  const rows = (project.sessions || []).map(session => {
+    const item = { ...session, __provider: getSessionProvider(session) };
+    const time = getSessionDate(item).getTime();
+    if (time > lastActivity) lastActivity = time;
+    return { item, time };
+  });
+  rows.sort((a, b) => b.time - a.time);
+  const index = { sessions: rows.map(row => row.item), lastActivity };
+  sessionsByProject.set(project, index);
+  return index;
+}
 
-  sortedSessionsByProject.set(project, sessions);
-  return sessions;
-};
-
-const getProjectLastActivity = (project: Project): Date => {
-  const sessions = getAllSessions(project);
-  if (sessions.length === 0) {
-    return new Date(0);
-  }
-
-  return sessions.reduce((latest, session) => {
-    const sessionDate = getSessionDate(session);
-    return sessionDate > latest ? sessionDate : latest;
-  }, new Date(0));
-};
+export const getAllSessions = (project: Project): SessionWithProvider[] => getSessionIndex(project).sessions;
 
 export const sortProjects = (
   projects: Project[],
@@ -138,7 +130,7 @@ export const sortProjects = (
     }
 
     if (projectSortOrder === 'date') {
-      return getProjectLastActivity(projectB).getTime() - getProjectLastActivity(projectA).getTime();
+      return getSessionIndex(projectB).lastActivity - getSessionIndex(projectA).lastActivity;
     }
 
     return (projectA.displayName || projectA.projectId).localeCompare(projectB.displayName || projectB.projectId);

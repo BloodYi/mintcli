@@ -129,6 +129,16 @@
     "deleteSessionsPartialFailure_other": "{{count}} of {{total}} sessions could not be deleted. Please try again."
   },
   "version": {
+    "title": "MintCLI version",
+    "installed": "Installed",
+    "check": "Check for updates",
+    "checking": "Checking GitHub…",
+    "current": "You are up to date.",
+    "available": "An update is available. Review the changes on GitHub.",
+    "custom": "This build has its own changes and cannot be updated directly from main.",
+    "unknown": "Build revision unavailable. Check the commit history on GitHub.",
+    "failed": "Unable to check GitHub. Try again later.",
+    "changes": "View changes",
     "updateAvailable": "Update available",
     "restartRequired": "Update installed — restart the server to apply"
   },

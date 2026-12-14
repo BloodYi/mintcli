@@ -54,6 +54,8 @@ export const MINTCLI_WORDMARK_FONT_FAMILY =
  * under the `tsx` test runner), where no build-time value is injected.
  */
 export const APP_VERSION: string = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
+/** The exact client build used to check the MintCLI main branch. */
+export const APP_COMMIT = typeof __APP_COMMIT__ === 'string' ? __APP_COMMIT__ : '';
 
 // ---------------------------
 

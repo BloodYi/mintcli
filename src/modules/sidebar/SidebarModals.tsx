@@ -1,13 +1,11 @@
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
 import ReactDOM from 'react-dom';
 import { AlertTriangle, EyeOff, Trash2 } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { Button } from '@/shared/ui';
-import { Settings } from '@/modules/settings';
-import type { InstallMode, PendingSidebarDeletion, Project, ReleaseInfo, SettingsProject } from '@/shared/types';
+import type { PendingSidebarDeletion, Project } from '@/shared/types';
 import { normalizeProjectForSettings } from '@/modules/sidebar/utils/sidebarProjectFormatting';
-import { ProjectCreationWizard } from '@/modules/project-creation-wizard';
 
 type SidebarModalsProps = {
   projects: Project[];
@@ -23,29 +21,15 @@ type SidebarModalsProps = {
   onConfirmDeleteSession: (hardDelete?: boolean) => void;
   /** Archives or permanently deletes every session of the pending bulk selection. */
   onConfirmDeleteSessions: (hardDelete?: boolean) => void;
-  showVersionModal: boolean;
-  onCloseVersionModal: () => void;
-  releaseInfo: ReleaseInfo | null;
-  currentVersion: string;
-  latestVersion: string | null;
-  installMode: InstallMode;
   t: TFunction;
 };
 
-type TypedSettingsProps = {
-  isOpen: boolean;
-  onClose: () => void;
-  projects: SettingsProject[];
-  initialTab: string;
-};
+const Settings = lazy(async () => ({ default: (await import('@/modules/settings')).Settings }));
+const ProjectCreationWizard = lazy(async () => ({
+  default: (await import('@/modules/project-creation-wizard')).ProjectCreationWizard,
+}));
 
-const SettingsComponent = Settings as (props: TypedSettingsProps) => JSX.Element;
-
-function TypedSettings(props: TypedSettingsProps) {
-  return <SettingsComponent {...props} />;
-}
-
-/** Rendered by Sidebar to host its settings, new-project, delete-confirmation and version modals in one place. */
+/** Rendered by Sidebar to host its settings, new-project, delete-confirmation modals in one place. */
 export default function SidebarModals({
   projects,
   showSettings,
@@ -59,39 +43,45 @@ export default function SidebarModals({
   onConfirmDeleteProject,
   onConfirmDeleteSession,
   onConfirmDeleteSessions,
-  showVersionModal,
-  onCloseVersionModal,
-  releaseInfo,
-  currentVersion,
-  latestVersion,
-  installMode,
   t,
 }: SidebarModalsProps) {
   // Settings expects project identity/path fields to be present for dropdown labels and local-scope MCP config.
   const settingsProjects = useMemo(
-    () => projects.map(normalizeProjectForSettings),
-    [projects],
+    () => showSettings ? projects.map(normalizeProjectForSettings) : [],
+    [projects, showSettings],
+  );
+
+  const loading = (cancel: () => void) => (
+    <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/50 text-white">
+      <button type="button" onClick={cancel} className="min-h-11 rounded-lg bg-card px-4 text-foreground">
+        {t('common:status.loading')} · {t('common:buttons.cancel')}
+      </button>
+    </div>
   );
 
   return (
     <>
       {showNewProject &&
         ReactDOM.createPortal(
-          <ProjectCreationWizard
-            onClose={onCloseNewProject}
-            onProjectCreated={onProjectCreated}
-          />,
+          <Suspense fallback={loading(onCloseNewProject)}>
+            <ProjectCreationWizard
+              onClose={onCloseNewProject}
+              onProjectCreated={onProjectCreated}
+            />
+          </Suspense>,
           document.body,
         )}
 
       {showSettings &&
         ReactDOM.createPortal(
-          <TypedSettings
-            isOpen={showSettings}
-            onClose={onCloseSettings}
-            projects={settingsProjects}
-            initialTab={settingsInitialTab}
-          />,
+          <Suspense fallback={loading(onCloseSettings)}>
+            <Settings
+              isOpen={showSettings}
+              onClose={onCloseSettings}
+              projects={settingsProjects}
+              initialTab={settingsInitialTab}
+            />
+          </Suspense>,
           document.body,
         )}
 

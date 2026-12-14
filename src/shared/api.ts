@@ -382,7 +382,34 @@ const pluginAssetPath = (pluginName: string, assetFile: string) =>
 // Every `/api/...` path the frontend talks to is declared here; components
 // import a named method instead of assembling URLs of their own.
 
+// Public GitHub requests must never inherit MintCLI authentication headers.
+async function readMintRevision(path: string, signal: AbortSignal) {
+  const response = await fetch('https://api.github.com/repos/BloodYi/mintcli/' + path, {
+    signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store',
+  });
+  if (!response.ok) throw new Error('Version check failed');
+  return response.json();
+}
+
 export const api = {
+  appVersion: {
+    health: (signal: AbortSignal) => fetch('/health', { signal, cache: 'no-store' }),
+    async check(commit: string, signal: AbortSignal) {
+      const head = await readMintRevision('git/ref/heads/main', signal);
+      const latest: unknown = head?.object?.sha;
+      if (typeof latest !== 'string' || !/^[a-f0-9]{40}$/.test(latest)) throw new Error('Invalid revision');
+      if (!commit) return { latest, status: 'unknown' as const };
+      if (latest === commit) return { latest, status: 'current' as const };
+      // A custom build can be ahead of main or on a different branch.
+      // GitHub only includes the potentially large changed-file list on page one.
+      const comparison = await readMintRevision(`compare/${commit}...${latest}?page=2&per_page=1`, signal);
+      switch (comparison.status) {
+        case 'ahead': return { latest, status: 'available' as const };
+        case 'behind': case 'diverged': return { latest, status: 'custom' as const };
+        default: throw new Error('Invalid comparison');
+      }
+    },
+  },
   github: {
     status: () => get('/api/github/status'),
     startLogin: () => post('/api/github/login'),
