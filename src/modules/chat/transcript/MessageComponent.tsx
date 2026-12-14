@@ -164,7 +164,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 <div dir="auto" className="break-words font-serif text-sm">
                   <Markdown
                     breaks
-                    className="prose prose-sm max-w-none font-serif dark:prose-invert"
+                    className="chat-user-text prose prose-sm max-w-none font-serif dark:prose-invert"
                   >
                     {message.content}
                   </Markdown>
@@ -522,7 +522,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                       <StreamingMarkdown
                         content={isTranslatableReply ? displayedReply : content}
                         isStreaming={Boolean(message.isStreaming)}
-                        className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert"
+                        className="chat-reply-text prose prose-sm prose-gray max-w-none font-serif dark:prose-invert"
                       />
                     </>
                   ) : (

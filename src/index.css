@@ -1497,3 +1497,32 @@
     background-color: hsl(var(--muted-foreground) / 0.42);
   }
 }
+
+/* Only live message bodies use speaker-specific typography. Keep export,
+   reasoning, controls and code on their own styles. */
+.chat-messages-pane .chat-user-text {
+  --chat-ink: #174979;
+  font-family: "Encode Sans", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  font-weight: 600;
+}
+
+.chat-messages-pane .chat-reply-text {
+  --chat-ink: #242a33;
+  font-family: Merriweather, Georgia, "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC", "STSong", serif;
+}
+
+.dark .chat-messages-pane .chat-user-text {
+  --chat-ink: #a9d8ff;
+}
+
+.dark .chat-messages-pane .chat-reply-text {
+  --chat-ink: #e9edf3;
+}
+
+.chat-messages-pane :is(.chat-user-text, .chat-reply-text) {
+  color: var(--chat-ink);
+  --tw-prose-body: var(--chat-ink);
+  --tw-prose-bold: var(--chat-ink);
+  --tw-prose-headings: var(--chat-ink);
+  --tw-prose-quotes: var(--chat-ink);
+}
