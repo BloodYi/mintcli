@@ -161,52 +161,62 @@ export const EXTERNAL_MCP_TOOLS: ExternalMcpToolDef[] = [
   },
 ];
 
-async function waitForThreadSettlement(sessionId: string, timeoutSec = 180): Promise<{
-  sessionId: string;
-  state: 'completed' | 'waiting_for_input' | 'timeout';
-  pendingApprovals: number;
-  latestReply: string | null;
-}> {
-  const deadline = Date.now() + Math.min(600, Math.max(5, Math.round(timeoutSec))) * 1000;
-  while (Date.now() < deadline) {
-    const pending = providerRuntimeService.getPendingApprovalsForSession(sessionId);
-    if (pending.length > 0) {
-      return {
-        sessionId,
-        state: 'waiting_for_input',
-        pendingApprovals: pending.length,
-        latestReply: null,
-      };
-    }
-    if (!chatRunRegistry.isProcessing(sessionId)) {
-      let latestReply: string | null = null;
-      try {
-        const hist = await sessionsService.fetchHistory(sessionId, { limit: 15, offset: 0 });
-        for (let i = hist.messages.length - 1; i >= 0; i -= 1) {
-          const msg = hist.messages[i];
-          if (msg.kind === 'text' && msg.role === 'assistant' && typeof msg.content === 'string' && msg.content.trim()) {
-            latestReply = msg.content.trim().slice(0, 6000);
-            break;
-          }
-        }
-      } catch {
-        latestReply = null;
-      }
-      return {
-        sessionId,
-        state: 'completed',
-        pendingApprovals: 0,
-        latestReply,
-      };
-    }
-    await new Promise((r) => setTimeout(r, 750));
-  }
+type Run = NonNullable<ReturnType<typeof chatRunRegistry.getRun>>;
+type Settlement = 'failed' | 'cancelled' | 'settled';
+type Target = { run?: Run; outcome?: Settlement };
+const tracked = new WeakMap<Run, Target>();
+
+function observe(target: Target) {
   return {
-    sessionId,
-    state: 'timeout',
-    pendingApprovals: providerRuntimeService.getPendingApprovalsForSession(sessionId).length,
-    latestReply: null,
+    runtime: providerRuntimeService,
+    onRun(run: Run) {
+      target.run = run;
+      tracked.set(run, target);
+    },
+    onSettlement(outcome: Settlement) { target.outcome = outcome; },
   };
+}
+
+// Read exclusively from this run's replay buffer. History may still belong to an older turn.
+function runResult(run: Run, outcome = tracked.get(run)?.outcome) {
+  let latestReply: string | null = null;
+  let failed = outcome === 'failed';
+  for (const event of run.events) {
+    if (event.kind === 'error') failed = true;
+    if (event.kind === 'text' && event.role === 'assistant' && event.content?.trim())
+      latestReply = event.content.trim().slice(0, 6000);
+    if (event.kind !== 'complete') continue;
+    if (event.aborted) return { state: 'cancelled', latestReply: null };
+    if (failed || event.exitCode !== 0 || !latestReply) return { state: 'failed', latestReply: null };
+    // A provider can still throw during cleanup after emitting a successful complete.
+    if (!tracked.has(run) || outcome === 'settled') return { state: 'completed', latestReply };
+    break;
+  }
+  if (outcome === 'failed' || outcome === 'settled') return { state: 'failed', latestReply: null };
+  return { state: 'running', latestReply };
+}
+
+async function waitForThreadSettlement(sessionId: string, timeoutSec = 180, target?: Target) {
+  const deadline = Date.now() + Math.min(600, Math.max(5, Math.round(timeoutSec))) * 1000;
+  const initial = chatRunRegistry.getRun(sessionId);
+  const empty = { sessionId, pendingApprovals: 0, latestReply: null };
+  for (;;) {
+    const run = target ? target.run : initial;
+    if (run) {
+      const result = runResult(run, target?.outcome);
+      if (result.state !== 'running') return { ...empty, ...result };
+    } else if (target?.outcome) {
+      return { ...empty, state: target.outcome === 'cancelled' ? 'cancelled' : 'failed' };
+    }
+    if ((!target || run) && run === chatRunRegistry.getRun(sessionId)) {
+      const pending = providerRuntimeService.getPendingApprovalsForSession(sessionId);
+      if (pending.length) return { ...empty, state: 'waiting_for_input', pendingApprovals: pending.length };
+    }
+    if (!target && !run) return { ...empty, state: 'idle' };
+    const remaining = deadline - Date.now();
+    if (!(remaining > 0)) return { ...empty, state: 'timeout' };
+    await new Promise(resolve => setTimeout(resolve, Math.min(remaining, 250)));
+  }
 }
 
 export const externalMcpService = {
@@ -242,32 +252,15 @@ export const externalMcpService = {
     }
     const isProcessing = chatRunRegistry.isProcessing(sessionId);
     const pendingApprovals = providerRuntimeService.getPendingApprovalsForSession(sessionId);
-    let latestReply: string | null = null;
-    try {
-      const hist = await sessionsService.fetchHistory(sessionId, { limit: 15, offset: 0 });
-      for (let i = hist.messages.length - 1; i >= 0; i -= 1) {
-        const msg = hist.messages[i];
-        if (msg.kind === 'text' && msg.role === 'assistant' && typeof msg.content === 'string' && msg.content.trim()) {
-          latestReply = msg.content.trim().slice(0, 6000);
-          break;
-        }
-      }
-    } catch {
-      latestReply = null;
-    }
-
-    const state = pendingApprovals.length > 0
-      ? 'waiting_for_input'
-      : isProcessing
-        ? 'running'
-        : 'idle';
+    const run = chatRunRegistry.getRun(sessionId);
+    const { state, latestReply } = run ? runResult(run) : { state: 'idle', latestReply: null };
 
     return {
       sessionId: row.session_id,
       provider: row.provider,
       projectPath: row.project_path,
       title: row.custom_name || row.session_id,
-      state,
+      state: pendingApprovals.length ? 'waiting_for_input' : state,
       isProcessing,
       pendingApprovalsCount: pendingApprovals.length,
       latestReply,
@@ -301,6 +294,7 @@ export const externalMcpService = {
 
     const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
     if (prompt) {
+      const target: Target = {};
       const turnPromise = runDetachedChatTurn(
         {
           sessionId: created.sessionId,
@@ -312,22 +306,19 @@ export const externalMcpService = {
             projectPath,
           },
         },
-        { runtime: providerRuntimeService },
+        observe(target),
       );
+      const settledDispatch = turnPromise.then(result => {
+        if (!result.started || result.error) target.outcome = 'failed';
+      }, () => { target.outcome = 'failed'; });
+      // A detached start reserves its run synchronously, before the first provider await.
+      if (!target.run) await settledDispatch;
+      if (!input.wait && target.outcome === 'failed')
+        return { sessionId: created.sessionId, provider, projectPath, state: 'failed' };
       if (input.wait) {
-        await Promise.race([
-          turnPromise.catch(() => undefined),
-          waitForThreadSettlement(created.sessionId, input.timeoutSec),
-        ]);
-        const settled = await waitForThreadSettlement(created.sessionId, input.timeoutSec ?? 15);
-        return {
-          ...settled,
-          sessionId: created.sessionId,
-          provider,
-          projectPath,
-        };
+        const settled = await waitForThreadSettlement(created.sessionId, input.timeoutSec, target);
+        return { ...settled, provider, projectPath };
       }
-      void turnPromise.catch(() => undefined);
     }
 
     return {
@@ -355,6 +346,7 @@ export const externalMcpService = {
       throw new AppError(`Thread "${sessionId}" not found.`, { code: 'THREAD_NOT_FOUND', statusCode: 404 });
     }
 
+    const target: Target = {};
     const dispatchPromise = queueOrRunDetachedChatTurn(
       {
         sessionId,
@@ -364,15 +356,14 @@ export const externalMcpService = {
           ...(row.project_path ? { cwd: row.project_path, projectPath: row.project_path } : {}),
         },
       },
-      { runtime: providerRuntimeService },
+      observe(target),
     );
-
-    if (input.wait) {
-      await dispatchPromise.catch(() => undefined);
-      return waitForThreadSettlement(sessionId, input.timeoutSec);
-    }
-    void dispatchPromise.catch(() => undefined);
-    return { sessionId, state: 'queued_or_running' };
+    const admission = dispatchPromise.then(result => {
+      if (result.error || (!result.started && !result.queued)) target.outcome = 'failed';
+    }, () => { target.outcome = 'failed'; });
+    if (input.wait) return waitForThreadSettlement(sessionId, input.timeoutSec, target);
+    await admission;
+    return { sessionId, state: target.outcome === 'failed' ? 'failed' : 'queued_or_running' };
   },
 
   registerWebhook(input: { url: string; events?: string[]; secret?: string }): ExternalWebhookRecord {

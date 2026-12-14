@@ -93,6 +93,9 @@ export type ProviderRuntimeGateway = {
 };
 
 type ChatWebSocketDependencies = {
+  /** Optional detached waiter. Queued follow-ups retain their own dependencies. */
+  onRun?: (run: NonNullable<ReturnType<typeof chatRunRegistry.getRun>>) => void;
+  onSettlement?: (state: 'failed' | 'cancelled' | 'settled') => void;
   /** Central dispatcher for every provider SDK/CLI runtime. */
   runtime: ProviderRuntimeGateway;
 };
@@ -190,13 +193,18 @@ function drainRunFollowUps(
       return;
     }
 
+    const failFollowUps = () => {
+      for (const item of [next, ...remaining]) item.dependencies.onSettlement?.('failed');
+    };
     let session: ReturnType<typeof sessionsDb.getSessionById>;
     try {
       session = sessionsDb.getSessionById(sessionId);
     } catch {
+      failFollowUps();
       return;
     }
     if (!session) {
+      failFollowUps();
       if (next.ws) {
         sendProtocolError(next.ws, 'SESSION_NOT_FOUND', 'The session no longer exists.', sessionId);
       }
@@ -222,6 +230,7 @@ function drainRunFollowUps(
       },
       remaining,
     ).catch((error) => {
+      failFollowUps();
       if (next.ws) {
         sendProtocolError(next.ws, 'INTERNAL_ERROR', String(error), sessionId);
       }
@@ -466,9 +475,12 @@ async function dispatchRun(
         sessionId
       );
     }
+    dependencies.onSettlement?.('failed');
+    for (const item of initialFollowUps) item.dependencies.onSettlement?.('failed');
     return { started: false, error: 'A run is already in progress for this session.' };
   }
 
+  dependencies.onRun?.(run);
   const clientOptions = (data.options ?? {}) as AnyRecord;
   const command = typeof data.content === 'string' ? data.content : '';
   // Older clients and server-owned sends inherit the saved session preference.
@@ -637,6 +649,7 @@ async function dispatchRun(
     // a queued message can start the session's next run before this promise
     // settles, and the session-keyed completeRun would kill that new run.
     chatRunRegistry.completeRunIfCurrent(run, { exitCode: 1 });
+    dependencies.onSettlement?.(failure ? 'failed' : 'settled');
     markSettled();
     const turnHooks = chatRunRegistry.getTurnHooks();
     if (turnHooks?.onTurnEnd) {
@@ -780,7 +793,7 @@ async function handleChatAbort(
   const lifecycle = run ? runLifecycles.get(run) : undefined;
   if (lifecycle) {
     lifecycle.aborted = true;
-    lifecycle.followUps.length = 0;
+    for (const item of lifecycle.followUps.splice(0)) item.dependencies.onSettlement?.('cancelled');
   }
   if (!run || run.status !== 'running') {
     const abortHook = chatRunRegistry.getTurnHooks()?.onAbortSession;
@@ -1007,7 +1020,7 @@ export async function runDetachedChatTurn(
     const activeLifecycle = runLifecycles.get(activeRun);
     if (activeLifecycle) {
       activeLifecycle.aborted = true;
-      activeLifecycle.followUps.length = 0;
+      for (const item of activeLifecycle.followUps.splice(0)) item.dependencies.onSettlement?.('cancelled');
     }
     const aborted = await dependencies.runtime.abort(activeRun.provider, input.sessionId);
     chatRunRegistry.completeRun(input.sessionId, {
@@ -1088,7 +1101,7 @@ export async function queueOrRunDetachedChatTurn(
       { sessionId: input.sessionId, content: input.content, options: input.options ?? {} },
       dependencies,
     );
-    void runPromise.catch(() => undefined);
+    void runPromise.catch(() => dependencies.onSettlement?.('failed'));
     outcome = { started: true, queued: false, error: null };
   });
 
