@@ -142,3 +142,55 @@ it('recovers a failed opening read when connectivity returns', async () => {
   expect(result.current.visibleMessages).toHaveLength(100);
   expect(result.current.sessionLoadFailed).toBe(false);
 });
+
+it('reuses a fresh session and cancels the intervening read even with equal row counts', async () => {
+  history.mockResolvedValueOnce(page(100)).mockImplementationOnce((_id, _page, options) =>
+    new Promise<Response>((_, reject) => {
+      options?.signal?.addEventListener('abort', () => reject(new Error('cancelled')));
+    }));
+  const { result, rerender } = openSession();
+  await act(async () => {});
+  await act(async () => rerender({ id: 'b', update: 7 }));
+  await act(async () => rerender({ id: 'a', update: 7 }));
+  expect(history.mock.calls.map(([id]) => id)).toEqual(['a', 'b']);
+  expect(history.mock.calls[1][2]?.signal?.aborted).toBe(true);
+  expect(result.current.visibleMessages).toHaveLength(100);
+  expect(result.current.totalMessages).toBe(130);
+  expect(result.current.hasMoreMessages).toBe(true);
+  expect(result.current.isLoadingSessionMessages).toBe(false);
+});
+
+it('refreshes only the tail of a stale conversation without blocking cached messages', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100000);
+  let finish!: (response: Response) => void;
+  history.mockResolvedValueOnce(page(100)).mockResolvedValueOnce(page(100))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const { result, rerender } = openSession();
+  await act(async () => {});
+  await act(async () => rerender({ id: 'b', update: 7 }));
+  clock.mockReturnValue(140000);
+  await act(async () => rerender({ id: 'a', update: 7 }));
+  expect(history.mock.calls.map(([, options]) => options?.limit)).toEqual([100, 100, 20]);
+  expect(result.current.isLoadingSessionMessages).toBe(false);
+  expect(result.current.visibleMessages).toHaveLength(100);
+  await act(async () => finish(Response.json({ data: { messages: [], total: 0, hasMore: false } })));
+  expect(result.current.visibleMessages).toHaveLength(0);
+});
+
+it('releases a stalled first batch for a small retry without waiting for the normal timeout', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    history.mockImplementationOnce(() => new Promise<Response>(() => {})).mockResolvedValueOnce(page(20));
+    const { result, unmount } = openSession();
+    await act(async () => {});
+    await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+    expect(history.mock.calls[0][2]?.signal?.aborted).toBe(true);
+    expect(history.mock.calls.map(([, options]) => options?.limit)).toEqual([100, 20]);
+    expect(result.current.visibleMessages).toHaveLength(20);
+    expect(result.current.isLoadingSessionMessages).toBe(false);
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});

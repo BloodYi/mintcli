@@ -99,6 +99,7 @@ async function requestSessionHistoryPage(
   sessionId: string,
   options: SessionMessagesRequestOptions,
   signal?: AbortSignal,
+  timeoutMs = SESSION_HISTORY_REQUEST_TIMEOUT_MS,
 ): Promise<SessionHistoryPage> {
   // Keep the slot's position in the mutation queue, but discard the old
   // transport after suspension. Even a hung body reader must release the queue.
@@ -108,7 +109,7 @@ async function requestSessionHistoryPage(
     const cancel = () => controller.abort();
     let resumed = false;
     const restart = () => { resumed = true; cancel(); };
-    const timer = setTimeout(cancel, SESSION_HISTORY_REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(cancel, timeoutMs);
     signal?.addEventListener('abort', cancel, { once: true });
     window.addEventListener(CHAT_TRANSPORT_RESUMED, restart, { once: true });
     try {
@@ -603,6 +604,7 @@ export function useSessionStore() {
       limit?: number | null;
       offset?: number;
       signal?: AbortSignal;
+      timeoutMs?: number;
       canRequest?: CanRequestHistory;
     } = {},
   ) => {
@@ -611,7 +613,7 @@ export function useSessionStore() {
     notify(sessionId);
 
     return enqueueHistoryMutation(slot, async () => {
-      const { canRequest = () => true, signal, ...requestOptions } = opts;
+      const { canRequest = () => true, signal, timeoutMs, ...requestOptions } = opts;
       if (signal?.aborted || !canRequest()) {
         slot.status = 'idle';
         notify(sessionId);
@@ -619,7 +621,7 @@ export function useSessionStore() {
       }
 
       try {
-        const data = await requestSessionHistoryPage(sessionId, requestOptions, signal);
+        const data = await requestSessionHistoryPage(sessionId, requestOptions, signal, timeoutMs);
         if (signal?.aborted) {
           slot.status = 'idle';
           notify(sessionId);

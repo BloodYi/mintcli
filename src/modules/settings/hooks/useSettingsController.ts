@@ -261,8 +261,18 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
 
     setActiveTab(normalizeMainTab(initialTab));
     void loadSettings();
-    void refreshProviderAuthStatuses();
-  }, [initialTab, isOpen, loadSettings, refreshProviderAuthStatuses]);
+  }, [initialTab, isOpen, loadSettings]);
+
+  // A direct link to appearance or another tab needs no CLI status requests.
+  const checkedProviders = useRef(false);
+  useEffect(() => {
+    if (!isOpen) {
+      checkedProviders.current = false;
+    } else if (activeTab === 'agents' && !checkedProviders.current) {
+      checkedProviders.current = true;
+      void refreshProviderAuthStatuses();
+    }
+  }, [activeTab, isOpen, refreshProviderAuthStatuses]);
 
   useEffect(() => {
     setNotificationSoundEnabled(notificationPreferences.channels.sound);

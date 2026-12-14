@@ -707,7 +707,7 @@ export function useChatSessionState({
       userGestureEvents.forEach((type) => container.removeEventListener(type, release));
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [chatMessages.length, isActive, isLoadingSessionMessages]);
+  }, [activeSessionId, chatMessages.length, isActive, isLoadingSessionMessages]);
 
   const selectedSessionId = selectedSession?.id;
   const projectId = selectedProject?.projectId;
@@ -739,6 +739,8 @@ export function useChatSessionState({
     const fetchPage = (limit: number) => sessionStore.fetchFromServer(selectedSessionId, {
       limit,
       signal: read.controller.signal,
+      // Give a stalled first batch a short head start before the smaller retry.
+      timeoutMs: limit === INITIAL_VISIBLE_MESSAGES ? 8000 : undefined,
       offset: 0,
       canRequest: () => (
         isActiveRef.current
@@ -873,6 +875,25 @@ export function useChatSessionState({
 
     lastLoadedSessionKeyRef.current = sessionKey;
 
+    // A cached return must also release the previous session's pending read.
+    // Keep cold reads for empty, failed or expanded histories so a reset
+    // render window cannot hide rows above the pagination offset.
+    if (existingSlot?.fetchedAt && existingSlot.serverMessages?.length && existingSlot.status === 'idle'
+        && existingSlot.offset > 0 && existingSlot.offset <= INITIAL_VISIBLE_MESSAGES) {
+      initialReadRef.current?.controller.abort();
+      initialReadRef.current = null;
+      setIsLoadingSessionMessages(false);
+      messagesOffsetRef.current = existingSlot.offset;
+      setHasMoreMessages(existingSlot.hasMore);
+      setTotalMessages(existingSlot.total);
+      setTokenBudget((existingSlot.tokenUsage as Record<string, unknown> | null) ?? null);
+      const activity = Date.parse(selectedSession?.lastActivity || selectedSession?.updated_at || '');
+      if (sessionStore.isStale(selectedSessionId) || activity > existingSlot.fetchedAt
+          || existingSlot.realtimeMessages.length > 0) {
+        void requestLatestMessages(selectedSessionId);
+      }
+      return;
+    }
     loadSessionMessages();
   }, [
     isActive,
@@ -1078,8 +1099,6 @@ export function useChatSessionState({
         if (response.ok) {
           const payload = await response.json();
           if (!cancelled) setTokenBudget(payload.data ?? null);
-        } else if (!cancelled) {
-          setTokenBudget(null);
         }
       } catch (error) {
         console.error('Failed to fetch initial token usage:', error);

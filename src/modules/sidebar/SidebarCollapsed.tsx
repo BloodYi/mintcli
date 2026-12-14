@@ -2,7 +2,6 @@ import { Info, Settings, PanelLeftOpen, AlertTriangle } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { UsageShortcuts } from '@/modules/sidebar/UsageShortcuts';
-import { preloadSettingsDialog } from '@/modules/sidebar/utils/settingsLoader';
 
 type SidebarCollapsedProps = {
   onExpand: () => void;
@@ -19,9 +18,7 @@ export default function SidebarCollapsed({ onExpand, onShowSettings, onShowVersi
     <button onClick={onExpand} className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-accent" aria-label={t('common:versionUpdate.ariaLabels.showSidebar')}><PanelLeftOpen className="h-4 w-4" /></button>
     <div className="nav-divider my-1 w-6" />
     <UsageShortcuts compact />
-    <button onPointerEnter={preloadSettingsDialog}
-        onFocus={preloadSettingsDialog}
-        onClick={onShowSettings} className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-accent" aria-label={t('actions.settings')}><Settings className="h-4 w-4" /></button>
+    <button onClick={onShowSettings} className="flex h-8 w-8 items-center justify-center rounded-lg hover:bg-accent" aria-label={t('actions.settings')}><Settings className="h-4 w-4" /></button>
     <button type="button" onClick={onShowVersionModal} aria-haspopup="dialog"
       className="relative grid h-9 w-9 place-items-center rounded-lg hover:bg-accent"
       aria-label={t(updateAvailable ? 'version.updateAvailable' : 'version.check')}>

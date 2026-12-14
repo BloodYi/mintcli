@@ -50,11 +50,12 @@ vi.mock('@/shared/context/ThemeContext', () => {
   return { useTheme: () => theme };
 });
 
+const refresh = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock('@/modules/provider-auth', () => {
   const authStatus = {
     providerAuthStatus: {},
     checkProviderAuthStatus: () => Promise.resolve({ authenticated: false }),
-    refreshProviderAuthStatuses: () => Promise.resolve(),
+    refreshProviderAuthStatuses: refresh,
   };
   return { useProviderAuthStatus: () => authStatus };
 });
@@ -98,6 +99,7 @@ beforeEach(() => {
   // A fresh module graph per test, so the seeded mirror above is what the
   // preference store picks up when the controller pulls it in.
   vi.resetModules();
+  refresh.mockClear();
   localStorage.clear();
 });
 
@@ -213,4 +215,14 @@ test('opening settings writes nothing and quick close flushes the last sort edit
   act(() => result.current.setProjectSortOrder('date'));
   unmount();
   assert.equal(store.readUserPreference('projectSortOrder', null), 'date');
+});
+
+test('defers provider checks until the agents tab and checks once per opening', async () => {
+  const { result } = await renderSettings();
+
+  assert.equal(refresh.mock.calls.length, 0);
+  act(() => result.current.setActiveTab('agents'));
+  act(() => result.current.setActiveTab('appearance'));
+  act(() => result.current.setActiveTab('agents'));
+  assert.equal(refresh.mock.calls.length, 1);
 });

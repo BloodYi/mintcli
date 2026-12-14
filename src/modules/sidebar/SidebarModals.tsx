@@ -6,7 +6,7 @@ import type { TFunction } from 'i18next';
 import { Button } from '@/shared/ui';
 import type { PendingSidebarDeletion, Project } from '@/shared/types';
 import { normalizeProjectForSettings } from '@/modules/sidebar/utils/sidebarProjectFormatting';
-import { loadSettingsDialog } from '@/modules/sidebar/utils/settingsLoader';
+import { Settings } from '@/modules/settings';
 
 type SidebarModalsProps = {
   projects: Project[];
@@ -25,7 +25,6 @@ type SidebarModalsProps = {
   t: TFunction;
 };
 
-const Settings = lazy(loadSettingsDialog);
 const ProjectCreationWizard = lazy(async () => ({
   default: (await import('@/modules/project-creation-wizard')).ProjectCreationWizard,
 }));
@@ -75,14 +74,12 @@ export default function SidebarModals({
 
       {showSettings &&
         ReactDOM.createPortal(
-          <Suspense fallback={loading(onCloseSettings)}>
-            <Settings
-              isOpen={showSettings}
-              onClose={onCloseSettings}
-              projects={settingsProjects}
-              initialTab={settingsInitialTab}
-            />
-          </Suspense>,
+          <Settings
+            isOpen={showSettings}
+            onClose={onCloseSettings}
+            projects={settingsProjects}
+            initialTab={settingsInitialTab}
+          />,
           document.body,
         )}
 
