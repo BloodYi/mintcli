@@ -1,9 +1,18 @@
+import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { ChevronDown, ExternalLink, Languages, Rocket, Shield, Workflow, Zap } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { formatThinkTranslateAccountLabel, useAgyApiConnection, useAgyFastStatus, useThinkTranslateConfig } from '@/modules/antigravity';
+import {
+  AUTO_FREE_FREEPRO_ACCOUNT_ID,
+  formatThinkTranslateAccountLabel,
+  formatThinkTranslateAccountPoolStatus,
+  isThinkTranslateFreeOrFreeProAccount,
+  useAgyApiConnection,
+  useAgyFastStatus,
+  useThinkTranslateConfig,
+} from '@/modules/antigravity';
 import PluginToggle from '@/modules/plugins/PluginToggle';
 import { Button } from '@/shared/ui';
 import { useSetUiPreference, useUiPreferences } from '@/shared/context/UiPreferencesContext';
@@ -55,6 +64,14 @@ export default function AgyPluginSettings() {
   const { usingApiConnection } = useAgyApiConnection();
   const fast = useAgyFastStatus();
   const translation = useThinkTranslateConfig(false);
+  const lastNonPoolAccountRef = useRef('');
+  const isAutoFreePool = translation.config.account_id === AUTO_FREE_FREEPRO_ACCOUNT_ID;
+  const freePoolAccounts = translation.accounts.filter(isThinkTranslateFreeOrFreeProAccount);
+  useEffect(() => {
+    if (translation.config.account_id !== AUTO_FREE_FREEPRO_ACCOUNT_ID) {
+      lastNonPoolAccountRef.current = translation.config.account_id;
+    }
+  }, [translation.config.account_id]);
   const fastBusy = fast.checking || fast.updating;
   const fastError = fast.error || fast.status?.last_error;
 
@@ -147,6 +164,36 @@ export default function AgyPluginSettings() {
           >
             <PluginDetailsSummary>{t('translationSettings')}</PluginDetailsSummary>
             <div className="mt-3 space-y-3 rounded-md border border-border bg-background p-3">
+              <div className="rounded-md border border-border/80 bg-muted/20 p-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-medium text-foreground">{t('translationAutoFreePoolSwitch')}</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                      {t('translationAutoFreePoolDescription')}
+                    </p>
+                  </div>
+                  <PluginToggle
+                    ariaLabel={t('translationAutoFreePoolSwitch')}
+                    checked={isAutoFreePool}
+                    disabled={translation.loading || translation.saving}
+                    onChange={(enabled) => {
+                      void translation.saveConfig({
+                        account_id: enabled ? AUTO_FREE_FREEPRO_ACCOUNT_ID : lastNonPoolAccountRef.current,
+                      });
+                    }}
+                  />
+                </div>
+                {translation.accounts.length > 0 && (
+                  <p className="mt-1.5 break-all text-[11px] text-muted-foreground">
+                    {freePoolAccounts.length > 0
+                      ? t('translationAutoFreePoolCount', {
+                          count: freePoolAccounts.length,
+                          accounts: freePoolAccounts.map((acc) => formatThinkTranslateAccountPoolStatus(acc)).join('、'),
+                        })
+                      : t('translationAutoFreePoolEmpty')}
+                  </p>
+                )}
+              </div>
               <div className="grid gap-2 sm:grid-cols-2">
                 <div className="flex min-w-0 flex-col gap-1">
                   <label htmlFor="agy-translation-account" className="text-xs text-muted-foreground">{t('translationAccount')}</label>
@@ -158,6 +205,7 @@ export default function AgyPluginSettings() {
                     className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground disabled:opacity-60"
                   >
                     <option value="">{t('translationActiveAccount')}</option>
+                    <option value={AUTO_FREE_FREEPRO_ACCOUNT_ID}>{t('translationAutoFreePool')}</option>
                     {translation.accounts.map((account) => (
                       <option key={account.id} value={account.id}>{formatThinkTranslateAccountLabel(account)}</option>
                     ))}

@@ -37,8 +37,8 @@
         504,
         618
       ],
-      "sprite": "oregairu-v2-dark-2k-r30-sprite-1.webp",
-      "plate": "oregairu-v2-dark-2k-r32-plate-1.webp",
+      "sprite": "oregairu-v2-dark-2k-r33-sprite-1.webp",
+      "plate": "oregairu-v2-dark-2k-r33-plate-1.webp",
       "phase": 2.1,
       "motionStrength": 0.86,
       "swayBounds": [
@@ -154,8 +154,8 @@
         756,
         928
       ],
-      "sprite": "oregairu-v2-dark-4k-r30-sprite-1.webp",
-      "plate": "oregairu-v2-dark-4k-r32-plate-1.webp",
+      "sprite": "oregairu-v2-dark-4k-r33-sprite-1.webp",
+      "plate": "oregairu-v2-dark-4k-r33-plate-1.webp",
       "phase": 2.1,
       "motionStrength": 0.86,
       "swayBounds": [
@@ -271,8 +271,8 @@
         352,
         422
       ],
-      "sprite": "oregairu-v2-dark-mobile-r32-sprite-1.webp",
-      "plate": "oregairu-v2-dark-mobile-r32-plate-1.webp",
+      "sprite": "oregairu-v2-dark-mobile-r33-sprite-1.webp",
+      "plate": "oregairu-v2-dark-mobile-r33-plate-1.webp",
       "phase": 2.9,
       "motionStrength": 0.92,
       "swayBounds": [
@@ -388,8 +388,8 @@
         264,
         324
       ],
-      "sprite": "oregairu-v2-dark-r30-sprite-1.webp",
-      "plate": "oregairu-v2-dark-r32-plate-1.webp",
+      "sprite": "oregairu-v2-dark-r33-sprite-1.webp",
+      "plate": "oregairu-v2-dark-r33-plate-1.webp",
       "phase": 2.1,
       "motionStrength": 0.86,
       "swayBounds": [

@@ -186,6 +186,27 @@ class AccountStorageTests(unittest.TestCase):
             app._classify_antigravity_tier({"currentTier": {"id": "standard-tier", "name": "Antigravity"}}),
             "Standard",
         )
+        age_validation = app._extract_account_validation({
+            "ineligibleTiers": [{
+                "reasonCode": "RESTRICTED_AGE",
+                "reasonMessage": "To use Antigravity you must be 18 years old or older.",
+                "tierId": "free-tier",
+            }],
+        })
+        self.assertIsNotNone(age_validation)
+        self.assertEqual(age_validation["reason_code"], "RESTRICTED_AGE")
+        self.assertEqual(age_validation["url"], app.GOOGLE_AGE_VERIFICATION_URL)
+        self.assertIn("18 years old", age_validation["message"])
+        wrapped_age = app._wrap_google_verification_url_for_email(age_validation["url"], "demo-user@example.com")
+        self.assertEqual(
+            wrapped_age,
+            "https://accounts.google.com/AccountChooser?Email=demo-user%40example.com&continue=https%3A%2F%2Fmyaccount.google.com%2Fage-verification",
+        )
+        signed_link = "https://accounts.google.com/v3/signin/continue?plt=secret"
+        self.assertEqual(
+            app._wrap_google_verification_url_for_email(signed_link, "demo-user@example.com"),
+            signed_link,
+        )
         self.assertEqual(
             app._resolve_cached_tier({"tier": "Ultra", "paid_tier_id": "g1-ultra-tier"}),
             "Ultra 20x",

@@ -12,6 +12,7 @@ import asyncio
 import base64
 import codecs
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
@@ -1444,6 +1445,307 @@ def _pick_cached_fast_translate_model(account_id: str) -> str:
     return ""
 
 
+AUTO_FREE_FREEPRO_ACCOUNT_ID = "auto-free-freepro"
+TRANSLATE_QUOTA_STALE_SECONDS = 120.0
+TRANSLATE_QUOTA_POST_CALL_REFRESH_SECONDS = 60.0
+TRANSLATE_QUOTA_SYNC_TIMEOUT_SECONDS = 8.0
+_translate_quota_refresh_tasks: dict[str, asyncio.Task] = {}
+
+
+def _parse_iso_utc_timestamp(raw: str | None) -> float | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        dt = datetime.fromisoformat(normalized)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _translate_quota_group_for_model(model: str | None) -> str:
+    clean = (model or "").strip().lower()
+    if not clean or clean == "default":
+        return "gemini"
+    if "claude" in clean or "gpt" in clean or clean.startswith(("o1", "o3", "o4")):
+        return "claude_gpt"
+    if "argon" in clean:
+        return "argon"
+    return "gemini"
+
+
+def _get_cached_account_quota_entry(
+    account_id: str,
+    disk_cache: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    acc_id = (account_id or "").strip()
+    if not acc_id:
+        return None
+    slot = _account_quota_cache.get(acc_id)
+    if isinstance(slot, dict) and isinstance(slot.get("data"), dict) and isinstance(slot["data"].get("quotas"), list):
+        return slot["data"]
+    cache = disk_cache if disk_cache is not None else _load_quota_disk_cache()
+    entry = cache.get(acc_id)
+    if isinstance(entry, dict) and isinstance(entry.get("quotas"), list):
+        return entry
+    return None
+
+
+def _inspect_translate_account_quota(
+    account_id: str,
+    model: str | None,
+    quota_entry: dict[str, Any] | None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Check whether an account's 5-hour or weekly quota for the target model group is exhausted (<= 0%)."""
+    now = time.time() if now_ts is None else now_ts
+    if not isinstance(quota_entry, dict) or not isinstance(quota_entry.get("quotas"), list) or not quota_entry.get("quotas"):
+        return {
+            "known": False,
+            "exhausted": False,
+            "five_hour_exhausted": False,
+            "weekly_exhausted": False,
+            "five_hour_pct": None,
+            "weekly_pct": None,
+            "five_hour_resets_at": None,
+            "weekly_resets_at": None,
+            "min_pct": None,
+            "remaining_seconds": None,
+            "reason": None,
+            "needs_sync_refresh": bool((account_id or "").strip()),
+            "needs_bg_refresh": False,
+            "measured_at": None,
+        }
+
+    measured_at_raw = quota_entry.get("timestamp")
+    try:
+        measured_at = float(measured_at_raw) if measured_at_raw is not None else None
+    except (TypeError, ValueError):
+        measured_at = None
+
+    group = _translate_quota_group_for_model(model)
+    raw_items = [item for item in quota_entry.get("quotas", []) if isinstance(item, dict) and item.get("type") in ("five_hour", "weekly")]
+
+    def _matches_group(item: dict[str, Any], target_group: str) -> bool:
+        m_name = str(item.get("model") or "").strip().lower()
+        t_name = str(item.get("type_name") or "").strip().lower()
+        is_argon = "argon" in m_name or "argon" in t_name
+        if target_group == "claude_gpt":
+            return "claude" in m_name or "gpt" in m_name
+        if target_group == "argon":
+            return is_argon
+        return "gemini" in m_name and not is_argon
+
+    matched = [item for item in raw_items if _matches_group(item, group)]
+    if not matched and group == "argon":
+        matched = [item for item in raw_items if _matches_group(item, "gemini")]
+    if not matched:
+        matched = [
+            item
+            for item in raw_items
+            if "argon" not in str(item.get("model") or "").lower()
+            and "argon" not in str(item.get("type_name") or "").lower()
+        ]
+
+    five_hour_pct: int | None = None
+    weekly_pct: int | None = None
+    five_hour_resets_at: str | None = None
+    weekly_resets_at: str | None = None
+    five_hour_exhausted = False
+    weekly_exhausted = False
+    needs_sync_refresh = False
+    max_reset_remaining: int | None = None
+
+    for item in matched:
+        wtype = str(item.get("type") or "").strip()
+        try:
+            pct = int(item.get("percentage"))
+        except (TypeError, ValueError):
+            continue
+        resets_at = str(item.get("resets_at") or "").strip() or None
+        reset_ts = _parse_iso_utc_timestamp(resets_at)
+
+        window_exhausted = False
+        if pct <= 0:
+            if reset_ts is not None:
+                if now < reset_ts:
+                    window_exhausted = True
+                    rem = max(1, int(round(reset_ts - now)))
+                    max_reset_remaining = rem if max_reset_remaining is None else max(max_reset_remaining, rem)
+                else:
+                    needs_sync_refresh = True
+            elif measured_at is not None and (now - measured_at) < 6 * 3600:
+                window_exhausted = True
+                max_reset_remaining = max_reset_remaining or 1800
+            else:
+                needs_sync_refresh = True
+
+        if wtype == "five_hour":
+            if five_hour_pct is None or pct < five_hour_pct:
+                five_hour_pct = pct
+                five_hour_resets_at = resets_at
+            if window_exhausted:
+                five_hour_exhausted = True
+        elif wtype == "weekly":
+            if weekly_pct is None or pct < weekly_pct:
+                weekly_pct = pct
+                weekly_resets_at = resets_at
+            if window_exhausted:
+                weekly_exhausted = True
+
+    exhausted = five_hour_exhausted or weekly_exhausted
+    reason: str | None = None
+    if five_hour_exhausted and weekly_exhausted:
+        reason = "5小时额度与周额度均已用尽（0%）"
+    elif five_hour_exhausted:
+        suffix = f"，重置时间 {five_hour_resets_at}" if five_hour_resets_at else ""
+        reason = f"5小时额度已用尽（0%{suffix}）"
+    elif weekly_exhausted:
+        suffix = f"，重置时间 {weekly_resets_at}" if weekly_resets_at else ""
+        reason = f"周额度已用尽（0%{suffix}）"
+
+    pct_values = [p for p in (five_hour_pct, weekly_pct) if p is not None]
+    min_pct = min(pct_values) if pct_values else None
+    age = (now - measured_at) if measured_at is not None else None
+    needs_bg_refresh = (not needs_sync_refresh) and (age is None or age >= TRANSLATE_QUOTA_STALE_SECONDS)
+
+    return {
+        "known": bool(pct_values),
+        "exhausted": exhausted,
+        "five_hour_exhausted": five_hour_exhausted,
+        "weekly_exhausted": weekly_exhausted,
+        "five_hour_pct": five_hour_pct,
+        "weekly_pct": weekly_pct,
+        "five_hour_resets_at": five_hour_resets_at,
+        "weekly_resets_at": weekly_resets_at,
+        "min_pct": min_pct,
+        "remaining_seconds": max_reset_remaining if exhausted else None,
+        "reason": reason,
+        "needs_sync_refresh": needs_sync_refresh,
+        "needs_bg_refresh": needs_bg_refresh,
+        "measured_at": measured_at,
+    }
+
+
+def _schedule_translate_quota_refresh(account_id: str, *, force: bool = False) -> None:
+    acc_id = (account_id or "").strip()
+    if not acc_id or acc_id == AUTO_FREE_FREEPRO_ACCOUNT_ID or _resolve_account_file(acc_id) is None:
+        return
+    existing = _translate_quota_refresh_tasks.get(acc_id)
+    if existing and not existing.done():
+        return
+
+    async def _runner() -> None:
+        try:
+            await asyncio.wait_for(
+                _fetch_quota_for_account(acc_id, force=force, include_credits=False),
+                timeout=QUOTA_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            logger.debug("Background translate quota refresh skipped for %s: %s", acc_id, exc)
+
+    try:
+        task = asyncio.create_task(_runner())
+    except RuntimeError:
+        return
+    _translate_quota_refresh_tasks[acc_id] = task
+    task.add_done_callback(lambda _t, aid=acc_id: _translate_quota_refresh_tasks.pop(aid, None))
+
+
+async def _refresh_translate_quotas_for_accounts(
+    account_ids: list[str],
+    model: str | None,
+    *,
+    sync_missing: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """Inspect cached quotas for candidate accounts and refresh missing or past-reset entries."""
+    disk_cache = _load_quota_disk_cache()
+    statuses: dict[str, dict[str, Any]] = {}
+    to_sync: list[tuple[str, bool]] = []
+
+    for raw_id in account_ids:
+        acc_id = (raw_id or "").strip()
+        if not acc_id or acc_id in statuses:
+            continue
+        entry = _get_cached_account_quota_entry(acc_id, disk_cache=disk_cache)
+        info = _inspect_translate_account_quota(acc_id, model, entry)
+        statuses[acc_id] = info
+        if sync_missing and info["needs_sync_refresh"] and _resolve_account_file(acc_id) is not None:
+            # Force live refresh when a previous 0% window's reset time has already elapsed.
+            force_live = entry is not None
+            to_sync.append((acc_id, force_live))
+        elif info["needs_bg_refresh"] and not info["exhausted"]:
+            _schedule_translate_quota_refresh(acc_id, force=False)
+
+    if to_sync:
+        async def _probe_one(aid: str, force_live: bool) -> tuple[str, dict[str, Any] | None]:
+            try:
+                data = await asyncio.wait_for(
+                    _fetch_quota_for_account(aid, force=force_live, include_credits=False),
+                    timeout=TRANSLATE_QUOTA_SYNC_TIMEOUT_SECONDS,
+                )
+                return aid, data if isinstance(data, dict) else None
+            except Exception as exc:
+                logger.debug("Sync translate quota probe failed for %s: %s", aid, exc)
+                return aid, None
+
+        results = await asyncio.gather(*(_probe_one(aid, fl) for aid, fl in to_sync))
+        for aid, fresh_entry in results:
+            if fresh_entry is not None:
+                statuses[aid] = _inspect_translate_account_quota(aid, model, fresh_entry)
+
+    return statuses
+
+
+def _classify_translate_free_pool_kind(tier: str | None) -> str | None:
+    """Return 'freepro' or 'free' if an AGY subscription_tier belongs to the Free/FreePro auto-switch pool."""
+    normalized = re.sub(r"[_-]+", " ", (tier or "").strip().lower())
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    if not normalized:
+        return None
+    if normalized in ("freepro", "free pro"):
+        return "freepro"
+    if any(tok in normalized for tok in ("ultra", "paid", "plus", "enterprise", "business", "premium", "edu pro")):
+        return None
+    if normalized in (
+        "free",
+        "free tier",
+        "standard",
+        "standard tier",
+        "legacy",
+        "legacy tier",
+        "edu",
+        "starter",
+        "none",
+        "trial",
+        "unsubscribed",
+    ):
+        return "free"
+    if re.search(r"\b(free|starter|trial|unsubscribed)\b", normalized):
+        return "free"
+    return None
+
+
+def _select_free_freepro_translate_accounts(stored_accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return stored AGY accounts eligible for the Free/FreePro auto-switch translation pool."""
+    eligible: list[tuple[int, int, str, dict[str, Any]]] = []
+    for acc in stored_accounts:
+        acc_id = str(acc.get("id") or "").strip()
+        if not acc_id or _resolve_account_file(acc_id) is None:
+            continue
+        kind = _classify_translate_free_pool_kind(acc.get("subscription_tier"))
+        if kind is None:
+            continue
+        blocked_rank = 1 if acc.get("verification_blocked") else 0
+        kind_rank = 0 if kind == "freepro" else 1
+        eligible.append((blocked_rank, kind_rank, acc_id, acc))
+    eligible.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[3] for item in eligible]
+
+
 def _translate_account_tier_rank(tier: str | None) -> int:
     t = (tier or "").strip().lower()
     if "ultra" in t:
@@ -1461,6 +1763,7 @@ def _build_agy_translate_candidates(
     selected_account: str,
     selected_model: str,
     stored_accounts: list[dict[str, Any]],
+    quota_statuses: dict[str, dict[str, Any]] | None = None,
 ) -> list[tuple[str, str, bool]]:
     """Build ordered (account_id, model, is_fallback) candidates for resilient thinking translation."""
     clean_model = (selected_model or "").strip()
@@ -1469,12 +1772,81 @@ def _build_agy_translate_candidates(
     if clean_model and _is_orchestrator_model(clean_model, None):
         clean_model = ""
 
+    def _is_quota_exhausted(acc_id: str) -> bool:
+        if not quota_statuses or not acc_id:
+            return False
+        info = quota_statuses.get(acc_id)
+        return bool(info and info.get("exhausted"))
+
+    def _quota_sort_tuple(acc_id: str) -> tuple[int, int]:
+        if not quota_statuses or not acc_id:
+            return (1, 0)
+        info = quota_statuses.get(acc_id)
+        if not info or not info.get("known"):
+            return (1, 0)
+        if info.get("exhausted"):
+            return (2, 0)
+        min_pct = info.get("min_pct")
+        return (0, -(int(min_pct) if isinstance(min_pct, int) else 0))
+
+    if selected_account == AUTO_FREE_FREEPRO_ACCOUNT_ID:
+        pool_accounts = _select_free_freepro_translate_accounts(stored_accounts)
+        if quota_statuses is not None:
+            pool_accounts = [
+                acc
+                for acc in pool_accounts
+                if not _is_quota_exhausted(str(acc.get("id") or "").strip())
+            ]
+            pool_accounts.sort(
+                key=lambda acc: (
+                    1 if acc.get("verification_blocked") else 0,
+                    1 if get_translate_cooldown_reason(str(acc.get("id") or "").strip(), clean_model) else 0,
+                    _quota_sort_tuple(str(acc.get("id") or "").strip())[0],
+                    0 if _classify_translate_free_pool_kind(acc.get("subscription_tier")) == "freepro" else 1,
+                    _quota_sort_tuple(str(acc.get("id") or "").strip())[1],
+                    str(acc.get("id") or "").strip(),
+                )
+            )
+        primary_pass: list[tuple[str, str, bool]] = []
+        fallback_pass: list[tuple[str, str, bool]] = []
+        for idx, acc in enumerate(pool_accounts):
+            acc_id = str(acc.get("id") or "").strip()
+            acc_fast = _pick_cached_fast_translate_model(acc_id) or "gemini-4-hydrogen-low"
+            is_first_acc = idx == 0
+            if clean_model:
+                cached_entry = _account_models_cache.get(acc_id)
+                cached_ids = {
+                    str(m.get("id") or "").strip()
+                    for m in (cached_entry[1] if cached_entry and cached_entry[1] else [])
+                    if isinstance(m, dict)
+                }
+                if not cached_ids or clean_model in cached_ids:
+                    primary_pass.append((acc_id, clean_model, not is_first_acc))
+                    if acc_fast != clean_model:
+                        fallback_pass.append((acc_id, acc_fast, True))
+                else:
+                    primary_pass.append((acc_id, acc_fast, not is_first_acc))
+            else:
+                primary_pass.append((acc_id, acc_fast, not is_first_acc))
+            if acc_fast != "":
+                fallback_pass.append((acc_id, "", True))
+
+        deduped_pool: list[tuple[str, str, bool]] = []
+        seen_pool: set[tuple[str, str]] = set()
+        for acc_id, mod_id, is_fb in primary_pass + fallback_pass:
+            key = (acc_id, mod_id)
+            if key in seen_pool:
+                continue
+            seen_pool.add(key)
+            deduped_pool.append((acc_id, mod_id, is_fb))
+        return deduped_pool
+
     active_id = next((str(a.get("id") or "").strip() for a in stored_accounts if a.get("active")), "")
     primary_acc = selected_account or active_id
     primary_exists = (not primary_acc) or (_resolve_account_file(primary_acc) is not None)
 
     raw_candidates: list[tuple[str, str, bool]] = []
-    if primary_exists:
+    if primary_exists and not _is_quota_exhausted(primary_acc):
         primary_effective = clean_model or _pick_cached_fast_translate_model(primary_acc)
         raw_candidates.append((primary_acc, primary_effective, False))
         primary_fast = _pick_cached_fast_translate_model(primary_acc) or "gemini-4-hydrogen-low"
@@ -1486,12 +1858,16 @@ def _build_agy_translate_candidates(
     backups = [
         acc
         for acc in stored_accounts
-        if str(acc.get("id") or "").strip() and str(acc.get("id") or "").strip() != primary_acc
+        if str(acc.get("id") or "").strip()
+        and str(acc.get("id") or "").strip() != primary_acc
+        and not _is_quota_exhausted(str(acc.get("id") or "").strip())
     ]
     backups.sort(
         key=lambda acc: (
+            _quota_sort_tuple(str(acc.get("id") or "").strip())[0],
             0 if acc.get("active") else 1,
             _translate_account_tier_rank(acc.get("subscription_tier")),
+            _quota_sort_tuple(str(acc.get("id") or "").strip())[1],
         )
     )
 
@@ -1525,10 +1901,58 @@ def _build_agy_translate_candidates(
     return deduped
 
 
+def _list_translate_quota_bypass_entries(
+    stored_accounts: list[dict[str, Any]],
+    configured_account: str,
+    configured_model: str,
+) -> list[dict[str, Any]]:
+    """Surface cached 0% (5h or weekly) accounts as cooldown-like bypass entries for monitoring."""
+    disk_cache = _load_quota_disk_cache()
+    scope_accounts = (
+        _select_free_freepro_translate_accounts(stored_accounts)
+        if configured_account == AUTO_FREE_FREEPRO_ACCOUNT_ID
+        else stored_accounts
+    )
+    bypasses: list[dict[str, Any]] = []
+    for acc in scope_accounts:
+        acc_id = str(acc.get("id") or "").strip()
+        if not acc_id:
+            continue
+        q_info = _inspect_translate_account_quota(
+            acc_id,
+            configured_model,
+            _get_cached_account_quota_entry(acc_id, disk_cache=disk_cache),
+        )
+        if not q_info.get("exhausted"):
+            continue
+        bypasses.append(
+            {
+                "scope": "account",
+                "account_id": acc_id,
+                "model": "",
+                "category": "quota_exhausted",
+                "reason": q_info.get("reason") or "5小时或周额度已用尽（0%）",
+                "remaining_seconds": int(q_info.get("remaining_seconds") or 1800),
+                "recorded_at": None,
+            }
+        )
+    return bypasses
+
+
 @app.get("/api/think-translate/config")
 async def api_think_translate_config(account_id: str | None = None, lite: bool = False) -> dict:
     cfg = load_think_translate_config(_think_translate_config_path())
     cooldowns = list_active_translate_cooldowns()
+    raw_accounts = _list_stored_accounts()
+    seen_cd_accounts = {str(item.get("account_id") or "").strip() for item in cooldowns if not item.get("model")}
+    for bypass in _list_translate_quota_bypass_entries(
+        raw_accounts,
+        _strip_agy_account_prefix(cfg.get("account_id")),
+        str(cfg.get("model") or ""),
+    ):
+        if bypass["account_id"] not in seen_cd_accounts:
+            cooldowns.append(bypass)
+            seen_cd_accounts.add(bypass["account_id"])
     if lite:
         return {
             **cfg,
@@ -1536,7 +1960,6 @@ async def api_think_translate_config(account_id: str | None = None, lite: bool =
             "models": [],
             "cooldowns": cooldowns,
         }
-    raw_accounts = _list_stored_accounts()
     accounts = [
         {
             **acc,
@@ -1561,7 +1984,7 @@ async def api_think_translate_config(account_id: str | None = None, lite: bool =
 @app.post("/api/think-translate/config")
 async def api_think_translate_save_config(req: ThinkTranslateConfigRequest) -> dict:
     clean_acc = _strip_agy_account_prefix(req.account_id) if req.account_id is not None else None
-    if clean_acc:
+    if clean_acc and clean_acc != AUTO_FREE_FREEPRO_ACCOUNT_ID:
         if _resolve_account_file(clean_acc) is None:
             raise HTTPException(status_code=404, detail="所选翻译账号不存在，请刷新账号列表后重试。")
     cfg = save_think_translate_config(
@@ -1570,7 +1993,7 @@ async def api_think_translate_save_config(req: ThinkTranslateConfigRequest) -> d
         model=req.model,
         target_lang=req.target_lang,
     )
-    clear_translate_cooldowns(clean_acc)
+    clear_translate_cooldowns(None if clean_acc == AUTO_FREE_FREEPRO_ACCOUNT_ID else clean_acc)
     return {"ok": True, **cfg}
 
 
@@ -1588,28 +2011,119 @@ async def api_think_translate(req: ThinkTranslateRequest) -> dict:
         str(a.get("id") or "").strip(): str(a.get("email") or a.get("name") or a.get("id") or "").strip()
         for a in stored_accounts
     }
+    is_auto_free_pool = selected_account == AUTO_FREE_FREEPRO_ACCOUNT_ID
 
-    if selected_account and _resolve_account_file(selected_account) is None and not stored_accounts:
+    if not is_auto_free_pool and selected_account and _resolve_account_file(selected_account) is None and not stored_accounts:
         raise HTTPException(status_code=404, detail="配置的翻译账号不存在，请重新选择翻译账号。")
 
-    candidates = _build_agy_translate_candidates(selected_account, selected_model, stored_accounts)
-    if not candidates:
+    pool_accounts = _select_free_freepro_translate_accounts(stored_accounts) if is_auto_free_pool else []
+    if is_auto_free_pool and not pool_accounts:
+        raise HTTPException(
+            status_code=400,
+            detail="当前没有可用的免费或 FreePro 翻译账号，请先导入对应账号或刷新账号订阅等级。",
+        )
+
+    quota_probe_ids = (
+        [str(a.get("id") or "").strip() for a in pool_accounts if str(a.get("id") or "").strip()]
+        if is_auto_free_pool
+        else [str(a.get("id") or "").strip() for a in stored_accounts if str(a.get("id") or "").strip()]
+    )
+    quota_statuses = await _refresh_translate_quotas_for_accounts(
+        quota_probe_ids,
+        selected_model,
+        sync_missing=is_auto_free_pool,
+    )
+
+    skipped_account_reasons: dict[str, str] = {}
+    if is_auto_free_pool:
+        for acc in pool_accounts:
+            aid = str(acc.get("id") or "").strip()
+            q_info = quota_statuses.get(aid)
+            if q_info and q_info.get("exhausted"):
+                skipped_account_reasons[aid] = str(q_info.get("reason") or "5小时或周额度已用尽（0%）")
+    else:
+        active_id = next((str(a.get("id") or "").strip() for a in stored_accounts if a.get("active")), "")
+        primary_acc = selected_account or active_id
+        q_primary = quota_statuses.get(primary_acc) if primary_acc else None
+        if primary_acc and q_primary and q_primary.get("exhausted"):
+            skipped_account_reasons[primary_acc] = str(q_primary.get("reason") or "5小时或周额度已用尽（0%）")
+
+    candidates = _build_agy_translate_candidates(
+        selected_account,
+        selected_model,
+        stored_accounts,
+        quota_statuses=quota_statuses,
+    )
+    if is_auto_free_pool:
+        if not candidates:
+            summary_parts = [
+                f"{acc_email_map.get(aid, aid)}（{reason}）"
+                for aid, reason in skipped_account_reasons.items()
+            ]
+            detail_msg = (
+                f"免费 / FreePro 翻译账号池额度均已耗尽：{'；'.join(summary_parts)}"
+                if summary_parts
+                else "免费 / FreePro 翻译账号池当前均已额度受限或不可用，请稍后重试或切换其他翻译账号。"
+            )
+            raise HTTPException(status_code=502, detail=detail_msg)
+    elif not candidates:
+        if skipped_account_reasons:
+            summary_parts = [
+                f"{acc_email_map.get(aid, aid)}（{reason}）"
+                for aid, reason in skipped_account_reasons.items()
+            ]
+            raise HTTPException(
+                status_code=502,
+                detail=f"所有候选翻译账号的 5 小时或周额度均已耗尽：{'；'.join(summary_parts)}",
+            )
         candidates = [("", selected_model if selected_model != "default" else "", False)]
 
     first_failure_reason: str | None = None
     last_error_message: str | None = None
+    per_account_errors: dict[str, str] = dict(skipped_account_reasons)
     failed_accounts_wide: set[str] = set()
     exec_attempts = 0
-    max_exec_attempts = 3
+    if is_auto_free_pool:
+        distinct_pool_accounts = {acc_id for acc_id, _, _ in candidates if acc_id}
+        max_exec_attempts = max(3, min(len(distinct_pool_accounts) * 2, 10))
+    else:
+        max_exec_attempts = 3
 
-    if selected_account and _resolve_account_file(selected_account) is None:
+    if skipped_account_reasons:
+        first_skipped_id, first_skipped_reason = next(iter(skipped_account_reasons.items()))
+        first_failure_reason = f"{acc_email_map.get(first_skipped_id, first_skipped_id)} {first_skipped_reason}"
+    elif not is_auto_free_pool and selected_account and _resolve_account_file(selected_account) is None:
         first_failure_reason = f"原配置账号 {selected_account} 已不存在"
 
     for cand_acc, cand_model, is_fallback in candidates:
         if cand_acc and cand_acc in failed_accounts_wide:
             continue
+        if cand_acc:
+            cand_q = quota_statuses.get(cand_acc)
+            if cand_q is None:
+                cand_q = _inspect_translate_account_quota(
+                    cand_acc,
+                    cand_model,
+                    _get_cached_account_quota_entry(cand_acc),
+                )
+            elif _translate_quota_group_for_model(cand_model) != _translate_quota_group_for_model(selected_model):
+                cand_q = _inspect_translate_account_quota(
+                    cand_acc,
+                    cand_model,
+                    _get_cached_account_quota_entry(cand_acc),
+                )
+            if cand_q and cand_q.get("exhausted"):
+                q_msg = str(cand_q.get("reason") or "5小时或周额度已用尽（0%）")
+                per_account_errors[cand_acc] = q_msg
+                if first_failure_reason is None:
+                    first_failure_reason = f"{acc_email_map.get(cand_acc, cand_acc)} {q_msg}"
+                last_error_message = q_msg
+                failed_accounts_wide.add(cand_acc)
+                continue
         cooldown_msg = get_translate_cooldown_reason(cand_acc, cand_model) if cand_acc else None
         if cooldown_msg:
+            if cand_acc:
+                per_account_errors[cand_acc] = cooldown_msg
             if first_failure_reason is None:
                 first_failure_reason = cooldown_msg
             last_error_message = cooldown_msg
@@ -1622,6 +2136,8 @@ async def api_think_translate(req: ThinkTranslateRequest) -> dict:
             run_env = _agy_environment(account_id=cand_acc) if cand_acc else _agy_environment()
         except Exception as exc:
             msg = f"准备翻译账号环境失败：{exc}"
+            if cand_acc:
+                per_account_errors[cand_acc] = msg
             if first_failure_reason is None:
                 first_failure_reason = msg
             last_error_message = msg
@@ -1639,6 +2155,11 @@ async def api_think_translate(req: ThinkTranslateRequest) -> dict:
                 run_env=run_env,
                 scratch_dir=SCRATCH,
             )
+            if cand_acc:
+                q_after = quota_statuses.get(cand_acc)
+                measured_at = q_after.get("measured_at") if isinstance(q_after, dict) else None
+                if measured_at is None or (time.time() - float(measured_at)) >= TRANSLATE_QUOTA_POST_CALL_REFRESH_SECONDS:
+                    _schedule_translate_quota_refresh(cand_acc, force=True)
             used_fallback = bool(is_fallback or first_failure_reason)
             return {
                 **result,
@@ -1651,15 +2172,21 @@ async def api_think_translate(req: ThinkTranslateRequest) -> dict:
             }
         except TranslateCallError as exc:
             msg = str(exc)
+            if cand_acc:
+                per_account_errors[cand_acc] = msg
             if first_failure_reason is None:
                 first_failure_reason = msg
             last_error_message = msg
+            if exc.category == "quota_exhausted" and cand_acc:
+                _schedule_translate_quota_refresh(cand_acc, force=True)
             if exc.account_wide and cand_acc:
                 failed_accounts_wide.add(cand_acc)
             elif exc.category not in {"quota_exhausted", "auth_error", "model_unavailable", "timeout", "empty_output"}:
                 break
         except RuntimeError as exc:
             msg = str(exc)
+            if cand_acc:
+                per_account_errors[cand_acc] = msg
             if first_failure_reason is None:
                 first_failure_reason = msg
             last_error_message = msg
@@ -1667,7 +2194,21 @@ async def api_think_translate(req: ThinkTranslateRequest) -> dict:
             if cand_acc:
                 _sync_account_home_token_to_storage(cand_acc)
 
-    detail_msg = last_error_message or first_failure_reason or "思考翻译失败，请检查可用账号额度与模型状态。"
+    if is_auto_free_pool:
+        if per_account_errors:
+            summary_parts = [
+                f"{acc_email_map.get(aid, aid)}（{reason}）"
+                for aid, reason in per_account_errors.items()
+            ]
+            detail_msg = f"免费 / FreePro 翻译账号池当前均不可用：{'；'.join(summary_parts)}"
+        else:
+            detail_msg = (
+                f"免费 / FreePro 翻译账号池当前均不可用：{last_error_message or first_failure_reason}"
+                if (last_error_message or first_failure_reason)
+                else "免费 / FreePro 翻译账号池当前均已额度受限或不可用，请稍后重试或切换其他翻译账号。"
+            )
+    else:
+        detail_msg = last_error_message or first_failure_reason or "思考翻译失败，请检查可用账号额度与模型状态。"
     raise HTTPException(status_code=502, detail=detail_msg) from None
 
 
@@ -3431,6 +3972,19 @@ async def _fetch_account_models(account_id: str | None = None) -> list[dict[str,
     resolved_id = (account_id or "").strip()
     if resolved_id == "__active__":
         resolved_id = ""
+    if resolved_id == AUTO_FREE_FREEPRO_ACCOUNT_ID:
+        pool_accounts = _select_free_freepro_translate_accounts(_list_stored_accounts())
+        for acc in pool_accounts:
+            pool_acc_id = str(acc.get("id") or "").strip()
+            if not pool_acc_id:
+                continue
+            try:
+                pool_models = await _fetch_account_models(pool_acc_id)
+                if pool_models:
+                    return pool_models
+            except Exception:
+                continue
+        return []
     if resolved_id:
         if _resolve_account_file(resolved_id) is None:
             raise HTTPException(status_code=404, detail=f"账号 '{resolved_id}' 不存在")
@@ -3747,22 +4301,83 @@ def _resolve_cached_tier(cached_tier: Any) -> str | None:
     return tier
 
 
+GOOGLE_AGE_VERIFICATION_URL = "https://myaccount.google.com/age-verification"
+
+
+def _wrap_google_verification_url_for_email(url: str | None, email: str | None) -> str:
+    """Wrap non-signin Google verification URLs with AccountChooser so the browser targets the right account."""
+    clean_url = (url or "").strip()
+    if not clean_url.startswith("https://"):
+        return ""
+    clean_email = (email or "").strip()
+    if not clean_email or "@" not in clean_email or clean_email.lower() == "unknown":
+        return clean_url
+    try:
+        parsed = urllib.parse.urlsplit(clean_url)
+    except Exception:
+        return clean_url
+    host = (parsed.hostname or "").lower()
+    if not (host == "google.com" or host.endswith(".google.com")):
+        return clean_url
+    if host == "accounts.google.com":
+        # Preserve signed signin/continue links (e.g. ?plt=...) verbatim; only fill Email on AccountChooser if missing.
+        if parsed.path.rstrip("/") == "/AccountChooser":
+            qs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+            if not any(k.lower() == "email" for k, _ in qs):
+                qs.insert(0, ("Email", clean_email))
+                return urllib.parse.urlunsplit((
+                    parsed.scheme,
+                    parsed.netloc,
+                    parsed.path,
+                    urllib.parse.urlencode(qs),
+                    parsed.fragment,
+                ))
+        return clean_url
+    query = urllib.parse.urlencode({"Email": clean_email, "continue": clean_url})
+    return f"https://accounts.google.com/AccountChooser?{query}"
+
+
 def _extract_account_validation(load_code_assist: Any) -> dict | None:
-    """Google asks some accounts to verify themselves (VALIDATION_REQUIRED) before Antigravity serves them."""
+    """Extract account verification or eligibility blocks from Google loadCodeAssist ineligibleTiers."""
     if not isinstance(load_code_assist, dict):
         return None
-    for item in load_code_assist.get("ineligibleTiers") or []:
-        if not isinstance(item, dict) or item.get("reasonCode") != "VALIDATION_REQUIRED":
+    ineligible = [item for item in (load_code_assist.get("ineligibleTiers") or []) if isinstance(item, dict)]
+    for item in ineligible:
+        if item.get("reasonCode") != "VALIDATION_REQUIRED":
             continue
         url = str(item.get("validationUrl") or "").strip()
         if not url.startswith("https://"):
             url = ""
         learn_more = str(item.get("validationLearnMoreUrl") or "").strip()
         return {
+            "reason_code": "VALIDATION_REQUIRED",
             "url": url,
             "message": str(item.get("validationErrorMessage") or item.get("reasonMessage") or "Verify your account to continue.").strip(),
             "learn_more_url": learn_more if learn_more.startswith("https://") else "",
         }
+
+    # If Google grants neither paidTier nor currentTier, surface other eligibility blocks (e.g. RESTRICTED_AGE)
+    # so the account is marked blocked/verification-required instead of silently keeping stale tier cache.
+    if _classify_antigravity_tier(load_code_assist) is None:
+        for item in ineligible:
+            reason_code = str(item.get("reasonCode") or "").strip().upper()
+            if not reason_code:
+                continue
+            url = str(item.get("validationUrl") or "").strip()
+            if not url.startswith("https://"):
+                url = GOOGLE_AGE_VERIFICATION_URL if reason_code == "RESTRICTED_AGE" else ""
+            learn_more = str(item.get("validationLearnMoreUrl") or item.get("learnMoreUrl") or "").strip()
+            default_msg = (
+                "该 Google 账号触发了 18+ 年龄限制（RESTRICTED_AGE），请先完成 Google 年龄验证后再重新检查。"
+                if reason_code == "RESTRICTED_AGE"
+                else f"账号当前不具备 Antigravity 访问资格（{reason_code}）。"
+            )
+            return {
+                "reason_code": reason_code,
+                "url": url,
+                "message": str(item.get("validationErrorMessage") or item.get("reasonMessage") or default_msg).strip(),
+                "learn_more_url": learn_more if learn_more.startswith("https://") else "",
+            }
     return None
 
 
@@ -3926,6 +4541,7 @@ def _schedule_tier_refresh(accounts: list[dict], force: bool = False) -> None:
 def _list_stored_accounts() -> list[dict]:
     _sync_active_account_to_storage()
     tier_cache = _load_tier_cache()
+    quota_disk_cache = _load_quota_disk_cache()
     active_data = {}
     try:
         loaded_active, _ = _read_slot_token(ACTIVE_TOKEN_FILE)
@@ -3948,6 +4564,21 @@ def _list_stored_accounts() -> list[dict]:
                 validation = cached_tier.get("validation") if isinstance(cached_tier, dict) else None
                 if not isinstance(validation, dict):
                     validation = None
+                q_info = _inspect_translate_account_quota(
+                    f.stem,
+                    None,
+                    _get_cached_account_quota_entry(f.stem, disk_cache=quota_disk_cache),
+                )
+                translate_quota = (
+                    {
+                        "five_hour_pct": q_info["five_hour_pct"],
+                        "weekly_pct": q_info["weekly_pct"],
+                        "exhausted": q_info["exhausted"],
+                        "reason": q_info["reason"],
+                    }
+                    if q_info["known"]
+                    else None
+                )
                 accounts.append({
                     "id": f.stem,
                     "filename": f.name,
@@ -3959,6 +4590,7 @@ def _list_stored_accounts() -> list[dict]:
                     "verification_required": bool(validation),
                     "verification_blocked": bool(validation) and bool(cached_tier.get("blocked")),
                     "verification_message": validation.get("message") if validation else None,
+                    "translate_quota": translate_quota,
                     "updated_at": int(f.stat().st_mtime),
                 })
             except Exception as exc:
@@ -4518,13 +5150,21 @@ async def account_verification_ep(account_id: str) -> dict:
     checked = float(entry.get("checked_at") or 0.0)
     if tier is None and not validation and time.time() - checked > 60:
         raise HTTPException(status_code=502, detail="暂时无法连接 Google 检查账号状态，请稍后重试")
+    account_email: str | None = None
+    try:
+        token_data = json.loads(target_file.read_text())
+        account_email = _get_token_account_info(token_data).get("email")
+    except Exception:
+        account_email = None
+    raw_url = validation.get("url") if validation else None
+    verification_url = _wrap_google_verification_url_for_email(raw_url, account_email) if raw_url else None
     return {
         "ok": True,
         "id": stem,
         "subscription_tier": _resolve_cached_tier(entry),
         "verification_required": bool(validation),
         "verification_blocked": bool(validation) and bool(entry.get("blocked")),
-        "verification_url": validation.get("url") if validation else None,
+        "verification_url": verification_url,
         "verification_message": validation.get("message") if validation else None,
         "learn_more_url": validation.get("learn_more_url") if validation else None,
     }

@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 from unittest import TestCase
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -328,3 +329,254 @@ class ThinkTranslateEngineTests(TestCase):
             self.assertEqual(ctx.exception.category, "auth_error")
             self.assertTrue(ctx.exception.account_wide)
             self.assertIsNotNone(get_translate_cooldown_reason("ineligible@example.com", "gemini-4-hydrogen-low"))
+
+    def test_free_freepro_pool_classification_and_candidates_exclude_paid_accounts(self) -> None:
+        import app  # noqa: E402
+
+        self.assertEqual(app._classify_translate_free_pool_kind("FreePro"), "freepro")
+        self.assertEqual(app._classify_translate_free_pool_kind("Free Pro"), "freepro")
+        self.assertEqual(app._classify_translate_free_pool_kind("Free"), "free")
+        self.assertEqual(app._classify_translate_free_pool_kind("Antigravity Starter Quota"), "free")
+        self.assertEqual(app._classify_translate_free_pool_kind("Standard"), "free")
+        self.assertIsNone(app._classify_translate_free_pool_kind("PaidPro"))
+        self.assertIsNone(app._classify_translate_free_pool_kind("Ultra 20x"))
+        self.assertIsNone(app._classify_translate_free_pool_kind("Pro"))
+        self.assertIsNone(app._classify_translate_free_pool_kind(None))
+
+        stored = [
+            {"id": "paid-ultra", "email": "ultra@example.com", "active": True, "subscription_tier": "Ultra 20x"},
+            {"id": "paid-pro", "email": "paid@example.com", "active": False, "subscription_tier": "PaidPro"},
+            {"id": "free-starter", "email": "starter@example.com", "active": False, "subscription_tier": "Antigravity Starter Quota"},
+            {"id": "freepro-main", "email": "freepro@example.com", "active": False, "subscription_tier": "FreePro"},
+            {"id": "unknown-tier", "email": "unknown@example.com", "active": False, "subscription_tier": None},
+        ]
+        with patch.object(app, "_resolve_account_file", side_effect=lambda acc_id: Path(f"/tmp/{acc_id}.json")):
+            candidates = app._build_agy_translate_candidates(
+                app.AUTO_FREE_FREEPRO_ACCOUNT_ID,
+                "gemini-4-hydrogen-medium",
+                stored,
+            )
+
+        cand_accounts = [acc_id for acc_id, _, _ in candidates]
+        self.assertNotIn("paid-ultra", cand_accounts)
+        self.assertNotIn("paid-pro", cand_accounts)
+        self.assertNotIn("unknown-tier", cand_accounts)
+        # Primary pass tries the preferred model across FreePro first, then Free, before falling back to lightweight models.
+        self.assertEqual(
+            candidates[:2],
+            [
+                ("freepro-main", "gemini-4-hydrogen-medium", False),
+                ("free-starter", "gemini-4-hydrogen-medium", True),
+            ],
+        )
+
+    def test_api_think_translate_auto_switches_from_freepro_to_free_without_using_paid(self) -> None:
+        import app  # noqa: E402
+        from fastapi import HTTPException  # noqa: E402
+
+        stored = [
+            {"id": "paid-pro", "email": "paid@example.com", "active": True, "subscription_tier": "PaidPro"},
+            {"id": "freepro-main", "email": "freepro@example.com", "active": False, "subscription_tier": "FreePro"},
+            {"id": "free-starter", "email": "starter@example.com", "active": False, "subscription_tier": "Antigravity Starter Quota"},
+        ]
+        tried: list[tuple[str, str]] = []
+
+        async def fake_translate(**kwargs):
+            acc_id = kwargs["account_id"]
+            model = kwargs["model"]
+            tried.append((acc_id, model))
+            if acc_id == "freepro-main":
+                raise TranslateCallError(
+                    "翻译模型额度已耗尽（HTTP 429）",
+                    category="quota_exhausted",
+                    error_code=429,
+                    account_wide=True,
+                )
+            return {
+                "ok": True,
+                "translated": "已切换至免费账号翻译",
+                "account_id": acc_id,
+                "model": model,
+                "reported_model": model or "gemini-4-hydrogen-low",
+                "target_lang": "zh-CN",
+                "cached": False,
+                "duration_ms": 120,
+                "usage": None,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "think_translate_config.json"
+            save_think_translate_config(cfg_path, account_id=app.AUTO_FREE_FREEPRO_ACCOUNT_ID, model="gemini-4-hydrogen-medium")
+            with (
+                patch.object(app, "_think_translate_config_path", return_value=cfg_path),
+                patch.object(app, "_list_stored_accounts", return_value=stored),
+                patch.object(app, "_resolve_account_file", side_effect=lambda acc_id: Path(tmp) / f"{acc_id}.json"),
+                patch.object(app, "_agy_environment", return_value={"PATH": "/usr/bin:/bin"}),
+                patch.object(app, "_sync_account_home_token_to_storage", return_value=None),
+                patch.object(app, "_load_quota_disk_cache", return_value={}),
+                patch.object(app, "_account_quota_cache", {}),
+                patch.object(app, "_fetch_quota_for_account", AsyncMock(side_effect=RuntimeError("no live probe in unit test"))),
+                patch.object(app, "_schedule_translate_quota_refresh", return_value=None),
+                patch.object(app, "translate_thinking_text", side_effect=fake_translate),
+            ):
+                res = asyncio.run(app.api_think_translate(app.ThinkTranslateRequest(text="Switch between Free and FreePro.")))
+                self.assertEqual(res["account_id"], "free-starter")
+                self.assertEqual(res["account_email"], "starter@example.com")
+                self.assertTrue(res["fallback_used"])
+                self.assertEqual(tried, [("freepro-main", "gemini-4-hydrogen-medium"), ("free-starter", "gemini-4-hydrogen-medium")])
+
+                # If both FreePro and Free accounts fail, PaidPro is never touched.
+                tried.clear()
+                fail_all = AsyncMock(
+                    side_effect=TranslateCallError(
+                        "翻译模型额度已耗尽（HTTP 429）",
+                        category="quota_exhausted",
+                        error_code=429,
+                        account_wide=True,
+                    )
+                )
+                with patch.object(app, "translate_thinking_text", fail_all):
+                    with self.assertRaises(HTTPException) as err_ctx:
+                        asyncio.run(app.api_think_translate(app.ThinkTranslateRequest(text="All free exhausted.")))
+                    self.assertEqual(err_ctx.exception.status_code, 502)
+                    self.assertIn("免费 / FreePro", str(err_ctx.exception.detail))
+                    called_accounts = [call.kwargs["account_id"] for call in fail_all.call_args_list]
+                    self.assertNotIn("paid-pro", called_accounts)
+
+    def test_proactive_five_hour_or_weekly_zero_quota_switches_immediately(self) -> None:
+        import app  # noqa: E402
+        from fastapi import HTTPException  # noqa: E402
+
+        now_ts = 1_800_000_000.0
+        future_iso = "2027-12-31T00:00:00Z"
+        past_iso = "2020-01-01T00:00:00Z"
+
+        # 1) Weekly == 0% with Five-Hour == 75% => exhausted
+        weekly_zero = app._inspect_translate_account_quota(
+            "freepro-main",
+            "gemini-4-hydrogen-low",
+            {
+                "timestamp": now_ts - 30,
+                "quotas": [
+                    {"model": "Gemini Models", "type": "weekly", "percentage": 0, "resets_at": future_iso},
+                    {"model": "Gemini Models", "type": "five_hour", "percentage": 75, "resets_at": future_iso},
+                ],
+            },
+            now_ts=now_ts,
+        )
+        self.assertTrue(weekly_zero["exhausted"])
+        self.assertTrue(weekly_zero["weekly_exhausted"])
+        self.assertFalse(weekly_zero["five_hour_exhausted"])
+
+        # 2) Five-Hour == 0% with Weekly == 90% => exhausted
+        five_hour_zero = app._inspect_translate_account_quota(
+            "freepro-main",
+            "gemini-4-hydrogen-low",
+            {
+                "timestamp": now_ts - 30,
+                "quotas": [
+                    {"model": "Gemini Models", "type": "weekly", "percentage": 90, "resets_at": future_iso},
+                    {"model": "Gemini Models", "type": "five_hour", "percentage": 0, "resets_at": future_iso},
+                ],
+            },
+            now_ts=now_ts,
+        )
+        self.assertTrue(five_hour_zero["exhausted"])
+        self.assertTrue(five_hour_zero["five_hour_exhausted"])
+        self.assertFalse(five_hour_zero["weekly_exhausted"])
+
+        # 3) 0% whose reset time already passed => triggers sync refresh instead of staying permanently blocked
+        past_reset = app._inspect_translate_account_quota(
+            "freepro-main",
+            "gemini-4-hydrogen-low",
+            {
+                "timestamp": now_ts - 600,
+                "quotas": [
+                    {"model": "Gemini Models", "type": "five_hour", "percentage": 0, "resets_at": past_iso},
+                ],
+            },
+            now_ts=now_ts,
+        )
+        self.assertFalse(past_reset["exhausted"])
+        self.assertTrue(past_reset["needs_sync_refresh"])
+
+        # 4) End-to-end: when FreePro has weekly=0% (5h=75%) and Free has weekly=100%, skip FreePro directly without calling it
+        stored = [
+            {"id": "paid-pro", "email": "paid@example.com", "active": True, "subscription_tier": "PaidPro"},
+            {"id": "freepro-main", "email": "freepro@example.com", "active": False, "subscription_tier": "FreePro"},
+            {"id": "free-starter", "email": "starter@example.com", "active": False, "subscription_tier": "Antigravity Starter Quota"},
+        ]
+        disk_quotas = {
+            "freepro-main": {
+                "timestamp": 2_000_000_000.0,
+                "quotas": [
+                    {"model": "Gemini Models", "type": "weekly", "percentage": 0, "resets_at": "2099-12-31T00:00:00Z"},
+                    {"model": "Gemini Models", "type": "five_hour", "percentage": 75, "resets_at": "2099-12-31T00:00:00Z"},
+                ],
+            },
+            "free-starter": {
+                "timestamp": 2_000_000_000.0,
+                "quotas": [
+                    {"model": "Gemini Models", "type": "weekly", "percentage": 100, "resets_at": "2099-12-31T00:00:00Z"},
+                ],
+            },
+        }
+        tried_accounts: list[str] = []
+
+        async def fake_translate(**kwargs):
+            tried_accounts.append(kwargs["account_id"])
+            return {
+                "ok": True,
+                "translated": "跳过周额度归零账号，直接由免费号翻译",
+                "account_id": kwargs["account_id"],
+                "model": kwargs["model"],
+                "reported_model": kwargs["model"] or "gemini-4-hydrogen-low",
+                "target_lang": "zh-CN",
+                "cached": False,
+                "duration_ms": 95,
+                "usage": None,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "think_translate_config.json"
+            save_think_translate_config(cfg_path, account_id=app.AUTO_FREE_FREEPRO_ACCOUNT_ID, model="gemini-4-hydrogen-low")
+            with (
+                patch.object(app, "_think_translate_config_path", return_value=cfg_path),
+                patch.object(app, "_list_stored_accounts", return_value=stored),
+                patch.object(app, "_resolve_account_file", side_effect=lambda acc_id: Path(tmp) / f"{acc_id}.json"),
+                patch.object(app, "_agy_environment", return_value={"PATH": "/usr/bin:/bin"}),
+                patch.object(app, "_sync_account_home_token_to_storage", return_value=None),
+                patch.object(app, "_load_quota_disk_cache", return_value=disk_quotas),
+                patch.object(app, "_account_quota_cache", {}),
+                patch.object(app, "_schedule_translate_quota_refresh", return_value=None),
+                patch.object(app, "translate_thinking_text", side_effect=fake_translate),
+            ):
+                res = asyncio.run(app.api_think_translate(app.ThinkTranslateRequest(text="Skip zero weekly quota.")))
+                self.assertEqual(res["account_id"], "free-starter")
+                self.assertEqual(tried_accounts, ["free-starter"])
+                self.assertTrue(res["fallback_used"])
+                self.assertIn("周额度已用尽", res["fallback_reason"])
+
+                # 5) Reverse case: Free has 5-hour=0% (weekly=100%), FreePro has healthy quota => switches to FreePro directly
+                tried_accounts.clear()
+                disk_quotas["freepro-main"]["quotas"] = [
+                    {"model": "Gemini Models", "type": "weekly", "percentage": 60, "resets_at": "2099-12-31T00:00:00Z"},
+                    {"model": "Gemini Models", "type": "five_hour", "percentage": 80, "resets_at": "2099-12-31T00:00:00Z"},
+                ]
+                disk_quotas["free-starter"]["quotas"] = [
+                    {"model": "Gemini Models", "type": "weekly", "percentage": 100, "resets_at": "2099-12-31T00:00:00Z"},
+                    {"model": "Gemini Models", "type": "five_hour", "percentage": 0, "resets_at": "2099-12-31T00:00:00Z"},
+                ]
+                res2 = asyncio.run(app.api_think_translate(app.ThinkTranslateRequest(text="Skip zero 5h quota.")))
+                self.assertEqual(res2["account_id"], "freepro-main")
+                self.assertEqual(tried_accounts, ["freepro-main"])
+
+                # 6) Both exhausted (one weekly=0%, one five_hour=0%) => fast 502 without invoking CLI or PaidPro
+                tried_accounts.clear()
+                disk_quotas["freepro-main"]["quotas"][0]["percentage"] = 0
+                with self.assertRaises(HTTPException) as err_ctx:
+                    asyncio.run(app.api_think_translate(app.ThinkTranslateRequest(text="Both exhausted.")))
+                self.assertEqual(err_ctx.exception.status_code, 502)
+                self.assertEqual(tried_accounts, [])
+                self.assertIn("周额度已用尽", str(err_ctx.exception.detail))
+                self.assertIn("5小时额度已用尽", str(err_ctx.exception.detail))

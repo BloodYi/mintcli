@@ -17,6 +17,13 @@ import { AppError, resolveManagedCli } from '@/shared/index.js';
 
 type ThinkTranslatePlatform = 'agy' | 'codex';
 
+type ThinkTranslateQuotaSummary = {
+  five_hour_pct: number | null;
+  weekly_pct: number | null;
+  exhausted: boolean;
+  reason?: string | null;
+};
+
 type ThinkTranslateAccountOption = {
   id: string;
   raw_id: string;
@@ -26,6 +33,7 @@ type ThinkTranslateAccountOption = {
   label: string;
   active: boolean;
   subscription_tier?: string;
+  translate_quota?: ThinkTranslateQuotaSummary | null;
 };
 
 type ThinkTranslateModelOption = {
@@ -66,6 +74,9 @@ type CodexTranslateCacheEntry = {
   reportedModel: string | null;
   accountLabel: string;
 };
+
+export const AUTO_FREE_FREEPRO_ACCOUNT_ID = 'agy:auto-free-freepro';
+const AUTO_FREE_FREEPRO_RAW_ID = 'auto-free-freepro';
 
 const DEFAULT_TARGET_LANG = 'zh-CN';
 const MAX_TEXT_CHARS = 32000;
@@ -179,9 +190,35 @@ function normalizeTargetLang(lang?: string | null): string {
 function normalizeThinkTranslateAccountId(raw?: string | null): string {
   const cleaned = typeof raw === 'string' ? raw.trim() : '';
   if (!cleaned) return '';
+  if (cleaned === AUTO_FREE_FREEPRO_ACCOUNT_ID || cleaned === AUTO_FREE_FREEPRO_RAW_ID) {
+    return AUTO_FREE_FREEPRO_ACCOUNT_ID;
+  }
   if (cleaned.startsWith('agy:') || cleaned.startsWith('codex:')) return cleaned;
   // Legacy unprefixed account_id values came from Antigravity bridge.
   return `agy:${cleaned}`;
+}
+
+function isFreeOrFreeProSubscriptionTier(tier?: string | null): boolean {
+  const normalized = (tier ?? '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (!normalized) return false;
+  if (normalized === 'freepro' || normalized === 'free pro') return true;
+  if (/(ultra|paid|plus|enterprise|business|premium|edu pro)/.test(normalized)) return false;
+  if (
+    normalized === 'free'
+    || normalized === 'free tier'
+    || normalized === 'standard'
+    || normalized === 'standard tier'
+    || normalized === 'legacy'
+    || normalized === 'legacy tier'
+    || normalized === 'edu'
+    || normalized === 'starter'
+    || normalized === 'none'
+    || normalized === 'trial'
+    || normalized === 'unsubscribed'
+  ) {
+    return true;
+  }
+  return /\b(free|starter|trial|unsubscribed)\b/.test(normalized);
 }
 
 function parseThinkTranslateAccountId(accountId: string): { platform: ThinkTranslatePlatform; rawId: string } {
@@ -343,6 +380,7 @@ async function listThinkTranslateAccounts(): Promise<ThinkTranslateAccountOption
           name?: string;
           active?: boolean;
           subscription_tier?: string;
+          translate_quota?: ThinkTranslateQuotaSummary | null;
         }>;
       };
       for (const acc of data.accounts || []) {
@@ -364,6 +402,9 @@ async function listThinkTranslateAccounts(): Promise<ThinkTranslateAccountOption
           active: Boolean(acc.active),
           ...(typeof acc.subscription_tier === 'string' && acc.subscription_tier
             ? { subscription_tier: acc.subscription_tier }
+            : {}),
+          ...(acc.translate_quota && typeof acc.translate_quota === 'object'
+            ? { translate_quota: acc.translate_quota }
             : {}),
         });
       }
@@ -415,9 +456,26 @@ async function listThinkTranslateModels(accountId: string): Promise<ThinkTransla
     ? `/api/models?account_id=${encodeURIComponent(rawId)}`
     : '/api/models?account_id=__active__';
   const res = await antigravityBridge.request('GET', target);
-  if (!res.ok) return [];
-  const data = (await res.json()) as { models?: Array<{ id?: string; name?: string }> };
-  return (data.models || [])
+  if (res.ok) {
+    const data = (await res.json()) as { models?: Array<{ id?: string; name?: string }> };
+    const mapped = (data.models || [])
+      .filter(m => typeof m.id === 'string' && m.id.trim())
+      .map(m => ({ id: m.id!.trim(), name: (m.name || m.id!).trim() }));
+    if (mapped.length > 0 || rawId !== AUTO_FREE_FREEPRO_RAW_ID) {
+      return mapped;
+    }
+  } else if (rawId !== AUTO_FREE_FREEPRO_RAW_ID) {
+    return [];
+  }
+
+  // Fallback when bridge does not yet expose models for the virtual free/FreePro pool id:
+  const accounts = await listThinkTranslateAccounts();
+  const poolCandidate = accounts.find(acc => acc.platform === 'agy' && isFreeOrFreeProSubscriptionTier(acc.subscription_tier));
+  if (!poolCandidate) return [];
+  const fallbackRes = await antigravityBridge.request('GET', `/api/models?account_id=${encodeURIComponent(poolCandidate.raw_id)}`);
+  if (!fallbackRes.ok) return [];
+  const fallbackData = (await fallbackRes.json()) as { models?: Array<{ id?: string; name?: string }> };
+  return (fallbackData.models || [])
     .filter(m => typeof m.id === 'string' && m.id.trim())
     .map(m => ({ id: m.id!.trim(), name: (m.name || m.id!).trim() }));
 }
@@ -788,7 +846,7 @@ export const thinkTranslateService = {
 
     if (patch.account_id !== undefined) {
       const normalized = normalizeThinkTranslateAccountId(patch.account_id);
-      if (normalized) {
+      if (normalized && normalized !== AUTO_FREE_FREEPRO_ACCOUNT_ID) {
         const accounts = await listThinkTranslateAccounts();
         if (!accounts.some(acc => acc.id === normalized)) {
           throw new AppError('所选翻译账号不存在，请刷新账号列表后重试。', { code: 'THINK_TRANSLATE_ACCOUNT_NOT_FOUND', statusCode: 404 });
@@ -876,7 +934,12 @@ export const thinkTranslateService = {
       const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) {
         const detail = typeof body.detail === 'string' ? body.detail : '思考翻译失败，请检查所选账号和模型';
-        throw new AppError(detail, { code: 'THINK_TRANSLATE_ERROR', statusCode: res.status || 502 });
+        const isQuotaOrPoolBlock = /额度|耗尽|账号池|429|RESOURCE_EXHAUSTED|冷却/i.test(detail);
+        const isEligibilityOrConfigBlock = /验证|Eligibility|不支持所选模型|不存在/i.test(detail);
+        const mappedStatus = res.status === 502
+          ? (isQuotaOrPoolBlock ? 429 : isEligibilityOrConfigBlock ? 422 : 502)
+          : (res.status || 502);
+        throw new AppError(detail, { code: 'THINK_TRANSLATE_ERROR', statusCode: mappedStatus });
       }
       const usedRawAcc = typeof body.account_id === 'string' && body.account_id.trim() ? body.account_id.trim() : agyRawId;
       const usedEmail = typeof body.account_email === 'string' && body.account_email.trim() ? body.account_email.trim() : usedRawAcc;
@@ -1001,6 +1064,7 @@ export const thinkTranslateService = {
     }
 
     // Default platform: Antigravity (bridge handles multi-account + lightweight-model failover internally)
+    const isAutoFreePool = accountId === AUTO_FREE_FREEPRO_ACCOUNT_ID;
     try {
       const agyRes = await callAgyBridge(rawId, model);
       recordTelemetryEvent({
@@ -1024,46 +1088,49 @@ export const thinkTranslateService = {
       };
     } catch (agyErr) {
       const primaryMessage = agyErr instanceof Error ? agyErr.message : 'AGY 思考翻译失败';
-      // Cross-platform failover from AGY -> Codex if authorized ChatGPT accounts exist
-      const codexBackups = listHealthyCodexBackupIds();
-      for (const codexId of codexBackups.slice(0, 2)) {
-        try {
-          const codexRes = await translateWithCodex({
-            text,
-            targetLang,
-            accountId: `codex:${codexId}`,
-            rawId: codexId,
-            model: '',
-          });
-          recordTelemetryEvent({
-            timestamp: new Date().toISOString(),
-            platform: 'codex',
-            accountLabel: codexRes.account_label,
-            requestedModel: null,
-            reportedModel: codexRes.reported_model,
-            tokens: codexRes.usage,
-            durationMs: codexRes.duration_ms || null,
-            tokensPerSec: codexRes.usage ? computeSpeed(codexRes.usage.output, codexRes.duration_ms) : null,
-            cached: codexRes.cached,
-            fallbackUsed: true,
-            fallbackReason: primaryMessage,
-            status: 'ok',
-            errorMessage: null,
-          });
-          return {
-            ...codexRes,
-            fallback_used: true,
-            fallback_reason: primaryMessage,
-          };
-        } catch {
-          // Continue to next backup if available.
+      // When the user explicitly opted into the Free/FreePro auto-switch pool, never spill over into paid Codex accounts.
+      if (!isAutoFreePool) {
+        // Cross-platform failover from AGY -> Codex if authorized ChatGPT accounts exist
+        const codexBackups = listHealthyCodexBackupIds();
+        for (const codexId of codexBackups.slice(0, 2)) {
+          try {
+            const codexRes = await translateWithCodex({
+              text,
+              targetLang,
+              accountId: `codex:${codexId}`,
+              rawId: codexId,
+              model: '',
+            });
+            recordTelemetryEvent({
+              timestamp: new Date().toISOString(),
+              platform: 'codex',
+              accountLabel: codexRes.account_label,
+              requestedModel: null,
+              reportedModel: codexRes.reported_model,
+              tokens: codexRes.usage,
+              durationMs: codexRes.duration_ms || null,
+              tokensPerSec: codexRes.usage ? computeSpeed(codexRes.usage.output, codexRes.duration_ms) : null,
+              cached: codexRes.cached,
+              fallbackUsed: true,
+              fallbackReason: primaryMessage,
+              status: 'ok',
+              errorMessage: null,
+            });
+            return {
+              ...codexRes,
+              fallback_used: true,
+              fallback_reason: primaryMessage,
+            };
+          } catch {
+            // Continue to next backup if available.
+          }
         }
       }
 
       recordTelemetryEvent({
         timestamp: new Date().toISOString(),
         platform: 'agy',
-        accountLabel: rawId ? `agy:${rawId}` : 'agy:active',
+        accountLabel: isAutoFreePool ? AUTO_FREE_FREEPRO_ACCOUNT_ID : (rawId ? `agy:${rawId}` : 'agy:active'),
         requestedModel: model || null,
         reportedModel: null,
         tokens: null,

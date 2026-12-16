@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronLeft, ChevronRight, Plus, Settings2, ShieldAlert } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Plus, RefreshCw, Settings2, ShieldAlert } from 'lucide-react';
 
 import { api, readApiJson } from '@/shared/api';
 import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
@@ -16,6 +16,13 @@ import { ApiModelPicker } from '@/modules/agent-connections/ApiModelPicker';
 import { DesktopAccountSwitcher } from '@/modules/agent-connections/DesktopAccountSwitcher';
 import { AgyAccountPanel } from '@/modules/agent-connections/AgyAccountPanel';
 import { groupConnectionsByKind, providerIconBadgeClass, shouldInlineAccountBadge } from '@/modules/agent-connections/accountGroups';
+import {
+  isQuotaSupportedKind,
+  summarizeGroupQuota,
+  useShowSwitcherQuota,
+  useSwitcherQuotas,
+} from '@/modules/agent-connections/switcherQuota';
+import { AccountQuotaInline, SwitcherQuotaToggle } from '@/modules/agent-connections/SwitcherQuotaUi';
 
 type Form = { id: string; kind: string; name: string; credentials: string; baseUrl: string; apiKey: string; agent: ApiAgent; protocol: ApiProtocol; model: string };
 type Login = OfficialAccountLogin;
@@ -71,6 +78,7 @@ export function AgentConnections({
   const [code, setCode] = useState('');
   const [mobilePageKind, setMobilePageKind] = useState<string | null>(null);
   const [managerFilterKind, setManagerFilterKind] = useState<string>('all');
+  const [showSwitcherQuota, setShowSwitcherQuota] = useShowSwitcherQuota();
   const { open: openAuthorization, navigate: showAuthorization, closePlaceholder } = useAuthorizationPopup();
   const initialized = useRef(false);
   const requestId = useRef(0);
@@ -166,6 +174,17 @@ export function AgentConnections({
     () => (mobilePageKind ? allGroups.find(group => group.kind === mobilePageKind) ?? null : null),
     [mobilePageKind, allGroups],
   );
+  const hasQuotaSupportedAccount = useMemo(
+    () => catalog.connections.some(item => isQuotaSupportedKind(item.kind)),
+    [catalog.connections],
+  );
+  const {
+    quotas: mobileQuotas,
+    loading: mobileQuotasLoading,
+    refreshing: mobileQuotasRefreshing,
+    now: mobileQuotaNow,
+    refresh: refreshMobileQuotas,
+  } = useSwitcherQuotas(Boolean(mobileFolded && mobileSlot && showSwitcherQuota && hasQuotaSupportedAccount));
   const managerVisibleConnections = useMemo(
     () => (managerFilterKind === 'all' ? catalog.connections : catalog.connections.filter(item => item.kind === managerFilterKind)),
     [catalog.connections, managerFilterKind],
@@ -189,17 +208,22 @@ export function AgentConnections({
               按平台切换
             </h3>
           )}
-          <button
-            type="button"
-            className="inline-flex h-7 items-center gap-1 rounded-full border border-border/65 bg-background px-2.5 text-[11px] font-medium text-foreground/85 transition-colors active:scale-95 hover:bg-muted/60"
-            onClick={() => {
-              onOpenManager?.();
-              edit(active);
-            }}
-          >
-            <Settings2 className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-            <span>管理账号</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            {hasQuotaSupportedAccount && (
+              <SwitcherQuotaToggle checked={showSwitcherQuota} onChange={setShowSwitcherQuota} />
+            )}
+            <button
+              type="button"
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-border/65 bg-background px-2.5 text-[11px] font-medium text-foreground/85 transition-colors active:scale-95 hover:bg-muted/60"
+              onClick={() => {
+                onOpenManager?.();
+                edit(active);
+              }}
+            >
+              <Settings2 className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+              <span>管理账号</span>
+            </button>
+          </div>
         </div>
 
         {catalog.connections.length === 0 ? (
@@ -245,6 +269,32 @@ export function AgentConnections({
                     </button>
                   );
                 })}
+              </div>
+            )}
+
+            {showSwitcherQuota && isQuotaSupportedKind(mobileActiveGroup.kind) && (
+              <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground">
+                <span className="truncate">
+                  {mobileActiveGroup.kind === 'antigravity' ? '仅显示 Gemini 额度与刷新' : '额度与刷新倒计时'}
+                </span>
+                <button
+                  type="button"
+                  aria-label="刷新列表额度"
+                  disabled={mobileQuotasRefreshing || mobileQuotasLoading}
+                  onClick={() => {
+                    refreshMobileQuotas();
+                    if (mobileActiveGroup.kind === 'antigravity' && !refreshingEntitlements) {
+                      refreshEntitlements();
+                    }
+                  }}
+                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={cn('h-3 w-3', (mobileQuotasRefreshing || mobileQuotasLoading) && 'animate-spin text-primary')}
+                    aria-hidden="true"
+                  />
+                  <span>刷新</span>
+                </button>
               </div>
             )}
 
@@ -339,6 +389,16 @@ export function AgentConnections({
                           {isSelected && <span className="font-medium text-primary">当前使用</span>}
                         </span>
                       )}
+                      {showSwitcherQuota && (
+                        <AccountQuotaInline
+                          kind={item.kind}
+                          snapshot={mobileQuotas[item.id]}
+                          now={mobileQuotaNow}
+                          loading={mobileQuotasLoading || mobileQuotasRefreshing}
+                          blocked={blocked}
+                          authorized={item.authorized}
+                        />
+                      )}
                     </span>
                   </button>
                 );
@@ -385,6 +445,26 @@ export function AgentConnections({
                   <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                     {group.preview}
                   </span>
+                  {showSwitcherQuota && isQuotaSupportedKind(group.kind) && (
+                    group.accounts.length === 1 ? (
+                      <AccountQuotaInline
+                        kind={group.kind}
+                        snapshot={mobileQuotas[group.accounts[0].id]}
+                        now={mobileQuotaNow}
+                        loading={mobileQuotasLoading || mobileQuotasRefreshing}
+                        blocked={Boolean(group.accounts[0].verification?.blocked)}
+                        authorized={group.accounts[0].authorized}
+                        showProviderHint
+                      />
+                    ) : (() => {
+                      const summary = summarizeGroupQuota(group.kind, group.accounts, mobileQuotas, mobileQuotaNow);
+                      return summary ? (
+                        <span className="mt-1 block truncate text-[10.5px] leading-4 tabular-nums text-muted-foreground/85">
+                          {summary}
+                        </span>
+                      ) : null;
+                    })()
+                  )}
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   <span className="rounded-full bg-muted/90 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">

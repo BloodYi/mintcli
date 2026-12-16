@@ -45,7 +45,11 @@ export function ThinkTranslateOverview({
       <div className="mt-2.5 space-y-2.5 text-xs">
         <p className="text-muted-foreground">
           当前配置账号：
-          <span className="font-mono text-foreground">{summary.configuredAccountId || '跟随当前活跃账号'}</span>
+          <span className="font-mono text-foreground">
+            {summary.configuredAccountId === 'agy:auto-free-freepro'
+              ? '自动切换（免费 / FreePro）'
+              : (summary.configuredAccountId || '跟随当前活跃账号')}
+          </span>
           {' · '}
           配置模型：
           <span className="font-mono text-foreground">{summary.configuredModel || '默认轻量模型'}</span>
@@ -95,7 +99,7 @@ export function ThinkTranslateOverview({
             <dd className="mt-0.5 font-mono text-sm font-semibold">
               {count(summary.fallbackCalls)} / {count(summary.failedCalls)}
             </dd>
-            <p className="text-[10px] text-muted-foreground">429 自动切换备用号</p>
+            <p className="text-[10px] text-muted-foreground">5h/周额度归零或 429 自动切换</p>
           </div>
         </dl>
 

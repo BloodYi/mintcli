@@ -2,12 +2,63 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, readApiJson } from '@/shared/api';
 import type { AntigravityAccount, AntigravityModel } from '@/shared/types';
 
+export const AUTO_FREE_FREEPRO_ACCOUNT_ID = 'agy:auto-free-freepro';
+
+export type ThinkTranslateQuotaSummary = {
+  five_hour_pct: number | null;
+  weekly_pct: number | null;
+  exhausted: boolean;
+  reason?: string | null;
+};
+
 export type ThinkTranslateAccount = AntigravityAccount & {
   platform?: 'agy' | 'codex';
   label?: string;
   raw_id?: string;
   subscription_tier?: string;
+  translate_quota?: ThinkTranslateQuotaSummary | null;
 };
+
+/** Formats cached 5-hour / weekly quota status for translation account pool summaries. */
+export function formatThinkTranslateAccountPoolStatus(acc: ThinkTranslateAccount): string {
+  const base = formatThinkTranslateAccountLabel(acc);
+  const q = acc.translate_quota;
+  if (!q) return base;
+  const parts: string[] = [];
+  if (typeof q.five_hour_pct === 'number') parts.push(`5h ${q.five_hour_pct}%`);
+  if (typeof q.weekly_pct === 'number') parts.push(`周 ${q.weekly_pct}%`);
+  if (!parts.length) return base;
+  const statusTag = q.exhausted ? ' · 已自动跳过' : '';
+  return `${base} [${parts.join(' / ')}${statusTag}]`;
+}
+
+/** Returns true if an AGY translation account belongs to the Free or FreePro auto-switch pool. */
+export function isThinkTranslateFreeOrFreeProAccount(
+  acc: Pick<ThinkTranslateAccount, 'id' | 'platform' | 'subscription_tier'>,
+): boolean {
+  const platform = acc.platform || (acc.id.startsWith('codex:') ? 'codex' : 'agy');
+  if (platform !== 'agy') return false;
+  const normalized = (acc.subscription_tier ?? '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (!normalized) return false;
+  if (normalized === 'freepro' || normalized === 'free pro') return true;
+  if (/(ultra|paid|plus|enterprise|business|premium|edu pro)/.test(normalized)) return false;
+  if (
+    normalized === 'free'
+    || normalized === 'free tier'
+    || normalized === 'standard'
+    || normalized === 'standard tier'
+    || normalized === 'legacy'
+    || normalized === 'legacy tier'
+    || normalized === 'edu'
+    || normalized === 'starter'
+    || normalized === 'none'
+    || normalized === 'trial'
+    || normalized === 'unsubscribed'
+  ) {
+    return true;
+  }
+  return /\b(free|starter|trial|unsubscribed)\b/.test(normalized);
+}
 
 export type ThinkTranslateResultMeta = {
   accountId?: string;
@@ -248,7 +299,11 @@ export function useThinkTranslateConfig(enabled = true, eagerCatalog = false) {
         if (nextModels !== undefined) {
           setModels(nextModels);
         }
-        setMessage('已保存，后续翻译将一直使用所选账号和模型');
+        setMessage(
+          nextCfg.account_id === AUTO_FREE_FREEPRO_ACCOUNT_ID
+            ? '已保存，后续翻译将在免费与 FreePro 账号间自动切换'
+            : '已保存，后续翻译将一直使用所选账号和模型',
+        );
         window.dispatchEvent(new CustomEvent<ConfigChangedPayload>(CONFIG_CHANGED_EVENT, {
           detail: { config: nextCfg, models: nextModels },
         }));

@@ -1,8 +1,34 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
+import { Copy, ExternalLink, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { api, readApiJson } from '@/shared/api';
 import { LLMProviderLogo } from '@/shared/ui';
 import type { AgentConnectionChoice } from '@/shared/types';
+
+function targetGoogleVerificationUrl(rawUrl: string, email?: string | null): string {
+  const trimmed = rawUrl.trim();
+  const cleanEmail = (email || '').trim();
+  if (!trimmed.startsWith('https://') || !cleanEmail || !cleanEmail.includes('@') || cleanEmail.toLowerCase() === 'unknown') {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (!(host === 'google.com' || host.endsWith('.google.com'))) return trimmed;
+    if (host === 'accounts.google.com') {
+      if (parsed.pathname.replace(/\/$/, '') === '/AccountChooser' && !parsed.searchParams.has('Email')) {
+        parsed.searchParams.set('Email', cleanEmail);
+        return parsed.toString();
+      }
+      return trimmed;
+    }
+    const chooser = new URL('https://accounts.google.com/AccountChooser');
+    chooser.searchParams.set('Email', cleanEmail);
+    chooser.searchParams.set('continue', trimmed);
+    return chooser.toString();
+  } catch {
+    return trimmed;
+  }
+}
 
 type VerificationResult = {
   subscription_tier?: string | null;
@@ -27,7 +53,7 @@ export function AgyAccountPanel({ item, isActive, disabled, onUse, onChanged, on
   onChanged: () => Promise<void>;
   onDeleted: () => void;
 }) {
-  const [busy, setBusy] = useState<'' | 'verify' | 'check' | 'delete' | 'use'>('');
+  const [busy, setBusy] = useState<'' | 'verify' | 'copy' | 'check' | 'delete' | 'use'>('');
   const [message, setMessage] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [opened, setOpened] = useState(false);
@@ -49,12 +75,25 @@ export function AgyAccountPanel({ item, isActive, disabled, onUse, onChanged, on
         const result = await check();
         if (!result.verification_required) { popup?.close(); setMessage('这个账号已经不需要验证了'); await onChanged(); return; }
         if (!result.verification_url) { popup?.close(); throw new Error('Google 没有返回验证链接，请稍后点“重新检查”'); }
-        if (popup) { popup.opener = null; popup.location.href = result.verification_url; } else window.open(result.verification_url, '_blank', 'noopener');
+        const targetedUrl = targetGoogleVerificationUrl(result.verification_url, item.email);
+        if (popup) { popup.opener = null; popup.location.href = targetedUrl; } else window.open(targetedUrl, '_blank', 'noopener');
         setOpened(true);
-        setMessage('已打开 Google 验证页。请用这个 Google 账号完成验证，然后回来点“我已完成验证”。');
+        setMessage('已打开 Google 验证页（已自动指定当前账号邮箱）。若浏览器仍落回主账号，可点“复制验证链接”后在无痕窗口打开。');
       } catch (error) { popup?.close(); throw error; }
     });
   };
+  const copyVerificationLink = () => void act('copy', async () => {
+    const result = await check();
+    if (!result.verification_required) { setMessage('这个账号已经不需要验证了'); await onChanged(); return; }
+    if (!result.verification_url) throw new Error('Google 没有返回验证链接，请稍后点“重新检查”');
+    const targetedUrl = targetGoogleVerificationUrl(result.verification_url, item.email);
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(targetedUrl);
+      setMessage('已复制验证链接，请粘贴到无痕窗口或目标账号的浏览器中打开完成验证。');
+    } else {
+      setMessage(`请复制以下验证链接到无痕窗口打开：${targetedUrl}`);
+    }
+  });
   const recheck = () => void act('check', async () => {
     const result = await check();
     await onChanged();
@@ -83,6 +122,8 @@ export function AgyAccountPanel({ item, isActive, disabled, onUse, onChanged, on
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button + ' border-amber-600/40 bg-amber-600 text-white hover:bg-amber-700'} disabled={locked} onClick={openVerification}>
           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />{busy === 'verify' ? '正在获取验证链接…' : '打开 Google 验证'}</button>
+        <button type="button" className={button} disabled={locked} onClick={copyVerificationLink}>
+          <Copy className="h-3.5 w-3.5" aria-hidden="true" />{busy === 'copy' ? '获取中…' : '复制验证链接'}</button>
         <button type="button" className={button + (opened ? ' bg-primary text-primary-foreground' : '')} disabled={locked} onClick={recheck}>
           <RefreshCw className={'h-3.5 w-3.5' + (busy === 'check' ? ' animate-spin' : '')} aria-hidden="true" />{busy === 'check' ? '检查中…' : '我已完成验证，重新检查'}</button>
       </div>

@@ -5,7 +5,13 @@ import { api, readApiJson } from '@/shared/api';
 import type { AntigravityMessage } from '@/shared/types';
 import { useAntigravity } from '@/modules/antigravity/hooks/useAntigravity';
 import { useAgyFastStatus } from '@/modules/antigravity/hooks/useAgyFastStatus';
-import { formatThinkTranslateAccountLabel, useThinkTranslateConfig } from '@/modules/antigravity/hooks/useThinkTranslate';
+import {
+  AUTO_FREE_FREEPRO_ACCOUNT_ID,
+  formatThinkTranslateAccountLabel,
+  formatThinkTranslateAccountPoolStatus,
+  isThinkTranslateFreeOrFreeProAccount,
+  useThinkTranslateConfig,
+} from '@/modules/antigravity/hooks/useThinkTranslate';
 import { MarkdownImage, MarkdownVideo, ThinkingTranslateBlock, createRehypeDeduplicateMediaPreviews, formatTransAmMarkdown, isImagePath, isVideoPath } from '@/modules/chat';
 import { MonitorButton, TokenMonitorProvider } from '@/modules/token-monitor';
 import { QuotaWindow } from '@/shared/ui/QuotaWindow';
@@ -20,6 +26,14 @@ export function AntigravityWorkspace() {
   const agent = useAntigravity();
   const agyFastPlugin = useAgyFastStatus(true);
   const thinkTranslateCfg = useThinkTranslateConfig(true);
+  const lastNonPoolTranslateAccountRef = useRef('');
+  const isAutoFreeTranslatePool = thinkTranslateCfg.config.account_id === AUTO_FREE_FREEPRO_ACCOUNT_ID;
+  const freeTranslatePoolAccounts = thinkTranslateCfg.accounts.filter(isThinkTranslateFreeOrFreeProAccount);
+  useEffect(() => {
+    if (thinkTranslateCfg.config.account_id !== AUTO_FREE_FREEPRO_ACCOUNT_ID) {
+      lastNonPoolTranslateAccountRef.current = thinkTranslateCfg.config.account_id;
+    }
+  }, [thinkTranslateCfg.config.account_id]);
   const [thinkCfgOpen, setThinkCfgOpen] = useState(false);
   const [agyArmor, setAgyArmor] = useState(() => readStoredUiPreferences().agyArmor);
   const [agyTransam, setAgyTransam] = useState(() => readStoredUiPreferences().agyTransam);
@@ -223,6 +237,31 @@ export function AntigravityWorkspace() {
                 <button type="button" className="text-muted-foreground hover:text-foreground" onClick={() => setThinkCfgOpen(false)}>✕</button>
               </div>
               <div className="space-y-2">
+                <div className="rounded border border-border/80 bg-muted/20 p-2">
+                  <label className="flex cursor-pointer items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-foreground">免费 / FreePro 账号间自动切换</span>
+                    <input
+                      type="checkbox"
+                      checked={isAutoFreeTranslatePool}
+                      disabled={thinkTranslateCfg.saving || thinkTranslateCfg.loading}
+                      onChange={(e) => {
+                        void thinkTranslateCfg.saveConfig({
+                          account_id: e.target.checked
+                            ? AUTO_FREE_FREEPRO_ACCOUNT_ID
+                            : lastNonPoolTranslateAccountRef.current,
+                        });
+                      }}
+                    />
+                  </label>
+                  <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground">
+                    5小时额度或周额度任一归零（0%）时立即自动切换池内另一个有额度的免费 / FreePro 账号，不消耗付费账号额度。
+                    {thinkTranslateCfg.accounts.length > 0 && (
+                      freeTranslatePoolAccounts.length > 0
+                        ? ` 当前池（${freeTranslatePoolAccounts.length}）：${freeTranslatePoolAccounts.map((acc) => formatThinkTranslateAccountPoolStatus(acc)).join('、')}`
+                        : ' 当前未检测到免费或 FreePro 账号。'
+                    )}
+                  </p>
+                </div>
                 <label className="block space-y-1">
                   <span className="text-[11px] text-muted-foreground">翻译账号</span>
                   <select
@@ -232,6 +271,7 @@ export function AntigravityWorkspace() {
                     onChange={(e) => void thinkTranslateCfg.saveConfig({ account_id: e.target.value })}
                   >
                     <option value="">跟随当前活跃账号</option>
+                    <option value={AUTO_FREE_FREEPRO_ACCOUNT_ID}>自动切换：免费 / FreePro 账号</option>
                     {thinkTranslateCfg.accounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>{formatThinkTranslateAccountLabel(acc)}</option>
                     ))}

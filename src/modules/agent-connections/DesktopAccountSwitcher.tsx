@@ -6,6 +6,13 @@ import { Button, LLMProviderLogo } from '@/shared/ui';
 import type { AgentConnectionChoice, AgentConnectionsCatalog } from '@/shared/types';
 import { cn, formatCompactAccountLabel } from '@/shared/utils';
 import { groupConnectionsByKind, providerIconBadgeClass, shouldInlineAccountBadge } from '@/modules/agent-connections/accountGroups';
+import {
+  isQuotaSupportedKind,
+  summarizeGroupQuota,
+  useShowSwitcherQuota,
+  useSwitcherQuotas,
+} from '@/modules/agent-connections/switcherQuota';
+import { AccountQuotaInline, SwitcherQuotaToggle } from '@/modules/agent-connections/SwitcherQuotaUi';
 
 type DesktopAccountSwitcherProps = {
   connections: AgentConnectionChoice[];
@@ -35,6 +42,7 @@ type PortalPosition = {
 };
 
 const MENU_WIDTH = 344;
+const MENU_WIDTH_WITH_QUOTA = 368;
 
 /** "今天 03:58" / "12-10 21:04" for the entitlement check line. */
 function formatCheckTime(at: number): string {
@@ -68,6 +76,7 @@ export function DesktopAccountSwitcher({
   const [activeKind, setActiveKind] = useState<string | null>(null);
   const [navDirection, setNavDirection] = useState<'root' | 'forward' | 'back'>('root');
   const [portalPosition, setPortalPosition] = useState<PortalPosition | null>(null);
+  const [showQuota, setShowQuota] = useShowSwitcherQuota();
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -94,6 +103,18 @@ export function DesktopAccountSwitcher({
     () => (activeKind ? groups.find(group => group.kind === activeKind) ?? null : null),
     [activeKind, groups],
   );
+  const hasQuotaSupportedAccount = useMemo(
+    () => usable.some(item => isQuotaSupportedKind(item.kind)),
+    [usable],
+  );
+  const {
+    quotas,
+    loading: quotasLoading,
+    refreshing: quotasRefreshing,
+    progress: quotasProgress,
+    now: quotaNow,
+    refresh: refreshQuotas,
+  } = useSwitcherQuotas(isOpen && showQuota && hasQuotaSupportedAccount);
 
   const closeMenu = useCallback((restoreFocus = false) => {
     restoreFocusRef.current = restoreFocus;
@@ -198,7 +219,8 @@ export function DesktopAccountSwitcher({
       const rect = triggerRef.current.getBoundingClientRect();
       const viewportHeight = window.innerHeight || 800;
       const viewportWidth = window.innerWidth || 1280;
-      const clampedWidth = Math.min(MENU_WIDTH, viewportWidth - 16);
+      const targetWidth = showQuota && hasQuotaSupportedAccount ? MENU_WIDTH_WITH_QUOTA : MENU_WIDTH;
+      const clampedWidth = Math.min(targetWidth, viewportWidth - 16);
       const spaceBelow = viewportHeight - rect.bottom - 12;
       const spaceAbove = rect.top - 12;
       const openAbove = spaceBelow < 260 && spaceAbove > spaceBelow;
@@ -259,6 +281,19 @@ export function DesktopAccountSwitcher({
       ? 'account-page-back'
       : '';
 
+  const activeMenuWidth = showQuota && hasQuotaSupportedAccount ? MENU_WIDTH_WITH_QUOTA : MENU_WIDTH;
+  const clampedMenuLeft = portalPosition
+    ? Math.max(
+        8,
+        Math.min(
+          portalPosition.left,
+          (typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280)
+            - Math.min(activeMenuWidth, (typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280) - 16)
+            - 8,
+        ),
+      )
+    : 8;
+
   const menu = isOpen && portalPosition && (
     <div
       ref={menuRef}
@@ -268,14 +303,15 @@ export function DesktopAccountSwitcher({
       tabIndex={-1}
       data-escape-layer
       className={cn(
-        'account-popover-enter fixed z-[70] flex w-[344px] max-w-[calc(100vw-16px)] flex-col overflow-hidden overscroll-contain',
+        'account-popover-enter fixed z-[70] flex max-w-[calc(100vw-16px)] flex-col overflow-hidden overscroll-contain',
+        showQuota && hasQuotaSupportedAccount ? 'w-[368px]' : 'w-[344px]',
         'rounded-2xl border border-border/80 bg-popover text-popover-foreground',
         'shadow-[0_14px_42px_-10px_rgba(0,0,0,0.16),0_4px_14px_-4px_rgba(0,0,0,0.08)]',
         'dark:shadow-[0_18px_48px_-8px_rgba(0,0,0,0.55),0_0_0_1px_rgba(255,255,255,0.06)]',
       )}
       style={{
         top: portalPosition.top,
-        left: portalPosition.left,
+        left: clampedMenuLeft,
         maxHeight: portalPosition.maxHeight,
       }}
     >
@@ -304,15 +340,20 @@ export function DesktopAccountSwitcher({
                 </span>
               </div>
 
-              <button
-                type="button"
-                aria-label={`添加 ${currentGroup.label} 账号`}
-                title={`添加 ${currentGroup.label} 账号`}
-                onClick={() => handleAdd(currentGroup.kind)}
-                className="inline-flex h-7 w-7 shrink-0 justify-self-end items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              <div className="flex shrink-0 items-center justify-self-end gap-1">
+                {isQuotaSupportedKind(currentGroup.kind) && (
+                  <SwitcherQuotaToggle checked={showQuota} onChange={setShowQuota} />
+                )}
+                <button
+                  type="button"
+                  aria-label={`添加 ${currentGroup.label} 账号`}
+                  title={`添加 ${currentGroup.label} 账号`}
+                  onClick={() => handleAdd(currentGroup.kind)}
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </div>
 
             {groups.length > 1 && (
@@ -360,6 +401,36 @@ export function DesktopAccountSwitcher({
                     </button>
                   );
                 })}
+              </div>
+            )}
+
+            {showQuota && isQuotaSupportedKind(currentGroup.kind) && (
+              <div className="mt-2 flex items-center justify-between gap-2 px-1 text-[10.5px] leading-4 text-muted-foreground">
+                <span className="truncate">
+                  {currentGroup.kind === 'antigravity' ? '仅显示 Gemini 额度与刷新' : '额度与刷新倒计时'}
+                  {quotasRefreshing && quotasProgress && quotasProgress.total > 0
+                    ? ` · 刷新 ${Math.min(quotasProgress.done, quotasProgress.total)}/${quotasProgress.total}`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  aria-label="刷新列表额度"
+                  title="刷新所有账号额度与状态"
+                  disabled={quotasRefreshing || quotasLoading}
+                  onClick={() => {
+                    refreshQuotas();
+                    if (currentGroup.kind === 'antigravity' && !refreshing) {
+                      onRefreshEntitlements();
+                    }
+                  }}
+                  className="inline-flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                >
+                  <RefreshCw
+                    className={cn('h-3 w-3', (quotasRefreshing || quotasLoading) && 'animate-spin text-primary')}
+                    aria-hidden="true"
+                  />
+                  <span>刷新</span>
+                </button>
               </div>
             )}
 
@@ -485,6 +556,17 @@ export function DesktopAccountSwitcher({
                         )}
                       </span>
                     )}
+
+                    {showQuota && (
+                      <AccountQuotaInline
+                        kind={item.kind}
+                        snapshot={quotas[item.id]}
+                        now={quotaNow}
+                        loading={quotasLoading || quotasRefreshing}
+                        blocked={blocked}
+                        authorized={item.authorized}
+                      />
+                    )}
                   </span>
                 </button>
               );
@@ -559,6 +641,17 @@ export function DesktopAccountSwitcher({
                   {activeEmail && (
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">{activeEmail}</p>
                   )}
+                  {showQuota && (
+                    <AccountQuotaInline
+                      kind={active.kind}
+                      snapshot={quotas[active.id]}
+                      now={quotaNow}
+                      loading={quotasLoading || quotasRefreshing}
+                      blocked={Boolean(active.verification?.blocked)}
+                      authorized={active.authorized}
+                      showProviderHint
+                    />
+                  )}
                 </div>
               </div>
             ) : (
@@ -580,11 +673,16 @@ export function DesktopAccountSwitcher({
 
           {/* Overview body: one dedicated openable page per provider */}
           <div className="account-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2">
-            <div className="flex items-center justify-between px-2 pb-1.5 pt-0.5">
+            <div className="flex items-center justify-between gap-2 px-2 pb-1.5 pt-0.5">
               <span className="text-[11px] font-medium text-muted-foreground">按平台切换</span>
-              <span className="text-[11px] tabular-nums text-muted-foreground/80">
-                {usable.length} 个可用
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] tabular-nums text-muted-foreground/80">
+                  {usable.length} 个可用
+                </span>
+                {hasQuotaSupportedAccount && (
+                  <SwitcherQuotaToggle checked={showQuota} onChange={setShowQuota} />
+                )}
+              </div>
             </div>
 
             {groups.length === 0 ? (
@@ -638,6 +736,26 @@ export function DesktopAccountSwitcher({
                       <span className="mt-0.5 block truncate text-xs leading-4 text-muted-foreground">
                         {group.preview}
                       </span>
+                      {showQuota && isQuotaSupportedKind(group.kind) && (
+                        group.accounts.length === 1 ? (
+                          <AccountQuotaInline
+                            kind={group.kind}
+                            snapshot={quotas[group.accounts[0].id]}
+                            now={quotaNow}
+                            loading={quotasLoading || quotasRefreshing}
+                            blocked={Boolean(group.accounts[0].verification?.blocked)}
+                            authorized={group.accounts[0].authorized}
+                            showProviderHint
+                          />
+                        ) : (() => {
+                          const summary = summarizeGroupQuota(group.kind, group.accounts, quotas, quotaNow);
+                          return summary ? (
+                            <span className="mt-1 block truncate text-[10.5px] leading-4 tabular-nums text-muted-foreground/85">
+                              {summary}
+                            </span>
+                          ) : null;
+                        })()
+                      )}
                     </span>
 
                     <span className="flex shrink-0 items-center gap-1.5">
@@ -662,7 +780,10 @@ export function DesktopAccountSwitcher({
               role="menuitem"
               disabled={refreshing}
               onClick={() => {
-                if (!refreshing) onRefreshEntitlements();
+                if (!refreshing) {
+                  onRefreshEntitlements();
+                  if (showQuota) refreshQuotas();
+                }
               }}
               className={cn(
                 'flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors',

@@ -13,9 +13,14 @@ const fixtures = [
   { id: 'opencode:default', accountId: 'default', provider: 'opencode', kind: 'opencode', name: 'OpenCode', current: true, authorized: false },
   { id: 'codex:api', accountId: 'api', provider: 'codex', kind: 'api', name: 'API A', authorized: true },
 ];
-vi.mock('@/shared/api', () => ({ api: { providers: { authStatus: vi.fn(async () => Response.json({ data: { installed: true, authenticated: false, email: null } })) }, agentConnections: { list: vi.fn(), select: vi.fn(), quota: vi.fn(), saveClaude: vi.fn(), claudeLogin: vi.fn(), claudeLoginStatus: vi.fn(), claudeLoginCode: vi.fn(), cancelClaudeLogin: vi.fn(), claudeResetStatus: vi.fn(), useClaudeReset: vi.fn(), startOfficialLogin: vi.fn(), officialLoginStatus: vi.fn(), submitOfficialLogin: vi.fn(), cancelOfficialLogin: vi.fn() }, codexConnections: { save: vi.fn(), discoverModels: vi.fn(), login: vi.fn(), loginStatus: vi.fn(), loginCode: vi.fn(), cancelLogin: vi.fn() }, antigravity: { removeAccount: vi.fn(), verification: vi.fn() } }, readApiJson: async (response: Response) => response.json() }));
+vi.mock('@/shared/api', () => ({ api: { providers: { authStatus: vi.fn(async () => Response.json({ data: { installed: true, authenticated: false, email: null } })) }, agentConnections: { list: vi.fn(), quotas: vi.fn(), select: vi.fn(), quota: vi.fn(), saveClaude: vi.fn(), claudeLogin: vi.fn(), claudeLoginStatus: vi.fn(), claudeLoginCode: vi.fn(), cancelClaudeLogin: vi.fn(), claudeResetStatus: vi.fn(), useClaudeReset: vi.fn(), startOfficialLogin: vi.fn(), officialLoginStatus: vi.fn(), submitOfficialLogin: vi.fn(), cancelOfficialLogin: vi.fn() }, codexConnections: { save: vi.fn(), discoverModels: vi.fn(), login: vi.fn(), loginStatus: vi.fn(), loginCode: vi.fn(), cancelLogin: vi.fn() }, antigravity: { removeAccount: vi.fn(), verification: vi.fn() } }, readApiJson: async (response: Response) => response.json() }));
 vi.mock('@/modules/standalone-shell', () => ({ StandaloneShell: () => <div>Official login terminal</div> }));
-beforeEach(() => { vi.clearAllMocks(); vi.spyOn(window, 'open').mockReturnValue(null); });
+beforeEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+  vi.mocked(api.agentConnections.quotas).mockResolvedValue(Response.json({ connections: [], quotas: {}, refreshing: false }));
+  vi.spyOn(window, 'open').mockReturnValue(null);
+});
 afterEach(cleanup);
 it('all native providers share the account manager and selection carries the raw account identity', async () => {
   let activeId = 'codex:c';
@@ -363,9 +368,128 @@ it('agy accounts can be verified with a fresh Google link and deleted from the m
   await waitFor(() => expect(popup.location.href).toBe('https://accounts.google.com/v3/signin/continue?plt=fresh'));
   expect(popup.opener).toBeNull();
   expect(api.antigravity.verification).toHaveBeenCalledWith('blk');
+  // Non-signin Google verification URLs (e.g. age verification) are wrapped with AccountChooser for the target email.
+  vi.mocked(api.antigravity.verification).mockImplementationOnce(async () => Response.json({
+    verification_required: true,
+    verification_blocked: true,
+    verification_url: 'https://myaccount.google.com/age-verification',
+  }));
+  fireEvent.click(within(dialog).getByRole('button', { name: '打开 Google 验证' }));
+  await waitFor(() => expect(popup.location.href).toBe(
+    'https://accounts.google.com/AccountChooser?Email=blk%40example.com&continue=https%3A%2F%2Fmyaccount.google.com%2Fage-verification',
+  ));
   fireEvent.click(within(dialog).getByRole('button', { name: '删除账号' }));
   fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
   await waitFor(() => expect(api.antigravity.removeAccount).toHaveBeenCalledWith('blk'));
   await within(dialog).findByText('账号已删除，聊天记录保留');
   await waitFor(() => expect(within(dialog).queryByRole('button', { name: /Blocked/ })).toBeNull());
+});
+
+it('shows Gemini-only quota & reset countdown for agy plus Codex and Claude quotas, and toggles cleanly back to compact view', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const multiProvider: AgentConnectionChoice[] = [
+    { id: 'codex:biz', accountId: 'biz', provider: 'codex', kind: 'chatgpt', name: 'Business', email: 'biz@example.com', subscriptionTier: 'Team Standard', current: true, authorized: true },
+    { id: 'claude:pro', accountId: 'pro', provider: 'claude', kind: 'claude', name: 'blood1999', email: 'claude@example.com', subscriptionTier: 'Pro', current: true, authorized: true },
+    { id: 'antigravity:1', accountId: '1', provider: 'antigravity', kind: 'antigravity', name: 'agy-one@example.com', email: 'agy-one@example.com', subscriptionTier: 'PaidPro', current: true, authorized: true },
+    { id: 'antigravity:2', accountId: '2', provider: 'antigravity', kind: 'antigravity', name: 'agy-two@example.com', email: 'agy-two@example.com', subscriptionTier: 'FreePro', current: false, authorized: true },
+  ];
+  const quotasPayload = {
+    connections: multiProvider,
+    refreshing: false,
+    quotas: {
+      'antigravity:1': {
+        connectionId: 'antigravity:1',
+        status: 'available',
+        windows: [
+          { model: 'Gemini Models', type: 'weekly', bucket: 'Weekly Limit Remaining', remainingPercent: 31, resetsAt: nowSec + 14 * 3600 },
+          { model: 'Gemini Models', type: 'five_hour', bucket: 'Five Hour Limit Remaining', remainingPercent: 6, resetsAt: nowSec + 9 * 60 },
+          { model: 'Claude and GPT models', type: 'weekly', bucket: 'Weekly Limit Remaining', remainingPercent: 88, resetsAt: nowSec + 48 * 3600 },
+          { model: 'Claude and GPT models', type: 'five_hour', bucket: 'Five Hour Limit Remaining', remainingPercent: 99, resetsAt: nowSec + 3600 },
+        ],
+      },
+      'antigravity:2': {
+        connectionId: 'antigravity:2',
+        status: 'available',
+        windows: [
+          { model: 'Gemini Models', type: 'weekly', bucket: 'Weekly Limit Remaining', remainingPercent: 0, resetsAt: nowSec + 36 * 3600 },
+        ],
+      },
+      'codex:biz': {
+        connectionId: 'codex:biz',
+        status: 'available',
+        windows: [
+          { bucket: 'codex', minutes: 300, remainingPercent: 81, resetsAt: nowSec + 3 * 3600 },
+          { bucket: 'codex', minutes: 10080, remainingPercent: 97, resetsAt: nowSec + 6 * 86400 },
+        ],
+      },
+      'claude:pro': {
+        connectionId: 'claude:pro',
+        status: 'available',
+        windows: [
+          { bucket: '5 小时', remainingPercent: 70, resetsAt: nowSec + 2 * 3600 },
+          { bucket: '7 天 (all models)', remainingPercent: 40, resetsAt: nowSec + 4 * 86400 },
+          { bucket: '7 天 (Opus only)', remainingPercent: 15, resetsAt: nowSec + 4 * 86400 },
+        ],
+      },
+    },
+  };
+  vi.mocked(api.agentConnections.list).mockResolvedValue(Response.json({ activeId: 'antigravity:1', connections: multiProvider }));
+  vi.mocked(api.agentConnections.quotas).mockImplementation(async () => Response.json(quotasPayload));
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+
+  const slot = document.createElement('div');
+  document.body.appendChild(slot);
+  try {
+    render(<AgentConnections provider="antigravity" sessionId="existing" disabled={false} onChoice={vi.fn()} onProviderChange={vi.fn()} desktopHeader desktopSlot={slot} />);
+    const chip = await within(slot).findByRole('button', { name: '切换账号' });
+    await waitFor(() => expect(chip.textContent).toContain('agy-one'));
+
+    fireEvent.click(chip);
+    const menu = await screen.findByRole('menu');
+
+    // Overview shows Codex & Claude single-account quotas and agy Gemini summary.
+    await waitFor(() => expect(within(menu).getByText('81%')).toBeTruthy());
+    expect(within(menu).getByText('97%')).toBeTruthy();
+    expect(within(menu).getByText('70%')).toBeTruthy();
+    expect(within(menu).getByText('40%')).toBeTruthy();
+    expect(within(menu).getByText(/Gemini 1\/2 可用 · 最高周额 31%/)).toBeTruthy();
+
+    // Open agy page -> ONLY Gemini windows shown (31%, 6%, 0%), never Claude/GPT (88%, 99%).
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^agy/ }));
+    expect(within(menu).getByText('仅显示 Gemini 额度与刷新')).toBeTruthy();
+    expect(within(menu).getByText('31%')).toBeTruthy();
+    expect(within(menu).getByText('6%')).toBeTruthy();
+    expect(within(menu).getByText('0%')).toBeTruthy();
+    expect(within(menu).queryByText('88%')).toBeNull();
+    expect(within(menu).queryByText('99%')).toBeNull();
+
+    // Switch laterally to Codex and Claude tabs.
+    fireEvent.click(within(menu).getByRole('tab', { name: /Codex/ }));
+    expect(within(menu).getByText('81%')).toBeTruthy();
+    expect(within(menu).getByText('97%')).toBeTruthy();
+
+    fireEvent.click(within(menu).getByRole('tab', { name: /Claude/ }));
+    expect(within(menu).getByText('70%')).toBeTruthy();
+    expect(within(menu).getByText('40%')).toBeTruthy();
+    // Prefers general 7d (all models) over Opus-only weekly window.
+    expect(within(menu).queryByText('15%')).toBeNull();
+
+    // Toggle off via the small switch -> restores compact switcher and persists preference.
+    const toggle = within(menu).getByRole('switch', { name: '显示账号额度' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(localStorage.getItem('account-switcher-show-quota')).toBe('false');
+    expect(within(menu).queryAllByTestId('switcher-account-quota')).toHaveLength(0);
+
+    // Close and reopen while off -> does not trigger extra quotas summary fetch.
+    const callsBefore = vi.mocked(api.agentConnections.quotas).mock.calls.length;
+    fireEvent.click(chip);
+    fireEvent.click(chip);
+    const reopened = await screen.findByRole('menu');
+    expect(within(reopened).getByRole('switch', { name: '显示账号额度' }).getAttribute('aria-checked')).toBe('false');
+    expect(vi.mocked(api.agentConnections.quotas).mock.calls.length).toBe(callsBefore);
+  } finally {
+    slot.remove();
+  }
 });

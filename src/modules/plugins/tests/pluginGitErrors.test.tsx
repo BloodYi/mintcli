@@ -224,4 +224,86 @@ describe('Settings > Plugins displays the installed inventory and the AGY contro
     expect(claude.disabled).toBe(true);
     expect(thinking.disabled).toBe(false);
   });
+
+  it('toggles Free / FreePro auto-switch translation pool and remembers previous account', async () => {
+    const savedBodies: Array<Record<string, unknown>> = [];
+    let currentAccountId = 'agy:freepro-user@example.com';
+    const sampleAccounts = [
+      {
+        id: 'agy:freepro-user@example.com',
+        email: 'freepro-user@example.com',
+        subscription_tier: 'FreePro',
+        label: 'agy:freepro-user@example.com (FreePro)',
+        translate_quota: { five_hour_pct: 75, weekly_pct: 0, exhausted: true, reason: '周额度已用尽（0%）' },
+      },
+      {
+        id: 'agy:agy-starter',
+        email: 'starter@example.com',
+        subscription_tier: 'Antigravity Starter Quota',
+        label: 'agy:starter@example.com (Antigravity Starter Quota)',
+        translate_quota: { five_hour_pct: null, weekly_pct: 100, exhausted: false, reason: null },
+      },
+      { id: 'agy:paid-pro', email: 'paid@example.com', subscription_tier: 'PaidPro', label: 'agy:paid@example.com (PaidPro)' },
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/plugins') {
+          return new Response(JSON.stringify({ plugins: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (url === '/api/antigravity/agy-fast/status') {
+          return new Response(JSON.stringify({ installed: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (url === '/api/antigravity/think-translate/config' && (!init?.method || init.method === 'GET')) {
+          return new Response(
+            JSON.stringify({
+              account_id: currentAccountId,
+              model: 'gemini-4-hydrogen-medium',
+              target_lang: 'zh-CN',
+              accounts: sampleAccounts,
+              models: [{ id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url === '/api/antigravity/think-translate/config' && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>;
+          savedBodies.push(body);
+          if (typeof body.account_id === 'string') currentAccountId = body.account_id;
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              account_id: currentAccountId,
+              model: 'gemini-4-hydrogen-medium',
+              target_lang: 'zh-CN',
+              models: [{ id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+      }),
+    );
+
+    renderPluginSettings();
+    const refreshBtn = await screen.findByRole('button', { name: 'Refresh accounts and models' });
+    fireEvent.click(refreshBtn);
+
+    const poolSwitch = await screen.findByRole<HTMLInputElement>('switch', {
+      name: 'Auto-switch between Free and FreePro accounts',
+    });
+    await waitFor(() => expect(screen.getByText(/Eligible pool \(2\)/)).toBeTruthy());
+    expect(screen.getByText(/5h 75% \/ 周 0% · 已自动跳过/)).toBeTruthy();
+    expect(screen.getByText(/周 100%/)).toBeTruthy();
+    expect(poolSwitch.checked).toBe(false);
+
+    fireEvent.click(poolSwitch);
+    await waitFor(() => expect(poolSwitch.checked).toBe(true));
+    expect(savedBodies[0]).toEqual({ account_id: 'agy:auto-free-freepro' });
+    expect((screen.getByLabelText('Translation account') as HTMLSelectElement).value).toBe('agy:auto-free-freepro');
+
+    fireEvent.click(poolSwitch);
+    await waitFor(() => expect(poolSwitch.checked).toBe(false));
+    expect(savedBodies[1]).toEqual({ account_id: 'agy:freepro-user@example.com' });
+  });
 });

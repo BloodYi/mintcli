@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { antigravityBridge, createAntigravityBridge } from '../antigravity.service.js';
-import { getThinkTranslateMonitorSummary, thinkTranslateService } from '../think-translate.service.js';
+import { AUTO_FREE_FREEPRO_ACCOUNT_ID, getThinkTranslateMonitorSummary, thinkTranslateService } from '../think-translate.service.js';
 
 test('native backend login is shared, its cookie never goes in the public response, and SSE stays unchanged', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-bridge-'));
@@ -272,6 +272,68 @@ test('records privacy-safe think-translate telemetry and quota-failover summary 
   const rawTelemetry = await fs.readFile(path.join(tmpRoot, 'think-translate-telemetry.json'), 'utf8');
   assert.ok(!rawTelemetry.includes('Private English reasoning text'));
   assert.ok(!rawTelemetry.includes('不应落盘的译文正文'));
+});
+
+test('supports saving and executing Free/FreePro auto-switch translation pool mode', async t => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mintcli-think-free-pool-'));
+  const prevRoot = process.env.AGENT_CONNECTIONS_ROOT;
+  process.env.AGENT_CONNECTIONS_ROOT = tmpRoot;
+  t.after(async () => {
+    if (prevRoot === undefined) delete process.env.AGENT_CONNECTIONS_ROOT;
+    else process.env.AGENT_CONNECTIONS_ROOT = prevRoot;
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  const bridgeCalls: Array<{ method: string; target: string; body?: unknown }> = [];
+  t.mock.method(antigravityBridge, 'request', async (method: string, target: string, body?: unknown) => {
+    bridgeCalls.push({ method, target, body });
+    if (target.startsWith('/api/models')) {
+      return Response.json({
+        models: [{ id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)' }],
+      });
+    }
+    if (target.startsWith('/api/think-translate/config')) {
+      return Response.json({ ok: true, account_id: 'auto-free-freepro', model: 'gemini-4-hydrogen-medium', target_lang: 'zh-CN' });
+    }
+    if (target.startsWith('/api/think-translate/translate')) {
+      return Response.json({
+        ok: true,
+        translated: '免费与 FreePro 账号池译文',
+        account_id: 'free-starter-1',
+        account_email: 'starter@example.com',
+        model: 'gemini-4-hydrogen-medium',
+        reported_model: 'gemini-4-hydrogen-medium',
+        target_lang: 'zh-CN',
+        cached: false,
+        fallback_used: true,
+        fallback_reason: '翻译模型额度已耗尽（HTTP 429）',
+        duration_ms: 400,
+        usage: { input: 200, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 220 },
+      });
+    }
+    return Response.json({ ok: true });
+  });
+
+  const saved = await thinkTranslateService.saveConfig({
+    account_id: AUTO_FREE_FREEPRO_ACCOUNT_ID,
+    model: 'gemini-4-hydrogen-medium',
+  });
+  assert.equal(saved.account_id, AUTO_FREE_FREEPRO_ACCOUNT_ID);
+  assert.equal(saved.models.length, 1);
+
+  const syncedConfigCall = bridgeCalls.find(c => c.method === 'POST' && c.target === '/api/think-translate/config');
+  assert.deepEqual(syncedConfigCall?.body, {
+    account_id: 'auto-free-freepro',
+    model: 'gemini-4-hydrogen-medium',
+    target_lang: 'zh-CN',
+  });
+
+  const translated = await thinkTranslateService.translate({
+    text: 'Check auto switch between free and FreePro accounts.',
+  });
+  assert.equal(translated.account_id, 'agy:free-starter-1');
+  const translateCall = bridgeCalls.find(c => c.method === 'POST' && c.target === '/api/think-translate/translate');
+  assert.equal((translateCall?.body as Record<string, unknown>)?.account_id, 'auto-free-freepro');
 });
 
 test('antigravity bridge forwards Range and cache headers for streaming downloads', async () => {

@@ -275,9 +275,12 @@ export function MaskedMotionLayer({
               if (delta<=0) continue;
               const skew=(b.x-a.x)/delta;
               const sy=1+(b.dy-a.dy)/delta;
+              // Overlap adjacent sheared strips by <1px to prevent subpixel AA scanline seams.
+              const bleed=k<nodes.length-1?Math.min(0.85,height-b.y):0;
+              const drawH=delta+bleed;
               ctx.save();
               ctx.transform(1,0,skew,sy,a.x-skew*a.y,a.y+a.dy-sy*a.y);
-              ctx.drawImage(tile,0,a.y*srcYScale,tile.naturalWidth,delta*srcYScale,0,a.y,width,delta);
+              ctx.drawImage(tile,0,a.y*srcYScale,tile.naturalWidth,drawH*srcYScale,0,a.y,width,drawH);
               ctx.restore();
             }
           } else if (independent) {
