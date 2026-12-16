@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "1.0",
+  "name": "mintcli-workspace",
+  "displayName": "mintcli Coding Workspace",
+  "description": "Control your self-hosted mintcli coding workspace (Claude, Codex, Antigravity, Cursor, OpenCode) directly from ChatGPT Dots via OAuth 2.1 Streamable HTTP MCP.",
+  "version": "1.0.0",
+  "mcpServers": {
+    "mintcli": {
+      "transport": "streamable-http",
+      "url": "https://your-mintcli-host.example/mcp",
+      "auth": {
+        "type": "oauth2",
+        "scopes": [
+          "mintcli:read",
+          "mintcli:write",
+          "mintcli:approve"
+        ]
+      }
+    }
+  },
+  "skills": [
+    "skills/control-mintcli/SKILL.md"
+  ]
+}

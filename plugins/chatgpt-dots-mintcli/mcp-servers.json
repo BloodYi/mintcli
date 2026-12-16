@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mintcli": {
+      "type": "http",
+      "url": "https://your-mintcli-host.example/mcp"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "mintcli-my-chrome",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "mintcli plugin: let agents on this server drive the user's own Chrome through a small browser extension.",
+  "dependencies": { "ws": "8.18.3" }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "mintcli-workspace",
+  "version": "1.0.0",
+  "description": "Control your self-hosted mintcli coding workspace across Claude, Codex, Antigravity, Cursor, and OpenCode via OAuth 2.1 Streamable HTTP MCP.",
+  "author": {
+    "name": "mintcli"
+  },
+  "homepage": "https://your-mintcli-host.example/",
+  "license": "AGPL-3.0-or-later",
+  "keywords": [
+    "mintcli",
+    "coding",
+    "workspace",
+    "claude",
+    "codex",
+    "mcp",
+    "dots"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./mcp-servers.json",
+  "interface": {
+    "displayName": "mintcli Workspace",
+    "shortDescription": "Control projects, threads, and approvals in mintcli",
+    "longDescription": "Inspect registered projects, launch or continue coding threads across Claude, Codex, Antigravity, Cursor, and OpenCode, monitor live progress, and resolve tool approvals remotely in your mintcli workspace.",
+    "developerName": "mintcli",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://your-mintcli-host.example/",
+    "defaultPrompt": [
+      "List my projects and active threads in mintcli",
+      "Start a Claude thread in /home/ubuntu and check status",
+      "Show pending tool approvals across mintcli sessions"
+    ],
+    "brandColor": "#10B981"
+  }
+}

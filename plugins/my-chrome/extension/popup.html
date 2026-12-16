@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; --fg:#1f2328; --mute:#6b7280; --line:#e5e1da; --card:#fff; --bg:#faf9f7; --chip:#eee9e1; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e5e7eb; --mute:#9ca3af; --line:#2f3542; --card:#171b22; --bg:#0f1217; --chip:#2a303b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; width:340px; font:13px/1.55 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; color:var(--fg); background:var(--bg); }
+  header { display:flex; align-items:center; gap:8px; padding:12px 14px; border-bottom:1px solid var(--line); background:var(--card); }
+  header b { font-size:14px; flex:1; }
+  header small { color:var(--mute); }
+  .dot { width:10px; height:10px; border-radius:50%; background:#888; flex:none; }
+  .dot.online { background:#10b981; } .dot.connecting { background:#f59e0b; } .dot.error { background:#ef4444; }
+  section { padding:10px 14px; border-bottom:1px solid var(--line); }
+  section:last-child { border-bottom:0; }
+  h4 { margin:0 0 6px; font-size:12px; color:var(--mute); font-weight:600; }
+  .row { display:flex; align-items:center; gap:8px; justify-content:space-between; }
+  .mute { color:var(--mute); } .bad { color:#ef4444; } .warn { color:#d97706; } .ok { color:#10b981; }
+  button { font:inherit; padding:5px 10px; border-radius:7px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer; }
+  button.primary { background:#10b981; border-color:#10b981; color:#fff; }
+  button.danger { background:#ef4444; border-color:#ef4444; color:#fff; }
+  textarea, select { width:100%; font:inherit; padding:6px 8px; border-radius:7px; border:1px solid var(--line); background:var(--card); color:var(--fg); resize:vertical; }
+  textarea { font-family:ui-monospace,Consolas,monospace; font-size:12px; }
+  ul { margin:4px 0 0; padding:0; list-style:none; }
+  li { padding:3px 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pausebox { background:#fef3c7; color:#92400e; border-radius:8px; padding:8px 10px; margin-bottom:8px; }
+  @media (prefers-color-scheme: dark) { .pausebox { background:#422006; color:#fcd34d; } }
+  details summary { cursor:pointer; color:var(--mute); }
+  .msg { min-height:1.2em; margin-top:6px; font-size:12px; }
+</style>
+</head>
+<body>
+<header><span class="dot" id="dot"></span><b>mintcli Chrome Bridge</b><small id="ver"></small></header>
+
+<section>
+  <div id="pausebox" class="pausebox" hidden>已暂停：agent 现在不能操作这个浏览器。<button id="resume" style="margin-left:6px">恢复</button></div>
+  <div class="row"><div><div id="status">…</div><div class="mute" id="host"></div></div><button id="toggle"></button></div>
+  <div class="msg bad" id="err"></div>
+</section>
+
+<section>
+  <h4>正在被操作的标签页</h4>
+  <div id="notabs" class="mute">没有</div>
+  <ul id="tabs"></ul>
+  <div class="row" style="margin-top:8px"><button id="pause" class="danger">立即暂停</button><button id="detach">断开全部标签页</button></div>
+</section>
+
+<section>
+  <h4>允许范围</h4>
+  <select id="scope">
+    <option value="all">所有标签页（无痕窗口除外）</option>
+    <option value="owned">仅 agent 自己打开的标签页</option>
+  </select>
+  <div style="margin-top:8px" class="mute">禁止访问的网站（每行一个域名，含子域名）</div>
+  <textarea id="blocked" rows="3" placeholder="例如&#10;mybank.com&#10;mail.google.com"></textarea>
+  <div class="row" style="margin-top:6px"><span class="msg ok" id="optmsg"></span><button id="saveopt">保存</button></div>
+</section>
+
+<section>
+  <details id="codebox">
+    <summary>更换连接码</summary>
+    <textarea id="code" rows="3" placeholder="mcb1:…（在 mintcli 的「我的 Chrome」插件页复制）" style="margin-top:6px"></textarea>
+    <div class="row" style="margin-top:6px"><span class="msg" id="codemsg"></span><button id="savecode" class="primary">保存并连接</button></div>
+  </details>
+</section>
+<script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+#!/bin/bash
+# cf-fetch: open a URL through CloakBrowser (Cloudflare bypass). Controlled by the mintcli plugin
+# "CF 穿透 · CloakBrowser" (switch + license key). One browser at a time (free plan): shares
+# /run/cloakbrowser.lock with the HLTV relay.
+#   cf-fetch https://example.com                    -> JSON (title, status, ok)
+#   cf-fetch URL --html out.html --screenshot s.png --text --wait-for "marker" --timeout 60
+set -euo pipefail
+MINT=/var/lib/mintcli/.mintcli
+eval "$(/usr/bin/python3 - "$MINT" <<'EOF'
+import json,sys,shlex
+m=sys.argv[1]
+def rd(p):
+ try:return json.load(open(p))
+ except Exception:return {}
+on=(rd(m+'/plugins.json').get('cloakbrowser') or {}).get('enabled') is not False
+c=rd(m+'/plugin-data/cloakbrowser/config.json')
+print('ON=%s'%('1' if on and c.get('generalFetch') is not False else '0'))
+print('KEY=%s'%shlex.quote(str(c.get('licenseKey') or '').strip()))
+EOF
+)"
+if [ "$ON" != 1 ]; then echo '{"ok":false,"error":"CF 穿透插件已关闭（mintcli 设置 → 插件）"}'; exit 3; fi
+export HOME=/root CLOAKBROWSER_AUTO_UPDATE=false CLOAKBROWSER_SUPPRESS_FONT_WARNING=1
+[ -n "$KEY" ] && export CLOAKBROWSER_LICENSE_KEY="$KEY"
+exec /usr/bin/flock -w 300 /run/cloakbrowser.lock /home/ubuntu/cloakbrowser/venv/bin/python -u /home/ubuntu/cloakbrowser/cf-fetch.py "$@"
