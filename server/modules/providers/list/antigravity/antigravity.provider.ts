@@ -509,7 +509,10 @@ const runtime: IProviderRuntime = {
             env: Object.entries(envMap).map(([k, v]) => ({ name: k, value: v })),
           });
           claude[name] = { type: 'stdio', command: def.command, args, env: envMap };
-          if (options.orchestratorAutoAllow === true && name === 'mintcli_orchestrator') {
+          if (
+            (options.orchestratorAutoAllow === true && name === 'mintcli_orchestrator')
+            || (options.browserUseAutoAllow === true && name === 'mintcli-browser')
+          ) {
             allowedTools.push(`mcp__${name}__*`);
           }
         }

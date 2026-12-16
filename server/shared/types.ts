@@ -1482,9 +1482,11 @@ export type FileTreeServices = {
   }>;
   createWorkspaceFolder(folderPath: string): Promise<{ success: true; path: string }>;
   readTextFile(projectId: string, filePath: string): Promise<{ content: string; path: string }>;
-  /** Authorized filesystem target for range delivery. Keep its absolute path on the server. */
-  resolveContentFile(projectId: string, filePath: string): Promise<{ filePath: string; contentType: string }>;
   openFile(projectId: string, filePath: string): Promise<{ contentType: string; stream: Readable }>;
+  resolveContentFile?(
+    projectId: string,
+    filePath: string,
+  ): Promise<{ contentType: string; filePath: string; size: number; mtimeMs: number }>;
   saveTextFile(projectId: string, filePath: string, content: string): Promise<{
     success: true;
     path: string;

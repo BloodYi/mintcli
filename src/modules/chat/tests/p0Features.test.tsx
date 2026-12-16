@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, it, vi } from 'vitest';
 
+import MultiModelLaunchPopover from '@/modules/chat/composer/MultiModelLaunchPopover';
 import PromptStashControl from '@/modules/chat/composer/PromptStashControl';
 import ReviewCommentsBar from '@/modules/chat/composer/ReviewCommentsBar';
 import {
@@ -117,5 +118,26 @@ describe('P0-5: Prompt Stash store & control', () => {
       JSON.parse(window.localStorage.getItem('mintcli:prompt-stash:v1') || '[]')[0]?.id,
     );
     assert.equal(remaining?.prompt, 'Quick urgent question');
+  });
+});
+
+describe('Composer popovers portal outside overflow-hidden containers', () => {
+  it('portals MultiModelLaunchPopover to document.body so PromptInput overflow-hidden cannot clip it', () => {
+    const { container } = render(
+      <div className="overflow-hidden">
+        <MultiModelLaunchPopover
+          projectPath="/tmp/demo"
+          currentInput="Compare implementations"
+        />
+      </div>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '多模型并行发车' }));
+
+    const dialog = screen.getByRole('dialog', { name: '多模型并行发车' });
+    assert.equal(dialog.parentElement, document.body);
+    assert.equal(container.contains(dialog), false);
+    assert.ok(screen.getByText('每个模型分配独立 Git Worktree'));
+    assert.ok(screen.getByRole('button', { name: /同时启动 2 个引擎/ }));
   });
 });

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ExternalLink, GitBranch, KeyRound, Layers, Loader2, Rocket } from 'lucide-react';
 
 import { api } from '@/shared/api';
@@ -11,6 +12,17 @@ type MultiModelLaunchPopoverProps = {
   currentInput: string;
   onClearInput?: () => void;
   onOpenSession?: (sessionId: string) => void;
+};
+
+const POPOVER_WIDTH = 288;
+const VIEWPORT_MARGIN = 8;
+const POPOVER_GAP = 8;
+
+type PopoverAnchor = {
+  left: number;
+  bottom: number;
+  width: number;
+  maxHeight: number;
 };
 
 const PROVIDERS: Array<{ id: LLMProvider; label: string }> = [
@@ -34,7 +46,34 @@ export default function MultiModelLaunchPopover({
   const [launching, setLaunching] = useState(false);
   const [launched, setLaunched] = useState<Array<{ sessionId: string; provider: string; connectionName?: string | null; branchName: string | null }>>([]);
   const [error, setError] = useState<string | null>(null);
-  const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [anchor, setAnchor] = useState<PopoverAnchor | null>(null);
+
+  // Portalled to <body> with fixed coordinates: PromptInput uses overflow-hidden,
+  // which otherwise clips the upper portion of this popover inside the composer.
+  const updateAnchor = useCallback(() => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const width = Math.min(POPOVER_WIDTH, Math.max(200, viewportWidth - VIEWPORT_MARGIN * 2));
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(rect.left, viewportWidth - VIEWPORT_MARGIN - width));
+    const bottom = Math.max(VIEWPORT_MARGIN, viewportHeight - rect.top + POPOVER_GAP);
+    const maxHeight = Math.max(160, rect.top - POPOVER_GAP - VIEWPORT_MARGIN);
+    setAnchor({ left, bottom, width, maxHeight });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateAnchor();
+    window.addEventListener('resize', updateAnchor);
+    window.addEventListener('scroll', updateAnchor, true);
+    return () => {
+      window.removeEventListener('resize', updateAnchor);
+      window.removeEventListener('scroll', updateAnchor, true);
+    };
+  }, [open, updateAnchor]);
 
   useEffect(() => {
     if (!open) return;
@@ -66,13 +105,25 @@ export default function MultiModelLaunchPopover({
 
   useEffect(() => {
     if (!open) return;
-    const onOutside = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) {
+    const onOutside = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!triggerRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
         setOpen(false);
       }
     };
-    document.addEventListener('mousedown', onOutside);
-    return () => document.removeEventListener('mousedown', onOutside);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', onOutside);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => {
+      document.removeEventListener('pointerdown', onOutside);
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
+    };
   }, [open]);
 
   const toggleTarget = (key: string) => {
@@ -120,12 +171,18 @@ export default function MultiModelLaunchPopover({
   };
 
   return (
-    <div ref={ref} className="relative">
+    <div className="relative">
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          updateAnchor();
+          setOpen((prev) => !prev);
+        }}
         title="多模型并行发车（同时拉起多个引擎 / Worktree 并行执行当前输入）"
         aria-label="多模型并行发车"
+        aria-haspopup="dialog"
+        aria-expanded={open}
         className={`flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground ${
           open ? 'bg-primary/10 text-primary' : ''
         }`}
@@ -133,8 +190,20 @@ export default function MultiModelLaunchPopover({
         <Layers className="h-4 w-4" />
       </button>
 
-      {open && (
-        <div className="absolute bottom-9 left-0 z-50 w-72 space-y-2.5 rounded-xl border border-border bg-popover p-3 text-xs shadow-xl">
+      {open && anchor && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={popoverRef}
+          data-escape-layer
+          role="dialog"
+          aria-label="多模型并行发车"
+          style={{
+            left: anchor.left,
+            bottom: anchor.bottom,
+            width: anchor.width,
+            maxHeight: anchor.maxHeight,
+          }}
+          className="fixed z-[100] space-y-2.5 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-xl"
+        >
           <div className="font-semibold text-foreground">多模型并行发车</div>
           <p className="text-[11px] text-muted-foreground">
             勾选多个引擎，一次性把当前输入框里的 Prompt 分发到多个独立会话并行跑。
@@ -242,7 +311,8 @@ export default function MultiModelLaunchPopover({
               ))}
             </div>
           )}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

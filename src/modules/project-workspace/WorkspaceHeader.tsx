@@ -1,4 +1,4 @@
-import { ListChecks, ChevronDown, ChevronLeft, ChevronRight, Search, SlidersHorizontal, SquarePen } from 'lucide-react';
+import { ListChecks, ChevronDown, ChevronLeft, ChevronRight, Search, SlidersHorizontal, Sparkles, SquarePen } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -14,6 +14,9 @@ import ProjectPortsAndScriptsPopover from '@/modules/project-workspace/ProjectPo
 import HostResourcesPopover from '@/modules/project-workspace/HostResourcesPopover';
 
 const WorkspaceCenter = lazy(() => import('@/modules/project-workspace/WorkspaceCenter'));
+const DotAssistantDrawer = lazy(async () => ({
+  default: (await import('@/modules/chatgpt-dots')).DotAssistantDrawer,
+}));
 
 type WorkspaceHeaderProps = {
   onNotifications?: () => void;
@@ -69,6 +72,46 @@ export default function WorkspaceHeader({
   const { t } = useTranslation();
   // The center only loads on demand, including on mobile.
   const [center, setCenter] = useState(false);
+  const [dotOpen, setDotOpen] = useState(false);
+
+  useEffect(() => {
+    const handleOpenDot = () => setDotOpen(true);
+    window.addEventListener('mintcli:open-dot-assistant', handleOpenDot);
+    return () => window.removeEventListener('mintcli:open-dot-assistant', handleOpenDot);
+  }, []);
+
+  const dotButton = (
+    <>
+      <button
+        type="button"
+        aria-label="打开 Dot 控制助手"
+        title="Dot（GPT 项目控制助手）"
+        onClick={() => setDotOpen((prev) => !prev)}
+        className={cn(
+          'flex shrink-0 items-center justify-center rounded-full border transition-all active:scale-95',
+          isMobile
+            ? 'h-9 w-9 border-emerald-500/40 bg-emerald-500/10 text-emerald-600 shadow-sm backdrop-blur-md hover:bg-emerald-500/20 dark:text-emerald-300'
+            : 'h-8 gap-1.5 border-emerald-500/40 bg-emerald-500/10 px-2.5 text-xs font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300',
+          dotOpen && 'ring-2 ring-emerald-500/40',
+        )}
+      >
+        <Sparkles className={isMobile ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
+        {!isMobile && <span>Dot</span>}
+      </button>
+      {dotOpen && (
+        <Suspense fallback={null}>
+          <DotAssistantDrawer
+            isOpen={dotOpen}
+            isMobile={isMobile}
+            selectedProject={selectedProject}
+            selectedSession={selectedSession}
+            onClose={() => setDotOpen(false)}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+
   const centerButton = <>
     <button type="button" aria-label="任务中心" title="任务中心" onClick={() => setCenter(true)}
       className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border bg-background/90 hover:bg-accent">
@@ -147,6 +190,7 @@ export default function WorkspaceHeader({
 
     return (
       <header
+        data-mobile-floating-header={isFloatingChatHeader ? 'true' : undefined}
         className={cn(
           'z-20 flex-shrink-0 px-3 transition-colors',
           isFloatingChatHeader
@@ -233,8 +277,9 @@ export default function WorkspaceHeader({
             </div>
           )}
 
-          {/* Right: New Chat + Workspace & Tools Menu trigger */}
+          {/* Right: Dot + Center + New Chat + Workspace & Tools Menu trigger */}
           <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
+            {dotButton}
             {centerButton}
             {onStartNewSession && (
               <button
@@ -288,6 +333,7 @@ export default function WorkspaceHeader({
           />
           <WorkspaceConnectionStatus />
           {centerButton}
+          {dotButton}
           {/* The account switcher only matters beside the conversation, so the slot hides on other tabs. */}
           {onDesktopAccountSlotChange && (
             <div ref={onDesktopAccountSlotChange} className={cn('min-w-0 shrink-[2] items-center', activeTab === 'chat' ? 'flex' : 'hidden')} />

@@ -7,6 +7,10 @@ import 'katex/dist/katex.min.css'
 
 // Initialize i18n
 import '@/modules/i18n'
+import { registerMintcliWebMcp } from '@/modules/chatgpt-dots'
+
+// Register WebMCP Site Tools when running inside a modelContext-capable browser (e.g. ChatGPT Dots)
+registerMintcliWebMcp()
 
 // React Scan is a render-diagnostics overlay, and an expensive one: measured on
 // this app it roughly halves the dev frame rate, adds ~14 MB of heap and injects

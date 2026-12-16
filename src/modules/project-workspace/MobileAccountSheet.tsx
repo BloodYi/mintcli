@@ -24,6 +24,7 @@ export default function MobileAccountSheet({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        data-mobile-sheet="true"
         wrapperClassName="items-end p-0"
         animationClassName="animate-bottom-sheet-content-show"
         className="flex max-h-[84dvh] w-full max-w-none flex-col overflow-hidden rounded-b-none rounded-t-[26px] border-x-0 border-b-0 border-t border-border/70 bg-background/[0.98] p-0 shadow-2xl"

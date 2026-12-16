@@ -38,6 +38,7 @@ const readNumber = (value: unknown): number | undefined =>
 // Entries registered before the rename pass CLOUDCLI_* names; both are accepted.
 const apiUrl = (process.env.MINTCLI_BROWSER_USE_API_URL || process.env.CLOUDCLI_BROWSER_USE_API_URL || 'http://127.0.0.1:3001/api/browser-use-mcp').replace(/\/$/, '');
 const apiToken = process.env.MINTCLI_BROWSER_USE_MCP_TOKEN || process.env.CLOUDCLI_BROWSER_USE_MCP_TOKEN || '';
+const chatSessionId = (process.env.MINTCLI_BROWSER_USE_CHAT_SESSION_ID || '').trim();
 const API_TIMEOUT_MS = Number.parseInt(process.env.MINTCLI_BROWSER_USE_API_TIMEOUT_MS || process.env.CLOUDCLI_BROWSER_USE_API_TIMEOUT_MS || '60000', 10);
 
 async function callBrowserUseApi(toolName: string, input: Record<string, unknown>) {
@@ -45,12 +46,17 @@ async function callBrowserUseApi(toolName: string, input: Record<string, unknown
     throw new Error('MINTCLI_BROWSER_USE_MCP_TOKEN is not configured.');
   }
 
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${apiToken}`,
+    'Content-Type': 'application/json',
+  };
+  if (chatSessionId) {
+    headers['x-browser-use-chat-session-id'] = chatSessionId;
+  }
+
   const response = await fetch(`${apiUrl}/tools/${encodeURIComponent(toolName)}`, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiToken}`,
-      'Content-Type': 'application/json',
-    },
+    headers,
     body: JSON.stringify(input),
     signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });

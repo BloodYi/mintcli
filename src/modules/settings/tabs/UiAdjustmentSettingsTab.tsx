@@ -1,5 +1,6 @@
 import { RotateCcw } from 'lucide-react';
 
+import { cn } from '@/shared/utils';
 import SettingsCard from '@/modules/settings/SettingsCard';
 import SettingsRow from '@/modules/settings/SettingsRow';
 import SettingsSection from '@/modules/settings/SettingsSection';
@@ -11,11 +12,14 @@ import {
   useSidebarWidth,
 } from '@/shared/hooks/useSidebarWidth';
 import {
+  UI_FONT_SCALE_OPTIONS,
+  UI_FONT_WEIGHT_OPTIONS,
   useUiAppearance,
   type UiChatWidth,
   type UiCornerRadius,
   type UiDensity,
   type UiFontScale,
+  type UiFontWeight,
   type UiQuotaWidgetMode,
   type UiRightDrawerWidth,
 } from '@/shared/hooks/useUiAppearance';
@@ -33,7 +37,11 @@ function SegmentedChoice<T extends string>({
 }) {
   return (
     <div
-      className="inline-flex flex-wrap rounded-lg border border-border bg-card p-0.5"
+      className={cn(
+        'flex flex-wrap rounded-lg border border-border bg-card p-0.5',
+        options.length === 3 && 'grid grid-cols-3 sm:flex',
+        options.length === 4 && 'grid grid-cols-2 sm:flex',
+      )}
       role="group"
       aria-label={ariaLabel}
     >
@@ -43,7 +51,10 @@ function SegmentedChoice<T extends string>({
           type="button"
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
-          className="rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-pressed:bg-primary/15 aria-pressed:text-primary"
+          className={cn(
+            'min-h-10 flex-auto text-balance break-keep rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground aria-pressed:bg-primary/15 aria-pressed:text-primary',
+            options.length === 3 && 'px-0.5 sm:px-2',
+          )}
         >
           {option.label}
         </button>
@@ -99,6 +110,7 @@ export default function UiAdjustmentSettingsTab() {
       <SettingsSection title="工作区布局（PC / 宽屏适配）">
         <SettingsCard divided>
           <SettingsRow
+            wideControl
             label="对话内容最大宽度"
             description="控制聊天记录与输入框的居中阅读宽度，宽屏显示器推荐「宽屏」或「铺满」。"
           >
@@ -116,6 +128,7 @@ export default function UiAdjustmentSettingsTab() {
           </SettingsRow>
 
           <SettingsRow
+            wideControl
             label={`左侧边栏宽度（${sidebarWidth}px）`}
             description={`拖动实时调整桌面端项目侧边栏宽度（默认 ${SIDEBAR_WIDTH_DEFAULT}px）。`}
           >
@@ -125,10 +138,10 @@ export default function UiAdjustmentSettingsTab() {
                 aria-label="左侧边栏宽度"
                 min={SIDEBAR_WIDTH_MIN}
                 max={Math.min(SIDEBAR_WIDTH_MAX, 480)}
-                step={8}
+                step={1}
                 value={Math.min(480, sidebarWidth)}
                 onChange={(event) => setSidebarWidth(Number(event.target.value), true)}
-                className="h-1.5 flex-1 cursor-pointer accent-primary"
+                className="h-1.5 min-w-0 flex-1 cursor-pointer accent-primary"
               />
               <button
                 type="button"
@@ -141,6 +154,7 @@ export default function UiAdjustmentSettingsTab() {
           </SettingsRow>
 
           <SettingsRow
+            wideControl
             label="右侧辅助抽屉宽度"
             description="控制侧聊窗口与子代理中心在 PC 端展开时的默认宽度。"
           >
@@ -157,6 +171,7 @@ export default function UiAdjustmentSettingsTab() {
           </SettingsRow>
 
           <SettingsRow
+            wideControl
             label="浮动账号额度卡片"
             description="选择桌面端对话右上角额度块的默认行为，可彻底收折或隐藏以获得更清爽视野。"
           >
@@ -178,23 +193,33 @@ export default function UiAdjustmentSettingsTab() {
       <SettingsSection title="排版与视觉密度">
         <SettingsCard divided>
           <SettingsRow
+            wideControl
             label="界面字体缩放"
-            description="统一缩放文字、代码块与控件比例，适配高分屏或远距阅读。"
+            description="统一缩放聊天正文、代码块与界面文字比例，适配高分屏或远距阅读。"
           >
             <SegmentedChoice<UiFontScale>
               ariaLabel="界面字体缩放"
               value={settings.fontScale}
               onChange={(value) => update('fontScale', value)}
-              options={[
-                { value: 'sm', label: '92%' },
-                { value: 'md', label: '100%' },
-                { value: 'lg', label: '106%' },
-                { value: 'xl', label: '112%' },
-              ]}
+              options={UI_FONT_SCALE_OPTIONS}
             />
           </SettingsRow>
 
           <SettingsRow
+            wideControl
+            label="字体加粗"
+            description="提高聊天正文与界面文字粗细，在动态壁纸或高分屏下更清晰易读。"
+          >
+            <SegmentedChoice<UiFontWeight>
+              ariaLabel="字体加粗"
+              value={settings.fontWeight}
+              onChange={(value) => update('fontWeight', value)}
+              options={UI_FONT_WEIGHT_OPTIONS}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            wideControl
             label="界面间距密度"
             description="调节消息行距与列表紧凑度，一屏查看更多上下文或保留更舒展留白。"
           >
@@ -211,6 +236,7 @@ export default function UiAdjustmentSettingsTab() {
           </SettingsRow>
 
           <SettingsRow
+            wideControl
             label="组件圆角风格"
             description="统一调整卡片、按钮与输入框的圆角半径。"
           >

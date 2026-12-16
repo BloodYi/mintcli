@@ -113,8 +113,9 @@ export async function openStoredAttachmentAsset(filename: string) {
     return { status: 'invalid' as const };
   }
 
+  let stats;
   try {
-    const stats = await fs.lstat(resolved);
+    stats = await fs.lstat(resolved);
     if (!stats.isFile()) {
       return { status: 'missing' as const };
     }
@@ -125,8 +126,10 @@ export async function openStoredAttachmentAsset(filename: string) {
   return {
     status: 'found' as const,
     filePath: resolved,
+    size: stats.size,
+    mtimeMs: stats.mtime.getTime(),
     // mime-db can map .mp4 to application/mp4; chat uploads are video files.
-    contentType: path.extname(resolved).toLowerCase() === '.mp4'
+    contentType: ['.mp4', '.m4v'].includes(path.extname(resolved).toLowerCase())
       ? 'video/mp4'
       : mime.lookup(resolved) || 'application/octet-stream',
   };

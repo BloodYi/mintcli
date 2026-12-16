@@ -232,6 +232,8 @@ export function useChatRealtimeHandlers({
         case 'scheduled_messages_changed':
         // Owned by TurnDiffsView in GitPanel. Not a transcript row.
         case 'turn_diff_ready':
+        // Owned by useChatBrowserSession for live browser viewport updates.
+        case 'browser_use_session_updated':
           return;
 
         default:

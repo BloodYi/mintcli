@@ -372,8 +372,52 @@ export const sessionMessagesUrl = (
     : `${base}${query({ limit, offset: offset ?? 0 })}`;
 };
 
+export type FileContentUrlOptions = {
+  download?: boolean;
+  preview?: boolean;
+  width?: number;
+};
+
+export const fileContentUrl = (
+  projectId: string,
+  filePath: string,
+  options: FileContentUrlOptions = {},
+): string =>
+  `/api/file-tree/projects/${encodeURIComponent(projectId)}/files/content${query({
+    path: filePath,
+    download: options.download ? '1' : undefined,
+    preview: options.preview ? '1' : undefined,
+    w: options.preview && options.width ? options.width : undefined,
+  })}`;
+
+export const assetImageUrl = (
+  filename: string,
+  options: { preview?: boolean; width?: number } = {},
+): string =>
+  `/api/assets/images/${encodeURIComponent(filename)}${query({
+    preview: options.preview ? '1' : undefined,
+    w: options.preview && options.width ? options.width : undefined,
+  })}`;
+
+export const assetFileUrl = (
+  storedName: string,
+  options: { download?: boolean } = {},
+): string =>
+  `/api/assets/files/${encodeURIComponent(storedName)}${query({
+    download: options.download ? '1' : undefined,
+  })}`;
+
+export const antigravityDownloadUrl = (
+  filePath: string,
+  options: { inline?: boolean } = {},
+): string =>
+  `/api/antigravity/download${query({
+    path: filePath,
+    inline: options.inline ? '1' : undefined,
+  })}`;
+
 const fileContentPath = (projectId: string, filePath: string) =>
-  `/api/file-tree/projects/${projectId}/files/content${query({ path: filePath })}`;
+  fileContentUrl(projectId, filePath);
 
 const pluginAssetPath = (pluginName: string, assetFile: string) =>
   `/api/plugins/${encodeURIComponent(pluginName)}/assets/${encodeURIComponent(assetFile)}`;
@@ -512,6 +556,7 @@ export const api = {
       return authenticatedFetch('/api/antigravity/upload', { method: 'POST', body });
     },
     download: (path: string, options: ApiRequestOptions = {}) => get('/api/antigravity/download' + query({ path }), options),
+    downloadUrl: (path: string, options?: { inline?: boolean }) => antigravityDownloadUrl(path, options),
   },
   agentConnections: {
     startOfficialLogin: (provider: 'cursor' | 'opencode' | 'antigravity', name: string) => post('/api/agent-connections/official-logins', { provider, name }),
@@ -699,11 +744,11 @@ export const api = {
   // Workspace file tree
   readFile: (projectId: string, filePath: string) =>
     get(`/api/file-tree/projects/${projectId}/file${query({ filePath })}`),
-  // Raw bytes for a workspace file. The endpoint requires the auth header, so
-  // media call sites fetch a blob through here instead of using a bare `src`.
-  // Native players cannot supply a bearer header. Only offer bare URLs where
-  // the platform authenticates the browser request without a token in the URL.
-  fileContentUrl: IS_PLATFORM ? fileContentPath : undefined,
+  // Raw bytes for a workspace file. Media elements and native browser downloads
+  // prefer `fileContentUrl` (authenticated via HttpOnly cookie with HTTP Range
+  // streaming); `readFileBlob` remains for programmatic reads and fallbacks.
+  fileContentUrl: (projectId: string, filePath: string, options?: FileContentUrlOptions) =>
+    fileContentUrl(projectId, filePath, options),
   readFileBlob: (projectId: string, filePath: string, options: ApiRequestOptions = {}) =>
     get(fileContentPath(projectId, filePath), options),
   saveFile: (projectId: string, filePath: string, content: string) =>
@@ -938,11 +983,14 @@ export const api = {
           }),
     uploadFilesWithProgress: (formData: FormData, options: UploadFilesOptions = {}) =>
       uploadFormDataWithProgress('/api/assets/files', formData, options),
-    fileUrl: IS_PLATFORM ? (name: string) => `/api/assets/files/${encodeURIComponent(name)}` : undefined,
     file: (storedName: string, options: ApiRequestOptions = {}) =>
       get(`/api/assets/files/${encodeURIComponent(storedName)}`, options),
+    fileUrl: (storedName: string, options?: { download?: boolean }) =>
+      assetFileUrl(storedName, options),
     image: (filename: string, options: ApiRequestOptions = {}) =>
       get(`/api/assets/images/${encodeURIComponent(filename)}`, options),
+    imageUrl: (filename: string, options?: { preview?: boolean; width?: number }) =>
+      assetImageUrl(filename, options),
   },
 
   // TaskMaster endpoints — all addressed by DB projectId post-migration.
@@ -1046,8 +1094,14 @@ export const api = {
     settings: () => get('/api/browser-use/settings'),
     saveSettings: (settings: unknown) => put('/api/browser-use/settings', settings),
     sessions: (signal?: AbortSignal) => get('/api/browser-use/sessions', { signal }),
-    stopSession: (sessionId: string) => post(`/api/browser-use/sessions/${sessionId}/stop`),
-    deleteSession: (sessionId: string) => del(`/api/browser-use/sessions/${sessionId}`),
+    session: (sessionId: string, signal?: AbortSignal) =>
+      get(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}`, { signal }),
+    createSession: (payload?: { profileName?: string; chatSessionId?: string | null; url?: string }) =>
+      post('/api/browser-use/sessions', payload ?? {}),
+    refreshSession: (sessionId: string) =>
+      post(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}/refresh`),
+    stopSession: (sessionId: string) => post(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}/stop`),
+    deleteSession: (sessionId: string) => del(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}`),
     installRuntime: () => post('/api/browser-use/runtime/install'),
     setControl: (sessionId: string, mode: 'agent' | 'user') =>
       post(`/api/browser-use/sessions/${encodeURIComponent(sessionId)}/control`, { mode }),
@@ -1219,10 +1273,83 @@ export const api = {
   },
 
   externalMcp: {
+    listProjects: () => get('/api/external-mcp/projects'),
+    listProviders: () => get('/api/external-mcp/providers'),
+    listThreads: (params?: { projectPath?: string; limit?: number }) => {
+      const qs = new URLSearchParams();
+      if (params?.projectPath) qs.set('projectPath', params.projectPath);
+      if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      return get(`/api/external-mcp/threads${suffix}`);
+    },
+    startThread: (payload: {
+      projectPath: string;
+      prompt?: string;
+      provider?: string;
+      model?: string;
+      title?: string;
+      permissionMode?: string;
+      wait?: boolean;
+      timeoutSec?: number;
+    }) => post('/api/external-mcp/threads/start', payload),
+    sendMessage: (
+      sessionId: string,
+      payload: { prompt: string; permissionMode?: string; wait?: boolean; timeoutSec?: number },
+    ) => post(`/api/external-mcp/threads/${encodeURIComponent(sessionId)}/send`, payload),
+    getThreadStatus: (sessionId: string) =>
+      get(`/api/external-mcp/threads/${encodeURIComponent(sessionId)}/status`),
+    getThreadMessages: (sessionId: string, params?: { limit?: number; offset?: number }) => {
+      const qs = new URLSearchParams();
+      if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+      if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      return get(`/api/external-mcp/threads/${encodeURIComponent(sessionId)}/messages${suffix}`);
+    },
+    abortThread: (sessionId: string) =>
+      post(`/api/external-mcp/threads/${encodeURIComponent(sessionId)}/abort`, {}),
+    listApprovals: (sessionId?: string) =>
+      sessionId
+        ? get(`/api/external-mcp/threads/${encodeURIComponent(sessionId)}/approvals`)
+        : get('/api/external-mcp/approvals'),
+    resolveApproval: (
+      requestId: string,
+      payload: {
+        sessionId?: string;
+        allow: boolean;
+        message?: string;
+        answers?: Record<string, string>;
+        answerText?: string;
+      },
+    ) => post(`/api/external-mcp/approvals/${encodeURIComponent(requestId)}/resolve`, payload),
     listWebhooks: () => get('/api/external-mcp/webhooks'),
     registerWebhook: (payload: { url: string; events?: string[]; secret?: string }) =>
       post('/api/external-mcp/webhooks', payload),
     deleteWebhook: (id: string) => del(`/api/external-mcp/webhooks/${encodeURIComponent(id)}`),
+    oauth: {
+      status: () => get('/api/external-mcp/oauth/status'),
+      updateConfig: (payload: Record<string, unknown>) => put('/api/external-mcp/oauth/config', payload),
+      authorizePreview: (queryString: string) => {
+        const cleaned = queryString.startsWith('?') ? queryString : (queryString ? `?${queryString}` : '');
+        return get(`/api/external-mcp/oauth/authorize-preview${cleaned}`);
+      },
+      authorizeDecision: (payload: Record<string, unknown>) =>
+        post('/api/external-mcp/oauth/authorize-decision', payload),
+      revokeToken: (id: string) => del(`/api/external-mcp/oauth/tokens/${encodeURIComponent(id)}`),
+      revokeAllTokens: () => post('/api/external-mcp/oauth/tokens/revoke-all', {}),
+      selfCheck: () => post('/api/external-mcp/oauth/self-check', {}),
+    },
+    dotAssistant: {
+      state: () => get('/api/external-mcp/dot-assistant/state'),
+      models: (connectionId?: string) => {
+        const suffix = connectionId ? `?connectionId=${encodeURIComponent(connectionId)}` : '';
+        return get(`/api/external-mcp/dot-assistant/models${suffix}`);
+      },
+      updateConfig: (payload: Record<string, unknown>) => put('/api/external-mcp/dot-assistant/config', payload),
+      clear: () => post('/api/external-mcp/dot-assistant/clear', {}),
+      abort: () => post('/api/external-mcp/dot-assistant/abort', {}),
+      chat: (payload: Record<string, unknown>, options: ApiRequestOptions = {}) =>
+        post('/api/external-mcp/dot-assistant/chat', payload, options),
+    },
   },
 
   webhooks: {

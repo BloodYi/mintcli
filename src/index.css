@@ -118,71 +118,179 @@
     --nav-input-focus-ring: 217.2 91.2% 59.8% / 0.25;
   }
 
-  /* Bella Bilibili-style dynamic theme: Light (2025 时空旅人 #D190DF) & Dark (2026 匣中惊鸿 #99C0D7). */
+  /* Bella dynamic theme: Light (晴空星海花原 #D190DF) & Dark (匣中惊鸿星河露台 #88C0EE). */
   [data-theme-skin="bella"] {
-    --background: 276 48% 97%;
-    --foreground: 272 28% 16%;
-    --card: 278 52% 99%;
-    --popover: 276 48% 98%;
-    --primary: 332 72% 52%;
+    --background: 278 52% 97.5%;
+    --foreground: 272 30% 15%;
+    --card: 280 56% 99%;
+    --popover: 278 52% 98.5%;
+    --primary: 332 76% 54%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 284 48% 92%;
-    --muted: 280 32% 93%;
-    --muted-foreground: 274 18% 38%;
-    --accent: 286 52% 90%;
-    --border: 284 34% 84%;
-    --input: 282 32% 88%;
-    --ring: 289 55% 66%;
+    --secondary: 286 50% 93%;
+    --muted: 282 36% 93.5%;
+    --muted-foreground: 274 20% 38%;
+    --accent: 288 58% 91%;
+    --border: 284 36% 85%;
+    --input: 282 34% 89%;
+    --ring: 326 68% 64%;
   }
 
   .dark[data-theme-skin="bella"] {
-    --background: 228 14% 9%;
-    --foreground: 220 28% 95%;
-    --card: 228 18% 13%;
-    --popover: 228 18% 11.5%;
-    --primary: 340 76% 65%;
+    --background: 226 24% 8.5%;
+    --foreground: 218 32% 95%;
+    --card: 226 24% 12.5%;
+    --popover: 226 24% 11%;
+    --primary: 336 82% 68%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 224 24% 18%;
-    --muted: 226 20% 16%;
-    --muted-foreground: 215 24% 72%;
-    --accent: 205 46% 23%;
-    --border: 222 24% 22%;
-    --input: 226 20% 19%;
-    --ring: 202 44% 72%;
+    --secondary: 224 28% 18%;
+    --muted: 226 24% 15.5%;
+    --muted-foreground: 214 26% 74%;
+    --accent: 210 54% 23%;
+    --border: 220 28% 23%;
+    --input: 224 24% 19%;
+    --ring: 204 72% 70%;
   }
 
-  /* MyGO!!!!! Bilibili-style dynamic theme: Light (It's MyGO!!!!! #DAEFF8) & Dark (良辰共此曲 #695962). */
+  /* MyGO!!!!! dynamic theme: Light (晴日海滨天桥 #5CB8EE) & Dark (良辰共此曲 · 暮紫雨夜天台 #695962). */
   [data-theme-skin="mygo"] {
-    --background: 199 68% 96%;
-    --foreground: 213 38% 14%;
-    --card: 0 0% 100%;
-    --popover: 199 64% 98%;
-    --primary: 204 68% 42%;
+    --background: 201 72% 96.5%;
+    --foreground: 214 40% 14%;
+    --card: 200 60% 99.5%;
+    --popover: 200 66% 98.5%;
+    --primary: 202 76% 42%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 199 64% 91%;
-    --muted: 200 42% 92%;
+    --secondary: 200 66% 91.5%;
+    --muted: 201 44% 92.5%;
     --muted-foreground: 212 24% 36%;
-    --accent: 196 72% 88%;
-    --border: 201 44% 83%;
-    --input: 200 40% 87%;
-    --ring: 186 92% 42%;
+    --accent: 196 76% 88.5%;
+    --border: 201 46% 83%;
+    --input: 200 42% 87%;
+    --ring: 194 92% 46%;
   }
 
-  /* Dark follows the 良辰共此曲 artwork: mauve key color #695962 over warm ink, not B 站蓝. */
+  /* Dark follows the 良辰共此曲 twilight rooftop artwork: mauve key color #695962 with warm amber-rose glow. */
   .dark[data-theme-skin="mygo"] {
-    --background: 326 9% 9%;
-    --foreground: 24 22% 93%;
-    --card: 326 9% 12.5%;
-    --popover: 326 10% 11%;
-    --primary: 334 34% 72%;
-    --primary-foreground: 326 24% 10%;
-    --secondary: 326 8% 18%;
-    --muted: 326 7% 16%;
-    --muted-foreground: 24 10% 70%;
-    --accent: 326 8% 25%;
-    --border: 326 8% 22%;
-    --input: 326 8% 19%;
-    --ring: 330 20% 62%;
+    --background: 326 12% 8.5%;
+    --foreground: 26 26% 94%;
+    --card: 326 12% 12.5%;
+    --popover: 326 13% 11%;
+    --primary: 342 42% 72%;
+    --primary-foreground: 326 26% 10%;
+    --secondary: 326 10% 18%;
+    --muted: 326 9% 16%;
+    --muted-foreground: 24 14% 72%;
+    --accent: 332 14% 24%;
+    --border: 326 11% 23%;
+    --input: 326 10% 19%;
+    --ring: 22 52% 68%;
+  }
+
+  /* GBC (Girls Band Cry / Togenashi Togeari) dynamic theme: Light (多摩川夏日晴桥) & Dark (川崎夜雨星河堤岸). */
+  [data-theme-skin="gbc"] {
+    --background: 198 52% 97%;
+    --foreground: 218 32% 14%;
+    --card: 196 58% 99.5%;
+    --popover: 198 54% 98.5%;
+    --primary: 352 78% 50%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 198 48% 92%;
+    --muted: 198 34% 93%;
+    --muted-foreground: 214 20% 36%;
+    --accent: 350 64% 92%;
+    --border: 198 34% 84%;
+    --input: 198 32% 88%;
+    --ring: 352 76% 56%;
+  }
+
+  .dark[data-theme-skin="gbc"] {
+    --background: 228 24% 8.5%;
+    --foreground: 216 30% 95%;
+    --card: 228 24% 12.5%;
+    --popover: 228 24% 11%;
+    --primary: 350 82% 64%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 226 24% 18%;
+    --muted: 228 22% 15.5%;
+    --muted-foreground: 216 20% 73%;
+    --accent: 348 36% 22%;
+    --border: 226 24% 23%;
+    --input: 226 22% 19%;
+    --ring: 34 78% 64%;
+  }
+
+  /* Ave Mujica / AnoSoyo dynamic theme: Light (爱音与素世 · 玫瑰海湾春庭) & Dark (Ave Mujica · 满月哥特玫瑰露台). */
+  [data-theme-skin="mujica"] {
+    --background: 28 58% 97.5%;
+    --foreground: 342 24% 15%;
+    --card: 30 64% 99.5%;
+    --popover: 28 56% 98.5%;
+    --primary: 346 72% 54%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 348 48% 93%;
+    --muted: 30 38% 93%;
+    --muted-foreground: 342 16% 38%;
+    --accent: 348 56% 91%;
+    --border: 346 34% 86%;
+    --input: 346 30% 89%;
+    --ring: 346 70% 62%;
+  }
+
+  .dark[data-theme-skin="mujica"] {
+    --background: 248 24% 8.5%;
+    --foreground: 236 28% 95%;
+    --card: 248 24% 12.5%;
+    --popover: 248 25% 11%;
+    --primary: 344 74% 62%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 246 24% 18%;
+    --muted: 248 22% 15.5%;
+    --muted-foreground: 236 20% 73%;
+    --accent: 342 34% 22%;
+    --border: 246 24% 23%;
+    --input: 246 22% 19%;
+    --ring: 216 68% 72%;
+  }
+
+  /* Oregairu · Tides. Clear morning blue and harbour blue-hour. */
+  [data-theme-skin="oregairu"] {
+    --background: 198 48% 97%;
+    --foreground: 213 37% 15%;
+    --card: 200 56% 99%;
+    --popover: 200 50% 99%;
+    --primary: 197 76% 32%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 194 40% 92%;
+    --muted: 199 32% 93%;
+    --muted-foreground: 213 20% 35%;
+    --accent: 347 64% 93%;
+    --border: 200 32% 82%;
+    --input: 201 33% 86%;
+    --ring: 195 64% 41%;
+  }
+
+  .dark[data-theme-skin="oregairu"] {
+    --background: 227 43% 9%;
+    --foreground: 213 35% 96%;
+    --card: 224 39% 13%;
+    --popover: 225 38% 12%;
+    --primary: 34 93% 75%;
+    --primary-foreground: 222 48% 12%;
+    --secondary: 224 29% 18%;
+    --muted: 223 32% 16%;
+    --muted-foreground: 216 26% 75%;
+    --accent: 220 36% 24%;
+    --border: 224 27% 26%;
+    --input: 224 31% 22%;
+    --ring: 202 86% 74%;
+  }
+
+  /* A low-cost sky wash stays visible while the local image decodes. */
+  [data-dynamic-theme="oregairu"] [data-theme-layer="media"] {
+    background: linear-gradient(162deg, #a9d9ef, #ffe0d2 54%, hsl(var(--background)) 85%);
+  }
+
+  [data-dynamic-theme="oregairu"][data-dynamic-variant="dark"] [data-theme-layer="media"] {
+    background: linear-gradient(162deg, #233966, #684663 52%, hsl(var(--background)) 86%);
   }
 
   /* Antigravity Community Kit palettes (yuhaojie217/antigravity-community-kit, Light & Dark).
@@ -401,41 +509,246 @@
   }
 
   [data-theme-skin="bella"] ::-webkit-scrollbar-thumb,
-  [data-theme-skin="mygo"] ::-webkit-scrollbar-thumb {
+  [data-theme-skin="mygo"] ::-webkit-scrollbar-thumb,
+  [data-theme-skin="gbc"] ::-webkit-scrollbar-thumb,
+  [data-theme-skin="oregairu"] ::-webkit-scrollbar-thumb,
+  [data-theme-skin="mujica"] ::-webkit-scrollbar-thumb {
     background-color: hsl(var(--primary) / 0.35);
     border-radius: 9999px;
   }
 
   [data-theme-skin="bella"] ::-webkit-scrollbar-thumb:hover,
-  [data-theme-skin="mygo"] ::-webkit-scrollbar-thumb:hover {
+  [data-theme-skin="mygo"] ::-webkit-scrollbar-thumb:hover,
+  [data-theme-skin="gbc"] ::-webkit-scrollbar-thumb:hover,
+  [data-theme-skin="oregairu"] ::-webkit-scrollbar-thumb:hover,
+  [data-theme-skin="mujica"] ::-webkit-scrollbar-thumb:hover {
     background-color: hsl(var(--primary) / 0.6);
   }
 
   .project-workspace:has(> [data-dynamic-theme]) {
-    --theme-top-strip-height: min(20dvh, clamp(7.5rem, 36vw, 9.5rem));
-    --theme-bottom-strip-height: max(0px, calc(clamp(3rem, 4.25vw, 3.75rem) - var(--keyboard-height, 0px)));
+    --theme-top-strip-height: clamp(3.5rem, 8dvh, 4.75rem);
+    --theme-bottom-strip-height: 0px;
   }
 
-  /* Frosted theme chrome on headers, code blocks, and cards so full-page 2K/4K wallpapers never hurt coding readability. */
-  [data-theme-skin="bella"] header,
-  [data-theme-skin="mygo"] header {
-    background-color: hsl(var(--background) / 0.72);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border-bottom-color: hsl(var(--ring) / 0.28);
+  /* Full-bleed dynamic wallpaper viewport stability (prevents jump on mobile URL bar / keyboard resize). */
+  .theme-backdrop-stage {
+    height: 100vh;
+    height: 100dvh;
+    height: 100lvh;
+    min-height: 100dvh;
+  }
+
+  .theme-backdrop-media {
+    object-position: var(--theme-media-pos-desktop, center 26%);
+  }
+
+  /* Hide native mobile WebKit play button overlay if Low Power Mode defers background video autoplay. */
+  video.theme-backdrop-media::-webkit-media-controls,
+  video.theme-backdrop-media::-webkit-media-controls-start-playback-button {
+    display: none !important;
+    -webkit-appearance: none;
+  }
+
+  .theme-backdrop-veil {
+    background: var(--theme-veil-desktop);
+  }
+
+  @media (max-aspect-ratio: 115 / 100) {
+    .theme-backdrop-media {
+      object-position: var(--theme-media-pos-tablet, var(--theme-media-pos-desktop, center 26%));
+    }
+  }
+
+  @media (max-aspect-ratio: 82 / 100), (max-width: 768px) and (orientation: portrait) {
+    .theme-backdrop-media {
+      object-position: var(--theme-media-pos-portrait, var(--theme-media-pos-desktop, center 26%));
+    }
+
+    .theme-backdrop-veil {
+      background: var(--theme-veil-mobile, var(--theme-veil-desktop));
+    }
+  }
+
+  /* Frosted theme chrome on headers, sidebar, code blocks, and cards so live scenic wallpapers shine without hurting coding readability. */
+  [data-theme-skin="bella"] header:not([data-mobile-floating-header="true"]),
+  [data-theme-skin="mygo"] header:not([data-mobile-floating-header="true"]),
+  [data-theme-skin="gbc"] header:not([data-mobile-floating-header="true"]),
+  [data-theme-skin="oregairu"] header:not([data-mobile-floating-header="true"]),
+  [data-theme-skin="mujica"] header:not([data-mobile-floating-header="true"]) {
+    background-color: hsl(var(--background) / 0.68);
+    backdrop-filter: blur(18px) saturate(1.2);
+    -webkit-backdrop-filter: blur(18px) saturate(1.2);
+    border-bottom-color: hsl(var(--ring) / 0.24);
+  }
+
+  /* Mobile floating chat header stays clear with translucent glass pills instead of a heavy blurred top slab. */
+  [data-theme-skin="bella"] header[data-mobile-floating-header="true"],
+  [data-theme-skin="mygo"] header[data-mobile-floating-header="true"],
+  [data-theme-skin="gbc"] header[data-mobile-floating-header="true"],
+  [data-theme-skin="oregairu"] header[data-mobile-floating-header="true"],
+  [data-theme-skin="mujica"] header[data-mobile-floating-header="true"] {
+    background-color: transparent;
+    background-image: linear-gradient(
+      180deg,
+      hsl(var(--background) / 0.72) 0%,
+      hsl(var(--background) / 0.30) 56%,
+      transparent 100%
+    );
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  [data-theme-skin="bella"] header[data-mobile-floating-header="true"] button,
+  [data-theme-skin="mygo"] header[data-mobile-floating-header="true"] button,
+  [data-theme-skin="gbc"] header[data-mobile-floating-header="true"] button,
+  [data-theme-skin="oregairu"] header[data-mobile-floating-header="true"] button,
+  [data-theme-skin="mujica"] header[data-mobile-floating-header="true"] button,
+  [data-theme-skin="bella"] header[data-mobile-floating-header="true"] [role="button"],
+  [data-theme-skin="mygo"] header[data-mobile-floating-header="true"] [role="button"],
+  [data-theme-skin="gbc"] header[data-mobile-floating-header="true"] [role="button"],
+  [data-theme-skin="oregairu"] header[data-mobile-floating-header="true"] [role="button"],
+  [data-theme-skin="mujica"] header[data-mobile-floating-header="true"] [role="button"] {
+    background-color: hsl(var(--background) / 0.68);
+    border-color: hsl(var(--ring) / 0.28);
+    backdrop-filter: blur(16px) saturate(1.24);
+    -webkit-backdrop-filter: blur(16px) saturate(1.24);
+    box-shadow: 0 4px 16px -6px hsl(var(--background) / 0.45);
+  }
+
+  [data-theme-skin="bella"] header[data-mobile-floating-header="true"] button[aria-expanded="true"],
+  [data-theme-skin="mygo"] header[data-mobile-floating-header="true"] button[aria-expanded="true"],
+  [data-theme-skin="gbc"] header[data-mobile-floating-header="true"] button[aria-expanded="true"],
+  [data-theme-skin="oregairu"] header[data-mobile-floating-header="true"] button[aria-expanded="true"],
+  [data-theme-skin="mujica"] header[data-mobile-floating-header="true"] button[aria-expanded="true"] {
+    border-color: hsl(var(--primary) / 0.55);
+  }
+
+  [data-theme-skin="bella"] aside,
+  [data-theme-skin="mygo"] aside,
+  [data-theme-skin="gbc"] aside,
+  [data-theme-skin="oregairu"] aside,
+  [data-theme-skin="mujica"] aside {
+    backdrop-filter: blur(14px) saturate(1.12);
+    -webkit-backdrop-filter: blur(14px) saturate(1.12);
+  }
+
+  /* Mobile sidebar drawer & bottom sheets harmonize with live themes via soft frosted glass. */
+  :root[data-theme-skin="bella"]:has([data-dynamic-theme]) [data-mobile-sidebar-drawer="true"],
+  :root[data-theme-skin="mygo"]:has([data-dynamic-theme]) [data-mobile-sidebar-drawer="true"],
+  :root[data-theme-skin="gbc"]:has([data-dynamic-theme]) [data-mobile-sidebar-drawer="true"],
+  :root[data-theme-skin="oregairu"]:has([data-dynamic-theme]) [data-mobile-sidebar-drawer="true"],
+  :root[data-theme-skin="mujica"]:has([data-dynamic-theme]) [data-mobile-sidebar-drawer="true"] {
+    background-color: hsl(var(--card) / 0.88);
+    border-right-color: hsl(var(--ring) / 0.24);
+    backdrop-filter: blur(20px) saturate(1.22);
+    -webkit-backdrop-filter: blur(20px) saturate(1.22);
+  }
+
+  :root[data-theme-skin="bella"]:has([data-dynamic-theme]) [data-mobile-sheet="true"],
+  :root[data-theme-skin="mygo"]:has([data-dynamic-theme]) [data-mobile-sheet="true"],
+  :root[data-theme-skin="gbc"]:has([data-dynamic-theme]) [data-mobile-sheet="true"],
+  :root[data-theme-skin="oregairu"]:has([data-dynamic-theme]) [data-mobile-sheet="true"],
+  :root[data-theme-skin="mujica"]:has([data-dynamic-theme]) [data-mobile-sheet="true"] {
+    background-color: hsl(var(--background) / 0.88);
+    border-top-color: hsl(var(--ring) / 0.28);
+    backdrop-filter: blur(22px) saturate(1.24);
+    -webkit-backdrop-filter: blur(22px) saturate(1.24);
   }
 
   [data-theme-skin="bella"] pre,
-  [data-theme-skin="mygo"] pre {
-    background-color: hsl(var(--card) / 0.92);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border: 1px solid hsl(var(--border) / 0.75);
+  [data-theme-skin="mygo"] pre,
+  [data-theme-skin="gbc"] pre,
+  [data-theme-skin="oregairu"] pre,
+  [data-theme-skin="mujica"] pre {
+    background-color: hsl(var(--card) / 0.88);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid hsl(var(--border) / 0.72);
+    box-shadow: 0 4px 20px -8px hsl(var(--ring) / 0.16);
   }
 
   [data-theme-skin="bella"] .prose,
-  [data-theme-skin="mygo"] .prose {
-    text-shadow: 0 0 12px hsl(var(--background) / 0.55);
+  [data-theme-skin="mygo"] .prose,
+  [data-theme-skin="gbc"] .prose,
+  [data-theme-skin="oregairu"] .prose,
+  [data-theme-skin="mujica"] .prose {
+    text-shadow: 0 1px 12px hsl(var(--background) / 0.65), 0 0 2px hsl(var(--background) / 0.5);
+  }
+
+  /* Only apply frosted glass enhancement to message bubbles when the user explicitly enables message bubbles. */
+  html[data-message-bubbles="true"] .project-workspace:has(> [data-dynamic-theme]) .chat-messages-pane [data-chat-bubble] {
+    border-color: hsl(var(--ring) / 0.22);
+    background-color: hsl(var(--card) / 0.78);
+    backdrop-filter: blur(16px) saturate(1.18);
+    -webkit-backdrop-filter: blur(16px) saturate(1.18);
+  }
+
+  /* Mobile dynamic-theme UI surfaces: crisp frosted readability over dedicated 9:16 portrait artwork. */
+  @media (max-width: 768px) {
+    .project-workspace:has(> [data-dynamic-theme]) .chat-composer-shell {
+      background-image: linear-gradient(
+        to top,
+        hsl(var(--background) / 0.84) 0%,
+        hsl(var(--background) / 0.46) 58%,
+        transparent 100%
+      );
+    }
+
+    .project-workspace:has(> [data-dynamic-theme]) [data-slot="prompt-input"] {
+      background-color: hsl(var(--card) / 0.80);
+      border-color: hsl(var(--ring) / 0.30);
+      backdrop-filter: blur(18px) saturate(1.22);
+      -webkit-backdrop-filter: blur(18px) saturate(1.22);
+      box-shadow: 0 8px 28px -10px hsl(var(--background) / 0.55);
+    }
+
+    .project-workspace:has(> [data-dynamic-theme]) [data-slot="prompt-input"]:focus-within {
+      background-color: hsl(var(--card) / 0.90);
+      border-color: hsl(var(--primary) / 0.48);
+    }
+
+    .project-workspace:has(> [data-dynamic-theme]) [data-chat-empty-card="true"] {
+      background-color: hsl(var(--card) / 0.78);
+      border-color: hsl(var(--ring) / 0.30);
+      backdrop-filter: blur(18px) saturate(1.22);
+      -webkit-backdrop-filter: blur(18px) saturate(1.22);
+    }
+  }
+
+  /* On portrait phones with an active dynamic theme, dock a compact empty-chat prompt lower so the upper portrait stays unobstructed even on 667-700px tall screens. */
+  @media (max-width: 768px) and (orientation: portrait) {
+    .project-workspace:has(> [data-dynamic-theme]) [data-chat-empty-state="true"] {
+      align-items: flex-end;
+      padding-bottom: 0.75rem;
+    }
+
+    .project-workspace:has(> [data-dynamic-theme]) [data-chat-empty-badge="true"] {
+      display: none;
+    }
+
+    .project-workspace:has(> [data-dynamic-theme]) [data-chat-empty-heading="true"] {
+      margin-bottom: 0.75rem;
+    }
+
+    .project-workspace:has(> [data-dynamic-theme]) [data-chat-empty-state="true"] h2,
+    .project-workspace:has(> [data-dynamic-theme]) [data-chat-empty-state="true"] p {
+      text-shadow: 0 1px 14px hsl(var(--background) / 0.9), 0 0 3px hsl(var(--background) / 0.85);
+    }
+  }
+
+  @media (max-width: 768px) and (max-height: 740px) and (orientation: portrait) {
+    .project-workspace:has(> [data-dynamic-theme]) [data-chat-empty-state="true"] {
+      padding-bottom: 0.35rem;
+    }
+
+    .project-workspace:has(> [data-dynamic-theme]) [data-chat-empty-heading="true"] {
+      margin-bottom: 0.45rem;
+    }
+
+    .project-workspace:has(> [data-dynamic-theme]) [data-chat-empty-heading="true"] p,
+    .project-workspace:has(> [data-dynamic-theme]) [data-chat-empty-state="true"] > div > p {
+      display: none;
+    }
   }
 
   @keyframes theme-banner-drift {
@@ -542,8 +855,8 @@
     overflow: hidden;
   }
 
-  /* Adjust fixed inset positioning in PWA mode */
-  body.pwa-mode .fixed.inset-0 {
+  /* Adjust fixed inset positioning in PWA mode (keep full-bleed wallpaper extending behind status bar) */
+  body.pwa-mode .fixed.inset-0:not(.theme-backdrop-stage) {
     top: var(--header-total-padding);
     left: var(--safe-area-inset-left);
     right: var(--safe-area-inset-right);
@@ -604,7 +917,7 @@
     }
   }
 
-  /* User-configurable UI Appearance adjustments (Settings -> UI 调整) */
+  /* User-configurable UI Appearance adjustments (Settings -> 外观 / UI 调整) */
   html {
     font-size: var(--mint-ui-font-size, 100%);
   }
@@ -1496,6 +1809,49 @@
   .account-scroll::-webkit-scrollbar-thumb:hover {
     background-color: hsl(var(--muted-foreground) / 0.42);
   }
+}
+
+/* Global user-selected font weight overrides — unlayered so they take precedence over Tailwind prose & utility font-normal. */
+html[data-ui-font-weight="medium"] body,
+html[data-ui-font-weight="medium"] .chat-messages-pane,
+html[data-ui-font-weight="medium"] .chat-message,
+html[data-ui-font-weight="medium"] .prose,
+html[data-ui-font-weight="medium"] .prose :where(p, li, td, blockquote, dd, a),
+html[data-ui-font-weight="medium"] .font-normal,
+html[data-ui-font-weight="medium"] textarea,
+html[data-ui-font-weight="medium"] input,
+html[data-ui-font-weight="medium"] select {
+  font-weight: 600;
+}
+
+html[data-ui-font-weight="medium"] .prose :where(code, pre),
+html[data-ui-font-weight="medium"] .cm-content {
+  font-weight: 500;
+}
+
+html[data-ui-font-weight="medium"] .prose :where(strong, b, th, h1, h2, h3, h4) {
+  font-weight: 800;
+}
+
+html[data-ui-font-weight="bold"] body,
+html[data-ui-font-weight="bold"] .chat-messages-pane,
+html[data-ui-font-weight="bold"] .chat-message,
+html[data-ui-font-weight="bold"] .prose,
+html[data-ui-font-weight="bold"] .prose :where(p, li, td, blockquote, dd, a),
+html[data-ui-font-weight="bold"] .font-normal,
+html[data-ui-font-weight="bold"] textarea,
+html[data-ui-font-weight="bold"] input,
+html[data-ui-font-weight="bold"] select {
+  font-weight: 700;
+}
+
+html[data-ui-font-weight="bold"] .prose :where(code, pre),
+html[data-ui-font-weight="bold"] .cm-content {
+  font-weight: 600;
+}
+
+html[data-ui-font-weight="bold"] .prose :where(strong, b, th, h1, h2, h3, h4) {
+  font-weight: 900;
 }
 
 /* Only live message bodies use speaker-specific typography. Keep export,

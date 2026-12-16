@@ -90,13 +90,43 @@ export function AntigravityWorkspace() {
     catch (error) { agent.setNotice(error instanceof Error ? error.message : '操作失败，请重试。'); }
     finally { setPending(false); }
   };
-  const download = async (path: string, filename: string) => act(async () => {
-    const response = await api.antigravity.download(path);
-    if (!response.ok) { await readApiJson(response); return; }
-    const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement('a'); link.href = url; link.download = filename; link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
+  const download = async (path: string, filename: string) => {
+    const resolvedName = filename || path.split(/[\\/]/).pop() || 'agy-file';
+    const directUrl = typeof api.antigravity.downloadUrl === 'function'
+      ? api.antigravity.downloadUrl(path)
+      : null;
+    agent.setNotice('');
+    try {
+      if (directUrl) {
+        const probe = await api.antigravity.download(path, { method: 'HEAD' });
+        if (!probe.ok && probe.status !== 405) {
+          await readApiJson(probe);
+          return;
+        }
+        const link = document.createElement('a');
+        link.href = directUrl;
+        link.download = resolvedName;
+        link.rel = 'noopener';
+        link.style.display = 'none';
+        document.body.append(link);
+        link.click();
+        link.remove();
+        return;
+      }
+      const response = await api.antigravity.download(path);
+      if (!response.ok) { await readApiJson(response); return; }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = resolvedName;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      agent.setNotice(error instanceof Error ? error.message : '下载失败，请检查文件是否仍存在。');
+    }
+  };
   const closeManager = () => { setManager(false); setAuthorization(''); };
 
   return <TokenMonitorProvider sessionId={agent.conversationId} model={model || undefined}><section aria-label="Antigravity 工作台" className="fixed inset-x-0 bottom-0 top-12 flex min-w-0 bg-background text-foreground">
@@ -299,8 +329,24 @@ export function AntigravityWorkspace() {
                     );
                     if (href?.startsWith('/api/download?')) {
                       const targetPath = new URL(href, window.location.origin).searchParams.get('path') || '';
-                      const btn = (
-                        <button type="button" className="break-all text-primary underline" onClick={() => void download(targetPath, 'agy-file')}>
+                      const targetFilename = targetPath.split(/[\\/]/).pop() || 'agy-file';
+                      const directHref = typeof api.antigravity.downloadUrl === 'function'
+                        ? api.antigravity.downloadUrl(targetPath)
+                        : null;
+                      const btn = directHref ? (
+                        <a
+                          href={directHref}
+                          download={targetFilename}
+                          className="break-all text-primary underline"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            void download(targetPath, targetFilename);
+                          }}
+                        >
+                          {children}
+                        </a>
+                      ) : (
+                        <button type="button" className="break-all text-primary underline" onClick={() => void download(targetPath, targetFilename)}>
                           {children}
                         </button>
                       );

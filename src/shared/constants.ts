@@ -24,6 +24,9 @@ type GitStatusFileGroup = 'modified' | 'added' | 'deleted' | 'untracked';
 export const THEME_SKINS = [
   { id: 'bella', appearance: 'system', label: 'bella', animated: true },
   { id: 'mygo', appearance: 'system', label: 'mygo', animated: true },
+  { id: 'gbc', appearance: 'system', label: 'gbc', animated: true },
+  { id: 'mujica', appearance: 'system', label: 'mujica', animated: true },
+  { id: 'oregairu', appearance: 'system', label: 'oregairu', animated: true },
   { id: 'agy-google', appearance: 'system', label: 'agyGoogle' },
   { id: 'agy-claude', appearance: 'system', label: 'agyClaude' },
   { id: 'agy-nebula', appearance: 'system', label: 'agyNebula' },

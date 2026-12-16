@@ -3,6 +3,7 @@ import type { Request, RequestHandler, Response } from 'express';
 
 import { AppError } from '@/shared/utils.js';
 
+import { clearAuthSessionCookie, setAuthSessionCookie } from './auth.middleware.js';
 import type { createAuthService } from './auth.service.js';
 
 type AuthenticatedRequest = express.Request & { user?: unknown; authSessionId?: string };
@@ -115,6 +116,9 @@ export function createAuthRouter(
       const body = req.body as { username?: unknown; password?: unknown };
       const result = await service.register(body.username, body.password);
       rateLimiter.clear(clientKey);
+      if (result.token) {
+        setAuthSessionCookie(req, res, result.token);
+      }
       res.json(result);
     } catch (error) {
       if (clientKey && !(error instanceof AppError && error.statusCode === 429)) {
@@ -131,6 +135,9 @@ export function createAuthRouter(
       const body = req.body as { username?: unknown; password?: unknown };
       const result = await service.login(body.username, body.password);
       rateLimiter.clear(clientKey);
+      if (result.token) {
+        setAuthSessionCookie(req, res, result.token);
+      }
       res.json(result);
     } catch (error) {
       if (clientKey && !(error instanceof AppError && error.statusCode === 429)) {
@@ -146,10 +153,15 @@ export function createAuthRouter(
 
   router.post('/refresh', authenticateToken, (req, res) => {
     const authenticated = req as AuthenticatedRequest;
-    res.json(service.refreshSession(authenticated.user, authenticated.authSessionId));
+    const result = service.refreshSession(authenticated.user, authenticated.authSessionId);
+    if (result.token) {
+      setAuthSessionCookie(req, res, result.token);
+    }
+    res.json(result);
   });
 
   router.post('/logout', authenticateToken, (req, res) => {
+    clearAuthSessionCookie(req, res);
     res.json(service.logout((req as AuthenticatedRequest).authSessionId));
   });
 

@@ -519,6 +519,7 @@ export function AgentConnections({
           onDeleted={() => { setForm({ ...empty, kind: 'antigravity' }); void reload(true).catch(() => {}); window.dispatchEvent(new Event('codex-account-updated')); setNotice('账号已删除，聊天记录保留'); }} /> : <p className="text-sm text-muted-foreground">这个账号已不存在。</p>) : nativeCli ? <><CliAccountAccess key={nativeCli} provider={nativeCli} disabled={disabled} onChanged={onNativeChanged} />{selectedForm && <AccountQuota key={selectedForm.id + String(selectedForm.authorized)} id={selectedForm.id} />}{selectedForm && <button type="button" className={button} disabled={pending || disabled} onClick={() => void run(async () => { await select(selectedForm.id); setNotice('已切换账号'); })}>使用此账号</button>}</> : <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void run(async () => {
           if (form.kind === 'antigravity') {
             if (form.id) { setNotice('现有 agy 账号可直接使用；重新导入授权可更新账号资料'); return; }
+            if (!form.credentials.trim()) { setNotice('请使用上方“打开官方授权 / 添加账号”完成登录，或展开“手动导入”粘贴 agy 凭证 JSON'); return; }
             await readApiJson(await api.antigravity.addAccount({ alias: form.name, token_json: form.credentials, switch_now: false }));
           } else if (form.kind === 'claude') {
             const saved = await readApiJson<{ id: string }>(await api.agentConnections.saveClaude({ id: form.id || undefined, name: form.name, credentials: form.credentials || undefined }));
@@ -531,7 +532,7 @@ export function AgentConnections({
         }); }}>
 
           <label className="text-sm">名称<input required maxLength={80} className={input} value={form.name} onChange={event => field('name', event.target.value)} /></label>
-          {form.kind === 'antigravity' && !form.id && <><NativeOfficialLogin provider="antigravity" name={form.name} disabled={pending || disabled} onChanged={onNativeChanged} /><details><summary className="cursor-pointer text-sm">已有 agy 凭证文件？手动导入</summary><label className="text-sm">agy 原生账号授权 JSON<textarea rows={5} className={input + ' font-mono'} autoComplete="off" value={form.credentials} onChange={event => field('credentials', event.target.value)} /></label></details></>}
+          {form.kind === 'antigravity' && !form.id && <><NativeOfficialLogin provider="antigravity" name={form.name} disabled={pending || disabled} onChanged={onNativeChanged} /><details className="space-y-2"><summary className="cursor-pointer text-sm">已有 agy 凭证文件？手动导入</summary><label className="mt-2 block text-sm">agy 原生账号授权 JSON<textarea rows={5} className={input + ' font-mono'} autoComplete="off" value={form.credentials} onChange={event => field('credentials', event.target.value)} placeholder="粘贴 antigravity-oauth-token 或 antigravity-oauth-token-unified 的完整 JSON 内容" /></label><button type="submit" className={button + ' mt-2 bg-primary text-primary-foreground'} disabled={pending || !form.credentials.trim()}>{pending ? '处理中…' : '导入凭证并保存'}</button></details></>}
           {form.kind === 'claude' && <details><summary className="cursor-pointer text-sm">已有 Claude 原生登录文件？可导入</summary><label className="block text-sm">.credentials.json 内容<textarea rows={4} className={input + ' font-mono'} autoComplete="off" value={form.credentials} onChange={event => field('credentials', event.target.value)} /></label><p className="text-xs text-muted-foreground">也可以先保存账号，再点“官方登录”。授权资料只保存在服务器。</p></details>}
           {form.kind === 'api' && <>
             <label className="text-sm">执行 Agent<select className={input} value={form.agent} onChange={event => {
@@ -549,8 +550,9 @@ export function AgentConnections({
             <p className="text-xs text-muted-foreground">服务商没有提供统一的余额查询方式时，额度会显示暂不可用。</p>
           </>}
           {['chatgpt', 'claude'].includes(form.kind) && !form.id && <p className="text-xs text-muted-foreground">无需先保存账号，直接点击“打开官方授权 / 添加账号”即可。</p>}
+          {form.kind === 'antigravity' && !form.id && <p className="text-xs text-muted-foreground">无需手动点击保存，点击上方“打开官方授权 / 添加账号”并提交 Google 授权码后会自动保存账号。</p>}
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className={button + ' bg-primary text-primary-foreground'} disabled={pending}>{pending ? '处理中…' : '保存账号'}</button>
+            {form.kind !== 'antigravity' && <button type="submit" className={button + ' bg-primary text-primary-foreground'} disabled={pending}>{pending ? '处理中…' : '保存账号'}</button>}
             {selectedForm && <button type="button" className={button} disabled={pending || disabled} onClick={() => void run(async () => { await select(selectedForm.id); setNotice('已切换账号'); })}>使用此账号</button>}
             {['chatgpt', 'claude'].includes(form.kind) && <button type="button" className={button + ' bg-primary text-primary-foreground'} disabled={pending || disabled || Boolean(login && ['starting', 'pending', 'completing'].includes(login.status))} onClick={() => beginOfficialLogin()}>{form.id ? '官方登录 / 重新授权' : '打开官方授权 / 添加账号'}</button>}
             {form.id && form.kind !== 'antigravity' && <button type="button" className={button + ' text-destructive'} disabled={pending || disabled} onClick={() => { if (!window.confirm(`删除账号「${form.name}」？聊天记录会保留。`)) return; void run(async () => { await readApiJson(await (form.kind === 'claude' ? api.agentConnections.removeClaude(form.id) : api.codexConnections.remove(form.id))); setForm({ ...empty }); await reload(); setNotice('账号已删除，聊天记录保留'); }); }}>删除账号</button>}

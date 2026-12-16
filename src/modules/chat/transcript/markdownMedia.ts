@@ -202,15 +202,230 @@ export const inferVideoMimeType = (path: string, fallbackType?: string): string 
   return fallbackType || 'video/mp4';
 };
 
-/** Direct playback URLs are only available on deployments with browser-native auth. */
-export function getDirectVideoSources(raw: string, projectId: string | null): string[] {
-  if (isBrowserLoadableMediaSrc(raw)) return [raw];
-  const path = extractMediaPath(raw);
-  if (!path) return [];
-  const url = isAppAssetPath(path)
-    ? api.assets?.fileUrl?.(path.split('/').pop()!)
-    : projectId && api.fileContentUrl?.(projectId, path);
-  return url ? [url] : [];
+type VerifiedMediaSource = 'assets' | 'file-tree' | 'antigravity';
+
+const MAX_VERIFIED_SOURCE_ENTRIES = 500;
+const verifiedMediaSources = new Map<string, VerifiedMediaSource>();
+
+const isAntigravityBridgePath = (filePath: string): boolean =>
+  filePath.startsWith('/var/lib/mintcli/antigravity-home/')
+  || filePath.startsWith('/var/lib/cloudcli/antigravity-home/');
+
+const verifiedSourceCacheKey = (rawSrc: string, projectId: string | null): string =>
+  `${projectId ?? ''}:${extractMediaPath(rawSrc)}`;
+
+const inferSourceFromUrl = (url: string): VerifiedMediaSource | null => {
+  if (url.startsWith('/api/assets/')) return 'assets';
+  if (url.startsWith('/api/file-tree/')) return 'file-tree';
+  if (url.startsWith('/api/antigravity/')) return 'antigravity';
+  return null;
+};
+
+export const rememberVerifiedMediaSource = (
+  rawSrc: string,
+  projectId: string | null,
+  url: string,
+): void => {
+  const source = inferSourceFromUrl(url);
+  if (!source) return;
+  const key = verifiedSourceCacheKey(rawSrc, projectId);
+  if (!key) return;
+  if (verifiedMediaSources.has(key)) {
+    verifiedMediaSources.delete(key);
+  } else if (verifiedMediaSources.size >= MAX_VERIFIED_SOURCE_ENTRIES) {
+    const oldestKey = verifiedMediaSources.keys().next().value;
+    if (oldestKey !== undefined) {
+      verifiedMediaSources.delete(oldestKey);
+    }
+  }
+  verifiedMediaSources.set(key, source);
+};
+
+export const clearVerifiedMediaSourceCache = (): void => {
+  verifiedMediaSources.clear();
+};
+
+export type DirectMediaCandidateOptions = {
+  preview?: boolean;
+  width?: number;
+};
+
+/**
+ * Builds ordered same-origin URLs that `<img>`, `<video>`, and native `<a download>`
+ * can load directly using the HttpOnly auth cookie, with full HTTP Range seeking
+ * and browser caching instead of buffering the entire file into JS memory.
+ */
+export const getDirectMediaCandidates = (
+  rawSrc: string,
+  projectId: string | null,
+  kind: 'image' | 'video' | 'download',
+  options: DirectMediaCandidateOptions = {},
+): string[] => {
+  if (isBrowserLoadableMediaSrc(rawSrc)) {
+    return [rawSrc];
+  }
+  const path = extractMediaPath(rawSrc);
+  if (!path) {
+    return [];
+  }
+
+  if (isAppAssetPath(path)) {
+    const filename = path.split('/').pop();
+    if (!filename) return [];
+    if (kind === 'image' && typeof api.assets?.imageUrl === 'function') {
+      return [api.assets.imageUrl(filename, options)];
+    }
+    if ((kind === 'video' || kind === 'download') && typeof api.assets?.fileUrl === 'function') {
+      return [api.assets.fileUrl(filename, { download: kind === 'download' })];
+    }
+    return [];
+  }
+
+  const fileTreeUrl = projectId && typeof api.fileContentUrl === 'function'
+    ? api.fileContentUrl(
+        projectId,
+        path,
+        kind === 'download'
+          ? { download: true }
+          : kind === 'image'
+            ? { preview: options.preview, width: options.width }
+            : {},
+      )
+    : null;
+
+  const antigravityUrl = typeof api.antigravity?.downloadUrl === 'function'
+    ? api.antigravity.downloadUrl(path, kind === 'download' ? {} : { inline: true })
+    : null;
+
+  const candidates = isAntigravityBridgePath(path)
+    ? [antigravityUrl, fileTreeUrl]
+    : [fileTreeUrl, antigravityUrl];
+
+  return candidates.filter((url): url is string => Boolean(url));
+};
+
+/**
+ * Returns the direct download URL immediately when a sibling preview or earlier
+ * probe already confirmed which backend route owns this file.
+ */
+export const getVerifiedDownloadUrl = (
+  rawSrc: string,
+  projectId: string | null,
+): string | null => {
+  if (isBrowserLoadableMediaSrc(rawSrc)) {
+    return rawSrc;
+  }
+  const path = extractMediaPath(rawSrc);
+  if (!path) {
+    return null;
+  }
+  const verified = verifiedMediaSources.get(verifiedSourceCacheKey(rawSrc, projectId));
+  if (!verified) {
+    return null;
+  }
+  if (verified === 'assets' && typeof api.assets?.fileUrl === 'function') {
+    const filename = path.split('/').pop();
+    return filename ? api.assets.fileUrl(filename, { download: true }) : null;
+  }
+  if (verified === 'file-tree' && projectId && typeof api.fileContentUrl === 'function') {
+    return api.fileContentUrl(projectId, path, { download: true });
+  }
+  if (verified === 'antigravity' && typeof api.antigravity?.downloadUrl === 'function') {
+    return api.antigravity.downloadUrl(path);
+  }
+  return null;
+};
+
+/** Triggers a native browser file download without buffering the payload into JS memory. */
+export const triggerNativeDownload = (url: string, filename: string): void => {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.append(link);
+  link.click();
+  link.remove();
+};
+
+/** Downloads an already-in-memory Blob with a generous revoke delay so slow save dialogs do not fail. */
+export const triggerBlobDownload = (blob: Blob, filename: string): void => {
+  const url = URL.createObjectURL(blob);
+  triggerNativeDownload(url, filename);
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+};
+
+/**
+ * Lightweight 0-byte HEAD probe that verifies the file exists, resolves which
+ * backend endpoint serves it, and ensures the HttpOnly auth cookie is synced
+ * before handing the URL to the browser's native download manager.
+ */
+export async function probeDownloadUrl(
+  rawSrc: string,
+  projectId: string | null,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const verified = getVerifiedDownloadUrl(rawSrc, projectId);
+  if (verified) {
+    return verified;
+  }
+
+  const path = extractMediaPath(rawSrc);
+  if (!path) {
+    return null;
+  }
+
+  type ProbeStep = {
+    url: string;
+    probe: () => Promise<Response>;
+  };
+
+  const steps: ProbeStep[] = [];
+  if (isAppAssetPath(path)) {
+    const filename = path.split('/').pop();
+    if (filename && typeof api.assets?.fileUrl === 'function' && typeof api.assets?.file === 'function') {
+      steps.push({
+        url: api.assets.fileUrl(filename, { download: true }),
+        probe: () => api.assets.file(filename, { method: 'HEAD', signal }),
+      });
+    }
+  } else {
+    const fileTreeStep: ProbeStep | null =
+      projectId && typeof api.fileContentUrl === 'function' && typeof api.readFileBlob === 'function'
+        ? {
+            url: api.fileContentUrl(projectId, path, { download: true }),
+            probe: () => api.readFileBlob(projectId, path, { method: 'HEAD', signal }),
+          }
+        : null;
+    const agyStep: ProbeStep | null =
+      typeof api.antigravity?.downloadUrl === 'function' && typeof api.antigravity?.download === 'function'
+        ? {
+            url: api.antigravity.downloadUrl(path),
+            probe: () => api.antigravity.download(path, { method: 'HEAD', signal }),
+          }
+        : null;
+
+    const ordered = isAntigravityBridgePath(path) ? [agyStep, fileTreeStep] : [fileTreeStep, agyStep];
+    for (const step of ordered) {
+      if (step) steps.push(step);
+    }
+  }
+
+  for (const step of steps) {
+    try {
+      const response = await step.probe();
+      if (response.ok || response.status === 405) {
+        rememberVerifiedMediaSource(rawSrc, projectId, step.url);
+        return step.url;
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw error;
+      }
+    }
+  }
+
+  return null;
 }
 
 export async function fetchMediaBlob(

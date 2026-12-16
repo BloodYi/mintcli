@@ -52,13 +52,27 @@ export default function CodeEditorMediaPreview({
   // this so a blob from a previously-opened file can never show under the new
   // file (the editor reuses this component instance across files).
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [fallbackKey, setFallbackKey] = useState<string | null>(null);
   const sourceKey = `${projectId ?? ''}:${file.path}:${kind}`;
+  const directMediaUrl =
+    projectId && kind !== 'pdf' && typeof api.fileContentUrl === 'function'
+      ? api.fileContentUrl(projectId, file.path)
+      : null;
+  const useDirectUrl = Boolean(directMediaUrl) && fallbackKey !== sourceKey;
 
   useEffect(() => {
     if (!projectId) {
       setUrl(null);
       setLoadedKey(null);
       setError(labels.error);
+      setLoading(false);
+      return;
+    }
+
+    if (useDirectUrl && directMediaUrl) {
+      setUrl(directMediaUrl);
+      setLoadedKey(sourceKey);
+      setError(null);
       setLoading(false);
       return;
     }
@@ -72,9 +86,6 @@ export default function CodeEditorMediaPreview({
         setError(null);
         setUrl(null);
 
-        // The content endpoint requires the auth header, so we fetch the bytes
-        // ourselves and hand the media element a blob URL instead of a bare src.
-        // Fetching a blob (rather than streaming) also lets <video>/<audio> seek.
         const response = await api.readFileBlob(projectId, file.path, { signal: controller.signal });
 
         if (!response.ok) {
@@ -136,7 +147,13 @@ export default function CodeEditorMediaPreview({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [file.path, file.name, projectId, kind, sourceKey, labels.error]);
+  }, [file.path, file.name, projectId, kind, sourceKey, labels.error, useDirectUrl, directMediaUrl]);
+
+  const handleDirectMediaError = () => {
+    if (useDirectUrl) {
+      setFallbackKey(sourceKey);
+    }
+  };
 
   // Only expose the blob once it matches the file currently being shown, so a
   // stale URL from the previous file is never rendered during a switch.
@@ -157,6 +174,7 @@ export default function CodeEditorMediaPreview({
           <img
             src={currentUrl}
             alt={file.name}
+            onError={handleDirectMediaError}
             className="max-h-full max-w-full object-contain"
           />
         );
@@ -168,7 +186,15 @@ export default function CodeEditorMediaPreview({
         return <iframe src={currentUrl} title={file.name} className="h-full w-full border-0 bg-white" />;
       case 'video':
         return (
-          <video src={currentUrl} controls className="max-h-full max-w-full" autoPlay={false}>
+          <video
+            src={currentUrl}
+            controls
+            playsInline
+            preload="metadata"
+            onError={handleDirectMediaError}
+            className="max-h-full max-w-full"
+            autoPlay={false}
+          >
             {labels.error}
           </video>
         );
@@ -176,7 +202,7 @@ export default function CodeEditorMediaPreview({
         return (
           <div className="flex w-full max-w-xl flex-col items-center gap-4 px-6">
             <p className="max-w-full truncate text-sm text-muted-foreground">{file.name}</p>
-            <audio src={currentUrl} controls className="w-full">
+            <audio src={currentUrl} controls preload="metadata" onError={handleDirectMediaError} className="w-full">
               {labels.error}
             </audio>
           </div>

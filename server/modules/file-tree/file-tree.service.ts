@@ -442,22 +442,6 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
     return resolveSafePathInsideProject(projectRoot, targetPath);
   }
 
-  async function resolveContentFile(projectId: string, filePath: string) {
-    const projectRoot = await resolveProjectRoot(projectId);
-    const generated = filePath.startsWith('/mnt/data/');
-    const resolvedPath = generated
-      ? await resolvePathUnderRoots(filePath, ['/mnt/data'])
-      : await resolveReadablePath(projectRoot, filePath);
-    if (!resolvedPath) throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
-    try {
-      await fileSystem.access(resolvedPath);
-    } catch {
-      throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
-    }
-
-    return { filePath: resolvedPath, contentType: dependencies.resolveMimeType(resolvedPath) };
-  }
-
   async function cleanupTemporaryFiles(files: FileTreeUploadedFile[]): Promise<void> {
     await Promise.all(files.map(async (file) => {
       try {
@@ -567,13 +551,46 @@ export function createFileTreeService(dependencies: FileTreeServiceDependencies)
       }
     },
 
-    resolveContentFile,
-
     async openFile(projectId, filePath) {
-      const file = await resolveContentFile(projectId, filePath);
+      const projectRoot = await resolveProjectRoot(projectId);
+      const generated = filePath.startsWith('/mnt/data/');
+      const resolvedPath = generated
+        ? await resolvePathUnderRoots(filePath, ['/mnt/data'])
+        : await resolveReadablePath(projectRoot, filePath);
+      if (!resolvedPath) throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
+      try {
+        await fileSystem.access(resolvedPath);
+      } catch {
+        throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
+      }
+
       return {
-        contentType: file.contentType,
-        stream: fileSystem.createReadStream(file.filePath),
+        contentType: dependencies.resolveMimeType(resolvedPath),
+        stream: fileSystem.createReadStream(resolvedPath),
+      };
+    },
+
+    async resolveContentFile(projectId, filePath) {
+      const projectRoot = await resolveProjectRoot(projectId);
+      const generated = filePath.startsWith('/mnt/data/');
+      const resolvedPath = generated
+        ? await resolvePathUnderRoots(filePath, ['/mnt/data'])
+        : await resolveReadablePath(projectRoot, filePath);
+      if (!resolvedPath) throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
+      let stats;
+      try {
+        stats = await fileSystem.stat(resolvedPath);
+      } catch {
+        throw createFileTreeError('File not found', 404, 'FILE_NOT_FOUND');
+      }
+      if (stats.isDirectory()) {
+        throw createFileTreeError('Path is a directory, not a file', 400, 'EISDIR');
+      }
+      return {
+        contentType: dependencies.resolveMimeType(resolvedPath),
+        filePath: resolvedPath,
+        size: stats.size,
+        mtimeMs: stats.mtime.getTime(),
       };
     },
 

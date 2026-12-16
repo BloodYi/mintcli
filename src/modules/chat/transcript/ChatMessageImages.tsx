@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
@@ -11,86 +11,51 @@ type ChatMessageImagesProps = {
   projectId?: string | null;
 };
 
-/**
- * Resolves one chat image to a displayable src. Inline data URLs are used
- * directly; path-based attachments are fetched as blobs (a bare <img src>
- * cannot carry the auth header) — first from the global assets route
- * (`~/.mintcli/assets`), then from the project files route as a fallback for
- * sessions recorded before attachments moved to the global store.
- */
-function useChatImageSrc(image: ChatImage, projectId?: string | null): { src: string | null; failed: boolean } {
-  const [src, setSrc] = useState<string | null>(image.data || null);
-  const [failed, setFailed] = useState(false);
+const THUMBNAIL_PREVIEW_WIDTH = 640;
 
-  useEffect(() => {
-    if (image.data) {
-      setSrc(image.data);
-      setFailed(false);
-      return;
-    }
+type ChatImageState = {
+  key: string;
+  candidateIndex: number;
+  blobAttempted: boolean;
+  blobUrl: string | null;
+  failed: boolean;
+};
 
-    const imagePath = image.path;
-    if (!imagePath) {
-      setSrc(null);
-      setFailed(true);
-      return;
-    }
-
-    const filename = imagePath.split(/[\\/]/).pop() || '';
-    let objectUrl: string | null = null;
-    const controller = new AbortController();
-
-    const candidateRequests: Array<() => Promise<Response>> = [
-      () => api.assets.image(filename, { signal: controller.signal }),
-      ...(projectId
-        ? [() => api.readFileBlob(projectId, imagePath, { signal: controller.signal })]
-        : []),
-    ];
-
-    const load = async () => {
-      setFailed(false);
-      for (const requestCandidate of candidateRequests) {
-        try {
-          const response = await requestCandidate();
-          if (!response.ok) {
-            continue;
-          }
-          const blob = await response.blob();
-          objectUrl = URL.createObjectURL(blob);
-          setSrc(objectUrl);
-          return;
-        } catch (error) {
-          if (error instanceof Error && error.name === 'AbortError') {
-            return;
-          }
-        }
-      }
-      setSrc(null);
-      setFailed(true);
-    };
-
-    void load();
-
-    return () => {
-      controller.abort();
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
-    };
-  }, [image.data, image.path, projectId]);
-
-  return { src, failed };
+function createInitialChatImageState(key: string): ChatImageState {
+  return {
+    key,
+    candidateIndex: 0,
+    blobAttempted: false,
+    blobUrl: null,
+    failed: false,
+  };
 }
 
 /**
  * Fullscreen image overlay in the claude.ai style: dark backdrop, centered
  * image, closes on backdrop click, close button, or Escape.
  *
- * Used by chat's ChatMessageImages and ComposerAttachment to expand a
- * thumbnail to full size.
+ * When `previewSrc` is supplied alongside a full-resolution `src`, the cached
+ * preview displays immediately while the full-resolution image streams in.
  */
-export function ImageLightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
+export function ImageLightbox({
+  src,
+  previewSrc,
+  alt,
+  onClose,
+}: {
+  src: string;
+  previewSrc?: string;
+  alt: string;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
+  const [fullLoaded, setFullLoaded] = useState(!previewSrc || previewSrc === src);
+
+  useEffect(() => {
+    setFullLoaded(!previewSrc || previewSrc === src);
+  }, [previewSrc, src]);
+
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -118,11 +83,22 @@ export function ImageLightbox({ src, alt, onClose }: { src: string; alt: string;
       >
         <X className="h-5 w-5" />
       </button>
+      {previewSrc && !fullLoaded && (
+        <img
+          src={previewSrc}
+          alt={alt}
+          onClick={(event) => event.stopPropagation()}
+          className="max-h-[90vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
+        />
+      )}
       <img
         src={src}
         alt={alt}
+        onLoad={() => setFullLoaded(true)}
         onClick={(event) => event.stopPropagation()}
-        className="max-h-[90vh] max-w-[92vw] rounded-lg object-contain shadow-2xl"
+        className={`max-h-[90vh] max-w-[92vw] rounded-lg object-contain shadow-2xl ${
+          previewSrc && !fullLoaded ? 'sr-only' : ''
+        }`}
       />
     </div>,
     document.body,
@@ -131,11 +107,104 @@ export function ImageLightbox({ src, alt, onClose }: { src: string; alt: string;
 
 function ChatMessageImage({ image, projectId }: { image: ChatImage; projectId?: string | null }) {
   const { t } = useTranslation();
-  const { src, failed } = useChatImageSrc(image, projectId);
   const [expanded, setExpanded] = useState(false);
   const alt = image.name || 'Attached image';
+  const imagePath = image.path || '';
+  const filename = imagePath.split(/[\\/]/).pop() || '';
+  const key = `${projectId ?? ''}:${image.data ? 'data' : imagePath}`;
 
-  if (failed) {
+  const { previewCandidates, fullCandidates } = useMemo(() => {
+    if (image.data) {
+      return { previewCandidates: [image.data], fullCandidates: [image.data] };
+    }
+    if (!imagePath) {
+      return { previewCandidates: [] as string[], fullCandidates: [] as string[] };
+    }
+    const previews: string[] = [];
+    const fulls: string[] = [];
+    if (filename && typeof api.assets?.imageUrl === 'function') {
+      previews.push(api.assets.imageUrl(filename, { preview: true, width: THUMBNAIL_PREVIEW_WIDTH }));
+      fulls.push(api.assets.imageUrl(filename));
+    }
+    if (projectId && typeof api.fileContentUrl === 'function') {
+      previews.push(api.fileContentUrl(projectId, imagePath, { preview: true, width: THUMBNAIL_PREVIEW_WIDTH }));
+      fulls.push(api.fileContentUrl(projectId, imagePath));
+    }
+    return { previewCandidates: previews, fullCandidates: fulls };
+  }, [filename, image.data, imagePath, projectId]);
+
+  const [state, setState] = useState<ChatImageState>(() => createInitialChatImageState(key));
+  const current = state.key === key ? state : createInitialChatImageState(key);
+
+  const directPreviewUrl = previewCandidates[current.candidateIndex] ?? null;
+  const directFullUrl = fullCandidates[current.candidateIndex] ?? directPreviewUrl;
+  const shouldFetchBlobFallback =
+    !image.data
+    && Boolean(imagePath)
+    && !directPreviewUrl
+    && !current.blobAttempted
+    && !current.failed;
+
+  useEffect(() => {
+    if (!shouldFetchBlobFallback) {
+      return;
+    }
+
+    let objectUrl: string | null = null;
+    const controller = new AbortController();
+
+    const candidateRequests: Array<() => Promise<Response>> = [
+      ...(filename && typeof api.assets?.image === 'function'
+        ? [() => api.assets.image(filename, { signal: controller.signal })]
+        : []),
+      ...(projectId && typeof api.readFileBlob === 'function'
+        ? [() => api.readFileBlob(projectId, imagePath, { signal: controller.signal })]
+        : []),
+    ];
+
+    const load = async () => {
+      for (const requestCandidate of candidateRequests) {
+        try {
+          const response = await requestCandidate();
+          if (!response.ok) continue;
+          const blob = await response.blob();
+          if (controller.signal.aborted) return;
+          objectUrl = URL.createObjectURL(blob);
+          setState((prev) => ({
+            ...(prev.key === key ? prev : createInitialChatImageState(key)),
+            blobAttempted: true,
+            blobUrl: objectUrl,
+            failed: false,
+          }));
+          return;
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+      setState((prev) => ({
+        ...(prev.key === key ? prev : createInitialChatImageState(key)),
+        blobAttempted: true,
+        blobUrl: null,
+        failed: true,
+      }));
+    };
+
+    void load();
+
+    return () => {
+      controller.abort();
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [filename, imagePath, key, projectId, shouldFetchBlobFallback]);
+
+  const activeUrl = directPreviewUrl ?? current.blobUrl;
+  const lightboxUrl = directFullUrl ?? current.blobUrl ?? activeUrl;
+
+  if (current.failed || (!image.data && !imagePath)) {
     return (
       <div className="flex h-28 w-28 items-center justify-center rounded-xl border border-border/50 bg-muted px-2 text-center text-[10px] text-muted-foreground">
         {alt}
@@ -143,9 +212,23 @@ function ChatMessageImage({ image, projectId }: { image: ChatImage; projectId?: 
     );
   }
 
-  if (!src) {
+  if (!activeUrl) {
     return <div className="h-28 w-28 animate-pulse rounded-xl border border-border/50 bg-muted" />;
   }
+
+  const handleError = () => {
+    setState((prev) => {
+      const base = prev.key === key ? prev : createInitialChatImageState(key);
+      const nextIndex = base.candidateIndex + 1;
+      if (nextIndex < previewCandidates.length) {
+        return { ...base, candidateIndex: nextIndex };
+      }
+      if (!image.data && !base.blobAttempted && directPreviewUrl) {
+        return { ...base, candidateIndex: nextIndex };
+      }
+      return { ...base, failed: true };
+    });
+  };
 
   return (
     <>
@@ -156,12 +239,22 @@ function ChatMessageImage({ image, projectId }: { image: ChatImage; projectId?: 
         className="block overflow-hidden rounded-xl border border-border/50 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/60"
       >
         <img
-          src={src}
+          src={activeUrl}
           alt={alt}
+          loading="lazy"
+          decoding="async"
+          onError={handleError}
           className="h-28 w-28 cursor-zoom-in object-cover transition-transform duration-200 hover:scale-105"
         />
       </button>
-      {expanded && <ImageLightbox src={src} alt={alt} onClose={() => setExpanded(false)} />}
+      {expanded && lightboxUrl && (
+        <ImageLightbox
+          src={lightboxUrl}
+          previewSrc={lightboxUrl !== activeUrl ? activeUrl : undefined}
+          alt={alt}
+          onClose={() => setExpanded(false)}
+        />
+      )}
     </>
   );
 }

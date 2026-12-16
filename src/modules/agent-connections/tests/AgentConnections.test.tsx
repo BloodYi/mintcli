@@ -113,6 +113,7 @@ it('agy offers Google authorization and paste-back directly in the new-account f
   fireEvent.click(screen.getByRole('button',{name:'提交授权并完成登录'}));
   await screen.findByText('登录成功，账号已添加');
   expect(api.agentConnections.submitOfficialLogin).toHaveBeenCalledWith('google-flow','google-return-code');
+  expect(screen.queryByRole('button', { name: '保存账号' })).toBeNull();
 });
 
 it('discovers models from the API form without saving, then saves the chosen default', async () => {

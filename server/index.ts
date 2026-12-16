@@ -66,7 +66,15 @@ import { handoffRoutes } from './modules/handoff/index.js';
 import { visualToolsRoutes } from './modules/visual-tools/index.js';
 import { secretRequestsService, secretsRoutes } from './modules/secrets/index.js';
 import { acpRoutes } from './modules/acp/index.js';
-import { externalMcpRoutes, externalMcpService } from './modules/external-mcp/index.js';
+import {
+    createDotAssistantRouter,
+    createExternalMcpRouter,
+    createOAuthOwnerRouter,
+    createOAuthPublicRouter,
+    externalMcpRoutes,
+    externalMcpService,
+    opsMonitorService,
+} from './modules/external-mcp/index.js';
 import { guestLinksOwnerRoutes, guestPublicRoutes } from './modules/guest-links/index.js';
 import browserUseRoutes from './modules/browser-use/browser-use.routes.js';
 import { assetsRoutes } from './modules/assets/index.js';
@@ -137,15 +145,33 @@ chatRunRegistry.setCompletionHandler(async sessionId => {
 });
 
 chatRunRegistry.setTurnHooks({
-    onPrepareRun: ({ sessionId, provider, userId, permissionMode, projectPath, connectionId }) =>
-        orchestratorService.prepareRunForSession({
+    onPrepareRun: ({ sessionId, provider, userId, permissionMode, projectPath, connectionId }) => {
+        const orch = orchestratorService.prepareRunForSession({
             sessionId,
             provider,
             userId,
             permissionMode,
             projectPath,
             connectionId,
-        }),
+        });
+        const browser = browserUseService.prepareRunForSession({
+            sessionId,
+            provider,
+        });
+        if (!orch && !browser) {
+            return null;
+        }
+        const mergedMcpServers = {
+            ...(orch?.extraMcpServers ?? {}),
+            ...(browser?.extraMcpServers ?? {}),
+        };
+        return {
+            ...(Object.keys(mergedMcpServers).length > 0 ? { extraMcpServers: mergedMcpServers } : {}),
+            ...(orch?.extraEnv ? { extraEnv: orch.extraEnv } : {}),
+            ...(orch?.orchestratorAutoAllow ? { orchestratorAutoAllow: true } : {}),
+            ...(browser?.browserUseAutoAllow ? { browserUseAutoAllow: true } : {}),
+        };
+    },
     onTurnStart: async ({ sessionId, provider, userId, command, projectPath, isApiConnection }) => {
         restartContinuationService.recordRunStart({
             sessionId,
@@ -262,10 +288,21 @@ const wss = createWebSocketServer(server, {
 
 app.use(cors((req, callback) => {
     const origin = req.header('origin');
-    const allowOrigin = !origin || isAllowedCorsOrigin(origin, req);
+    const isMcpOrOAuthPath =
+        req.path === '/mcp'
+        || req.path.startsWith('/mcp/')
+        || req.path.startsWith('/.well-known/')
+        || req.path.startsWith('/oauth/');
+    const allowOrigin = !origin || isMcpOrOAuthPath || isAllowedCorsOrigin(origin, req);
     callback(null, {
         origin: allowOrigin,
-        exposedHeaders: ['X-Refreshed-Token', 'X-Auth-Error'],
+        exposedHeaders: [
+            'X-Refreshed-Token',
+            'X-Auth-Error',
+            'Mcp-Session-Id',
+            'Mcp-Protocol-Version',
+            'WWW-Authenticate',
+        ],
     });
 }));
 app.use(express.json({
@@ -299,6 +336,9 @@ app.get('/health', (req, res) => {
         version: RUNNING_VERSION
     });
 });
+
+// Public MCP OAuth 2.1 discovery, DCR, token & revocation endpoints (RFC 9728 / RFC 8414 / RFC 7591 / RFC 7009)
+app.use(createOAuthPublicRouter());
 
 // Optional API key validation (if configured)
 app.use('/api', validateApiKey);
@@ -377,8 +417,16 @@ app.use('/api/guest-links', authenticateToken, guestLinksOwnerRoutes);
 app.use('/api/webhooks/ingest', webhooksPublicRoutes);
 app.use('/api/webhooks', authenticateToken, webhooksOwnerRoutes);
 
-// External MCP Server & Host CLI (`mintcli thread`) API (accepts API key or JWT)
+// ChatGPT Dots / External MCP OAuth owner management & consent API (strictly JWT-authenticated)
+app.use('/api/external-mcp/oauth', createOAuthOwnerRouter());
+
+// Built-in Dot Assistant drawer API (strictly JWT-authenticated)
+app.use('/api/external-mcp/dot-assistant', createDotAssistantRouter());
+
+// External MCP Server & Dedicated VPS Direct Control Endpoint (`/mcp/vps`, `/mcp`, `/api/external-mcp`)
+const vpsControlMcpRouter = createExternalMcpRouter({ surface: 'vps' });
 app.use('/api/external-mcp', externalMcpRoutes);
+app.use('/mcp/vps', vpsControlMcpRouter);
 app.use('/mcp', externalMcpRoutes);
 
 // Agent API Routes (uses API key authentication)
@@ -573,6 +621,9 @@ async function startServer() {
             initializeScheduledMessageDispatcher(providerRuntimeService);
             orchestratorService.recoverStaleTasks();
             prWatchService.startPoller();
+            opsMonitorService.startScheduler((eventType, payload) => {
+                externalMcpService.emitWebhookEvent(eventType, payload);
+            });
             secretRequestsService.startCleanupTimer();
             restartContinuationService.scheduleStartupRecovery();
 
@@ -581,6 +632,59 @@ async function startServer() {
                 console.error('[Plugins] Error during startup:', err.message);
             });
         });
+
+        // Dedicated standalone VPS Control HTTP port for direct Dot / local / tunnel control (default 127.0.0.1:3129; disable with VPS_CONTROL_PORT=0)
+        const rawVpsPort = process.env.VPS_CONTROL_PORT;
+        const vpsControlPort = rawVpsPort !== undefined ? Number(rawVpsPort) : 3129;
+        const vpsControlHost = (process.env.VPS_CONTROL_HOST || '127.0.0.1').trim() || '127.0.0.1';
+        let vpsControlServer: http.Server | null = null;
+        if (Number.isInteger(vpsControlPort) && vpsControlPort > 0 && vpsControlPort <= 65535 && vpsControlPort !== Number(SERVER_PORT)) {
+            const vpsApp = express();
+            vpsApp.set('trust proxy', 1);
+            vpsApp.use(cors({
+                origin: true,
+                exposedHeaders: ['Mcp-Session-Id', 'Mcp-Protocol-Version', 'WWW-Authenticate'],
+            }));
+            vpsApp.use(express.json({ limit: '16mb' }));
+            vpsApp.use(express.urlencoded({ limit: '16mb', extended: true }));
+            vpsApp.get('/health', (_req, res) => {
+                const fleet = opsMonitorService.listControllableVpsHosts();
+                res.json({
+                    status: 'ok',
+                    service: 'mintcli-vps-control',
+                    local: fleet.local,
+                    activeFleetTotal: fleet.activeFleetTotal,
+                    activeRemoteCount: fleet.activeRemoteCount,
+                    mcpEndpoint: '/mcp/vps',
+                    restBase: '/api/vps',
+                    timestamp: new Date().toISOString(),
+                });
+            });
+            vpsApp.use(createOAuthPublicRouter());
+            vpsApp.use('/mcp/vps', vpsControlMcpRouter);
+            vpsApp.use('/mcp', vpsControlMcpRouter);
+            vpsApp.use('/api/vps', vpsControlMcpRouter);
+            vpsApp.use('/', vpsControlMcpRouter);
+            vpsApp.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+                const status = typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+                    ? (err as { statusCode: number }).statusCode
+                    : 500;
+                const code = typeof (err as { code?: unknown })?.code === 'string'
+                    ? (err as { code: string }).code
+                    : 'INTERNAL_ERROR';
+                res.status(status).json({
+                    success: false,
+                    error: { code, message: getErrorMessage(err) },
+                });
+            });
+            vpsControlServer = http.createServer(vpsApp);
+            vpsControlServer.on('error', (err) => {
+                console.warn(`[VPS-Control] Dedicated port ${vpsControlHost}:${vpsControlPort} unavailable: ${getErrorMessage(err)}`);
+            });
+            vpsControlServer.listen(vpsControlPort, vpsControlHost, () => {
+                console.log(`${terminalTextStyles.info('[INFO]')} VPS Control Port: http://${vpsControlHost}:${vpsControlPort}/mcp/vps (REST: /api/vps/*)`);
+            });
+        }
 
         // Clean up runtime services and persistent handles on shutdown
         let shuttingDown = false;
@@ -597,6 +701,7 @@ async function startServer() {
             closeScheduledMessageDispatcher();
             restartContinuationService.close();
             prWatchService.stopPoller();
+            opsMonitorService.stopScheduler();
             secretRequestsService.stopCleanupTimer();
             try {
                 await closeSessionsWatcher();
@@ -655,6 +760,29 @@ async function startServer() {
                 });
             } catch (err) {
                 console.error('[HTTP] Error closing HTTP server during shutdown:', getErrorMessage(err));
+            }
+            if (vpsControlServer) {
+                try {
+                    const srv = vpsControlServer;
+                    await new Promise<void>((resolve) => {
+                        if (!srv.listening) {
+                            resolve();
+                            return;
+                        }
+                        const timer = setTimeout(() => {
+                            srv.closeAllConnections?.();
+                            resolve();
+                        }, 2_000);
+                        timer.unref();
+                        srv.close(() => {
+                            clearTimeout(timer);
+                            resolve();
+                        });
+                        srv.closeIdleConnections?.();
+                    });
+                } catch (err) {
+                    console.error('[VPS-Control] Error closing VPS control server during shutdown:', getErrorMessage(err));
+                }
             }
             try {
                 await browserUseService.stopAllSessions();

@@ -126,6 +126,60 @@ router.get('/sessions', async (_req, res) => {
   }
 });
 
+router.post('/sessions', async (req, res) => {
+  try {
+    const session = await browserUseService.createAgentSession({
+      profileName: typeof req.body?.profileName === 'string' ? req.body.profileName : null,
+      chatSessionId: typeof req.body?.chatSessionId === 'string' ? req.body.chatSessionId : null,
+      initialUrl: typeof req.body?.url === 'string' ? req.body.url : null,
+      createdBy: 'user',
+    });
+    res.json({ success: true, data: { session } });
+  } catch (error) {
+    sendError(
+      res,
+      400,
+      'BROWSER_USE_SESSION_CREATE_FAILED',
+      'Failed to create browser session.',
+      error instanceof Error ? error.message : undefined,
+    );
+  }
+});
+
+router.get('/sessions/:sessionId', async (req, res) => {
+  try {
+    const session = await browserUseService.getSession(readParam(req.params.sessionId));
+    if (!session) {
+      sendError(res, 404, 'BROWSER_USE_SESSION_NOT_FOUND', 'Browser session not found.');
+      return;
+    }
+    res.json({ success: true, data: { session } });
+  } catch (error) {
+    sendError(
+      res,
+      400,
+      BROWSER_USE_ERROR_CODES.SESSIONS_LOAD_FAILED,
+      'Failed to load browser session.',
+      error instanceof Error ? error.message : undefined,
+    );
+  }
+});
+
+router.post('/sessions/:sessionId/refresh', async (req, res) => {
+  try {
+    const session = await browserUseService.refreshSession(readParam(req.params.sessionId));
+    res.json({ success: true, data: { session } });
+  } catch (error) {
+    sendError(
+      res,
+      400,
+      'BROWSER_USE_REFRESH_FAILED',
+      'Failed to refresh browser screenshot.',
+      error instanceof Error ? error.message : undefined,
+    );
+  }
+});
+
 router.post('/sessions/:sessionId/stop', async (req, res) => {
   try {
     const result = await browserUseService.stopSession(readParam(req.params.sessionId));

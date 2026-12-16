@@ -13,6 +13,7 @@ import type {
 import { AlertCircleIcon, Check, CheckCircle2Icon, Link2, PaperclipIcon, MessageSquareDashed, MessageSquareIcon, Network, RotateCwIcon, Sparkles, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
 
 import { draftSyncStatus, resolveDraftConflict, subscribeToChatDrafts } from '@/shared/chatDrafts';
+import { useIsTouchMobileOrTablet } from '@/shared/hooks/useDeviceSettings';
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import { useComposerRowFit } from '@/modules/chat/hooks/useComposerRowFit';
@@ -252,7 +253,6 @@ export default function ChatComposer({
   onInputFocusChange,
   placeholder,
   isTextareaExpanded,
-  sendByCtrlEnter,
   sessionId = null,
   projectId,
   projectPath,
@@ -401,8 +401,11 @@ export default function ChatComposer({
       percent,
     };
   }, [attachedFiles, attachmentUploads]);
-  const submitHint = sendByCtrlEnter
-    ? t('input.hintText.ctrlEnter')
+  const isTouchMobileOrTablet = useIsTouchMobileOrTablet();
+  const submitHint = isTouchMobileOrTablet
+    ? t('input.hintText.touchEnter', {
+        defaultValue: 'Enter 换行 • Ctrl+Enter 或点击按钮发送',
+      })
     : t('input.hintText.enter');
   const submitAriaLabel = canSendWhileLoading
     ? t('input.send')
@@ -727,7 +730,7 @@ export default function ChatComposer({
 
           <PromptInputBody>
             <div ref={inputHighlightRef} aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden rounded-[24px] sm:rounded-xl">
-              <div className="chat-input-placeholder block w-full whitespace-pre-wrap break-words px-4 pb-1.5 pt-3 text-[16px] leading-6 text-transparent sm:py-2 sm:text-sm">
+              <div className="chat-input-placeholder block w-full whitespace-pre-wrap break-words px-4 pb-1.5 pt-3 text-[max(16px,1rem)] leading-6 text-transparent sm:py-2 sm:text-sm">
                 {renderInputWithMentions(input)}
               </div>
             </div>
@@ -735,6 +738,7 @@ export default function ChatComposer({
             <PromptInputTextarea
               ref={textareaRef}
               dir="auto"
+              enterKeyHint={isTouchMobileOrTablet ? 'enter' : 'send'}
               value={input}
               onChange={onInputChange}
               onClick={onTextareaClick}

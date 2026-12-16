@@ -84,6 +84,7 @@ export type PreparedRunInjection = {
   }>;
   extraEnv?: Record<string, string>;
   orchestratorAutoAllow?: boolean;
+  browserUseAutoAllow?: boolean;
 };
 
 export type ChatTurnLifecycleHooks = {

@@ -36,13 +36,22 @@ router.post('/tools/:toolName', async (req, res) => {
   try {
     const input = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const sessionId = typeof input.sessionId === 'string' ? input.sessionId : '';
+    const headerChatSessionId = typeof req.headers['x-browser-use-chat-session-id'] === 'string'
+      ? req.headers['x-browser-use-chat-session-id'].trim()
+      : '';
+    const chatSessionId = headerChatSessionId || (typeof input.chatSessionId === 'string' ? input.chatSessionId.trim() : '') || null;
     const toolName = req.params.toolName;
     let result: unknown;
+
+    if (sessionId && chatSessionId) {
+      browserUseService.bindChatSession(sessionId, chatSessionId);
+    }
 
     switch (toolName) {
       case 'browser_create_session':
         result = await browserUseService.createAgentSession({
           profileName: typeof input.profileName === 'string' ? input.profileName : null,
+          chatSessionId,
         });
         break;
       case 'browser_list_sessions':

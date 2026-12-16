@@ -42,6 +42,83 @@ type AuthenticatedHttpRequest = Request & {
 };
 
 const TOKEN_LIFETIME_SECONDS = 7 * 24 * 60 * 60;
+const AUTH_COOKIE_NAME = 'mintcli_auth';
+
+function parseCookieHeader(cookieHeader: string | undefined, name: string): string | undefined {
+  if (!cookieHeader) {
+    return undefined;
+  }
+  const prefix = `${name}=`;
+  for (const part of cookieHeader.split(';')) {
+    const trimmed = part.trim();
+    if (!trimmed.startsWith(prefix)) {
+      continue;
+    }
+    const rawValue = trimmed.slice(prefix.length).trim();
+    if (!rawValue) {
+      return undefined;
+    }
+    try {
+      return decodeURIComponent(rawValue);
+    } catch {
+      return rawValue;
+    }
+  }
+  return undefined;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) {
+    return true;
+  }
+  const forwardedProto = req.headers?.['x-forwarded-proto'];
+  const proto = (Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto)
+    ?.split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  if (proto === 'https') {
+    return true;
+  }
+  const cfVisitor = req.headers?.['cf-visitor'];
+  return typeof cfVisitor === 'string' && cfVisitor.includes('"https"');
+}
+
+function appendSetCookie(res: Response, cookieValue: string): void {
+  if (typeof res.append === 'function') {
+    res.append('Set-Cookie', cookieValue);
+  } else if (typeof res.setHeader === 'function') {
+    res.setHeader('Set-Cookie', cookieValue);
+  }
+}
+
+/** Sets a same-origin HttpOnly auth cookie so <img>, <video>, and native browser downloads authenticate directly without JWTs in URLs. */
+function setAuthSessionCookie(req: Request, res: Response, token: string): void {
+  const parts = [
+    `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/api',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${TOKEN_LIFETIME_SECONDS}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  appendSetCookie(res, parts.join('; '));
+}
+
+function clearAuthSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${AUTH_COOKIE_NAME}=`,
+    'Path=/api',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  appendSetCookie(res, parts.join('; '));
+}
 
 function isRevokedSession(decoded: DecodedAuthToken): boolean {
   return typeof decoded.sid === 'string' && revokedAuthSessionsDb.isRevoked(decoded.sid);
@@ -98,11 +175,29 @@ const authenticateToken: RequestHandler = async (
 
   // Normal OSS JWT validation
   const authHeader = req.headers['authorization'];
-  let token: string | undefined = authHeader ? authHeader.split(' ')[1] : undefined; // Bearer TOKEN
+  const bearerToken = authHeader ? authHeader.split(' ')[1] : undefined; // Bearer TOKEN
+  let token: string | undefined = bearerToken;
 
   // Also check query param for SSE endpoints (EventSource can't set headers)
   if (!token && typeof req.query.token === 'string') {
     token = req.query.token;
+  }
+
+  // Safe read-only requests (<img>, <video>, native browser downloads) may
+  // authenticate via the HttpOnly SameSite=Lax cookie set alongside the JWT.
+  // Reject cross-site fetches as defense-in-depth alongside SameSite=Lax.
+  const method = (req.method || 'GET').toUpperCase();
+  const cookieToken = parseCookieHeader(
+    typeof req.headers?.cookie === 'string' ? req.headers.cookie : undefined,
+    AUTH_COOKIE_NAME,
+  );
+  if (
+    !token
+    && (method === 'GET' || method === 'HEAD')
+    && req.headers?.['sec-fetch-site'] !== 'cross-site'
+    && cookieToken
+  ) {
+    token = cookieToken;
   }
 
   if (!token) {
@@ -156,14 +251,22 @@ const authenticateToken: RequestHandler = async (
     }
 
     // Auto-refresh: if token is past halfway through its lifetime, issue a new one
+    let refreshedToken: string | null = null;
     if (decoded.exp && decoded.iat) {
       const now = Math.floor(Date.now() / 1000);
       const halfLife = (decoded.exp - decoded.iat) / 2;
       if (now > decoded.iat + halfLife) {
         // Keep the sign-in id so a later logout still covers the refreshed token.
-        const newToken = generateToken(user, decoded.sid);
-        res.setHeader('X-Refreshed-Token', newToken);
+        refreshedToken = generateToken(user, decoded.sid);
+        res.setHeader('X-Refreshed-Token', refreshedToken);
+        setAuthSessionCookie(req, res, refreshedToken);
       }
+    }
+
+    // Keep the HttpOnly cookie aligned for browsers that signed in via Bearer
+    // header (including already-open tabs after a server upgrade).
+    if (!refreshedToken && bearerToken && cookieToken !== bearerToken) {
+      setAuthSessionCookie(req, res, bearerToken);
     }
 
     req.user = user;
@@ -264,5 +367,7 @@ export {
   generateToken,
   revokeAuthSession,
   authenticateWebSocket,
+  setAuthSessionCookie,
+  clearAuthSessionCookie,
   JWT_SECRET,
 };

@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next';
 import { api, ApiRequestError } from '@/shared/api';
 import { MAX_FILE_UPLOAD_SIZE_BYTES, MAX_FILE_UPLOAD_SIZE_LABEL, PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
 import { readUserPreference } from '@/shared/userSettings';
+import { shouldSubmitOnEnterKey, useIsTouchMobileOrTablet } from '@/shared/hooks/useDeviceSettings';
 import type { BackgroundSendChoice, BackgroundSendPrompt, CommandModalPayload, CostCommandData, HelpCommandData, MarkSessionProcessing, ModelCommandData, QueuedDraft, SessionActivityMap, StatusCommandData,QueuedSendOptions,ChatAttachment,ChatMessage,PendingPermissionRequest,PermissionMode,SessionEstablishedContext,Project,ProjectSession,LLMProvider,SlashCommand } from '@/shared/types';
 import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
 import {
@@ -218,7 +219,6 @@ export function useChatComposerState({
   canAbortSession,
   tokenBudget,
   sendMessage,
-  sendByCtrlEnter,
   onSessionProcessing,
   onSessionEstablished,
   onFileOpen,
@@ -230,6 +230,7 @@ export function useChatComposerState({
   onOpenSideChat,
 }: UseChatComposerStateArgs) {
   const { t } = useTranslation('chat');
+  const isTouchMobileOrTablet = useIsTouchMobileOrTablet();
   // The composer text together with the chat scope it belongs to. They are one
   // state rather than a value plus a ref because they have to move in lockstep:
   // on a session switch there is one commit where the scope has already changed
@@ -1792,10 +1793,7 @@ export function useChatComposerState({
           return;
         }
 
-        if ((event.ctrlKey || event.metaKey) && !event.shiftKey) {
-          event.preventDefault();
-          handleSubmit(event);
-        } else if (!event.shiftKey && !event.ctrlKey && !event.metaKey && !sendByCtrlEnter) {
+        if (shouldSubmitOnEnterKey(event, isTouchMobileOrTablet)) {
           event.preventDefault();
           handleSubmit(event);
         }
@@ -1807,7 +1805,7 @@ export function useChatComposerState({
       handleFileMentionsKeyDown,
       handleHistoryKeyDown,
       handleSubmit,
-      sendByCtrlEnter,
+      isTouchMobileOrTablet,
       setInput,
       showCommandMenu,
       showFileDropdown,

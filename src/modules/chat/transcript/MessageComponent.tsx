@@ -24,6 +24,8 @@ import { MemoryCitations } from '@/modules/chat/transcript/MemoryCitations';
 import UsageLimitRecoveryBar from '@/modules/chat/transcript/UsageLimitRecoveryBar';
 import { detectUsageLimitError } from '@/modules/chat/utils/usageLimitRecovery';
 import { DelegatedTaskCard, isDelegatedTaskToolName } from '@/modules/chat/orchestrator/DelegatedTaskCard';
+import { BrowserToolCard, isBrowserToolName } from '@/modules/browser-use';
+import { useChatBrowserContext } from '@/modules/chat/context/ChatBrowserContext';
 import HtmlRenderFrame, { isHtmlRenderToolName } from '@/modules/chat/visual/HtmlRenderFrame';
 import McpAppFrame, { extractMcpAppPayload } from '@/modules/chat/visual/McpAppFrame';
 
@@ -65,6 +67,7 @@ const COPY_HIDDEN_TOOL_NAMES = new Set(['Bash', 'Edit', 'Write', 'ApplyPatch']);
 const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, showRawParameters, showThinking, selectedProject, provider, onEditMessage, onForkFromMessage, onRecallMessage }: MessageComponentProps) => {
   const { t } = useTranslation('chat');
   const transcriptSessionId = useTranscriptSessionId();
+  const { openBrowserBox } = useChatBrowserContext();
   const isGrouped = prevMessage && prevMessage.type === message.type &&
     ((prevMessage.type === 'assistant') ||
       (prevMessage.type === 'user') ||
@@ -360,6 +363,16 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 <HtmlRenderFrame
                   toolInput={message.toolInput}
                   toolResult={message.toolResult}
+                />
+              </div>
+            ) : message.isToolUse && isBrowserToolName(message.toolName) ? (
+              <div id={`tool-result-${message.toolId}`} className="scroll-mt-4">
+                <BrowserToolCard
+                  toolName={message.toolName || 'browser'}
+                  toolInput={message.toolInput}
+                  toolResult={message.toolResult}
+                  toolStatus={message.toolStatus}
+                  onOpenBrowserBox={openBrowserBox}
                 />
               </div>
             ) : message.isToolUse ? (

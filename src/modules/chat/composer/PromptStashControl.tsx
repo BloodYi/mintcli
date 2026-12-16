@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Bookmark, BookmarkPlus, CornerDownLeft, Trash2 } from 'lucide-react';
 
 import {
@@ -7,6 +8,17 @@ import {
   stashPromptText,
   usePromptStashEntries,
 } from '@/modules/chat/utils/promptStashStore';
+
+const POPOVER_WIDTH = 320;
+const VIEWPORT_MARGIN = 8;
+const POPOVER_GAP = 8;
+
+type PopoverAnchor = {
+  left: number;
+  bottom: number;
+  width: number;
+  maxHeight: number;
+};
 
 type PromptStashControlProps = {
   currentInput: string;
@@ -28,23 +40,53 @@ export default function PromptStashControl({
 }: PromptStashControlProps) {
   const entries = usePromptStashEntries();
   const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [anchor, setAnchor] = useState<PopoverAnchor | null>(null);
+
+  const updateAnchor = useCallback(() => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const width = Math.min(POPOVER_WIDTH, Math.max(200, viewportWidth - VIEWPORT_MARGIN * 2));
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(rect.left, viewportWidth - VIEWPORT_MARGIN - width));
+    const bottom = Math.max(VIEWPORT_MARGIN, viewportHeight - rect.top + POPOVER_GAP);
+    const maxHeight = Math.max(160, rect.top - POPOVER_GAP - VIEWPORT_MARGIN);
+    setAnchor({ left, bottom, width, maxHeight });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateAnchor();
+    window.addEventListener('resize', updateAnchor);
+    window.addEventListener('scroll', updateAnchor, true);
+    return () => {
+      window.removeEventListener('resize', updateAnchor);
+      window.removeEventListener('scroll', updateAnchor, true);
+    };
+  }, [open, updateAnchor]);
 
   useEffect(() => {
     if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (!containerRef.current?.contains(event.target as Node)) {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!triggerRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
         setOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
     };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
     };
   }, [open]);
 
@@ -81,7 +123,7 @@ export default function PromptStashControl({
   };
 
   return (
-    <div ref={containerRef} className="relative inline-flex items-center gap-0.5">
+    <div className="relative inline-flex items-center gap-0.5">
       {hasDraft && (
         <button
           type="button"
@@ -96,8 +138,12 @@ export default function PromptStashControl({
 
       {entries.length > 0 && (
         <button
+          ref={triggerRef}
           type="button"
-          onClick={() => setOpen((prev) => !prev)}
+          onClick={() => {
+            updateAnchor();
+            setOpen((prev) => !prev);
+          }}
           title={`查看已暂存的草稿 (${entries.length})`}
           aria-label={`草稿栈 (${entries.length})`}
           aria-expanded={open}
@@ -108,16 +154,23 @@ export default function PromptStashControl({
         </button>
       )}
 
-      {open && entries.length > 0 && (
+      {open && entries.length > 0 && anchor && typeof document !== 'undefined' && createPortal(
         <div
+          ref={popoverRef}
           data-escape-layer
-          className="absolute bottom-full left-0 z-50 mb-2 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
+          style={{
+            left: anchor.left,
+            bottom: anchor.bottom,
+            width: anchor.width,
+            maxHeight: anchor.maxHeight,
+          }}
+          className="fixed z-[100] flex flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
         >
-          <div className="flex items-center justify-between border-b border-border/60 px-3 py-2 text-xs font-medium">
+          <div className="flex shrink-0 items-center justify-between border-b border-border/60 px-3 py-2 text-xs font-medium">
             <span>草稿暂存栈 ({entries.length})</span>
             <span className="text-[11px] font-normal text-muted-foreground">点击恢复到输入框</span>
           </div>
-          <div className="max-h-64 divide-y divide-border/50 overflow-y-auto">
+          <div className="min-h-0 max-h-64 flex-1 divide-y divide-border/50 overflow-y-auto overscroll-contain">
             {entries.map((entry) => (
               <div key={entry.id} className="group flex items-start gap-2 px-3 py-2 hover:bg-muted/50">
                 <button
@@ -154,7 +207,8 @@ export default function PromptStashControl({
               </div>
             ))}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

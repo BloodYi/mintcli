@@ -273,3 +273,46 @@ test('records privacy-safe think-translate telemetry and quota-failover summary 
   assert.ok(!rawTelemetry.includes('Private English reasoning text'));
   assert.ok(!rawTelemetry.includes('不应落盘的译文正文'));
 });
+
+test('antigravity bridge forwards Range and cache headers for streaming downloads', async () => {
+  const seenHeaders: Array<Record<string, string | null>> = [];
+  const bridge = createAntigravityBridge({
+    credentialsFile: '/not-present',
+    fetch: async (url, init) => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname === '/api/login') {
+        return new Response('{}', { headers: { 'set-cookie': 'agy_session=fixture' } });
+      }
+      const headers = new Headers(init?.headers);
+      seenHeaders.push({
+        range: headers.get('range'),
+        ifNoneMatch: headers.get('if-none-match'),
+        cookie: headers.get('cookie'),
+      });
+      return new Response('partial', {
+        status: 206,
+        headers: {
+          'Content-Type': 'video/mp4',
+          'Content-Range': 'bytes 0-6/100',
+          'Accept-Ranges': 'bytes',
+        },
+      });
+    },
+  });
+
+  const res = await bridge.request(
+    'GET',
+    '/api/download?path=%2Fhome%2Fubuntu%2Fdemo.mp4&inline=1',
+    undefined,
+    undefined,
+    undefined,
+    { range: 'bytes=0-6', 'if-none-match': '"abc"' },
+  );
+  assert.equal(res.status, 206);
+  assert.equal(res.headers.get('content-range'), 'bytes 0-6/100');
+  assert.deepEqual(seenHeaders, [{
+    range: 'bytes=0-6',
+    ifNoneMatch: '"abc"',
+    cookie: 'agy_session=fixture',
+  }]);
+});

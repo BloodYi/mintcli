@@ -4,7 +4,8 @@ import { Film, VideoOff } from 'lucide-react';
 import { useMarkdownWorkspaceProjectId } from '@/modules/chat/context/MarkdownWorkspaceContext';
 import {
   fetchMediaBlob,
-  getDirectVideoSources,
+  getDirectMediaCandidates,
+  rememberVerifiedMediaSource,
   isBrowserLoadableMediaSrc,
 } from '@/modules/chat/transcript/markdownMedia';
 
@@ -38,7 +39,7 @@ function VideoPlayer({ source, projectId, label }: {
   const [failed, setFailed] = useState(false);
   // Preserve the loading indicator while the browser is reading the metadata.
   const [ready, setReady] = useState(false);
-  const direct = near ? getDirectVideoSources(source, projectId)[index] : undefined;
+  const direct = near ? getDirectMediaCandidates(source, projectId, 'video')[index] : undefined;
   const fallback = near && !direct && !isBrowserLoadableMediaSrc(source) && !failed;
   const url = direct ?? blobUrl;
 
@@ -77,6 +78,7 @@ function VideoPlayer({ source, projectId, label }: {
   }, [fallback, projectId, source]);
 
   const handleReady = () => {
+    if (direct) rememberVerifiedMediaSource(source, projectId, direct);
     setReady(true);
   };
 

@@ -8,10 +8,12 @@ import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import PermissionContext from '@/modules/chat/context/PermissionContext';
 import { DelegatedTasksContext } from '@/modules/chat/context/DelegatedTasksContext';
+import { ChatBrowserContext } from '@/modules/chat/context/ChatBrowserContext';
 import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
 import { TranscriptSessionContext } from '@/modules/chat/context/TranscriptSessionContext';
 import { api, readApiErrorMessage } from '@/shared/api';
 import { AgentConnections } from '@/modules/agent-connections';
+import { ChatBrowserWidget, useChatBrowserSession } from '@/modules/browser-use';
 import { EgressButton } from '@/modules/egress';
 import { MonitorButton, TokenMonitorProvider } from '@/modules/token-monitor';
 import { writeSelectedProvider } from '@/shared/selectedProvider';
@@ -87,6 +89,7 @@ type ChatInterfaceProps = {
   newSessionTrigger?: number;
   onTaskClick?: (...args: unknown[]) => void;
   onShowAllTasks?: (() => void) | null;
+  onOpenBrowserTab?: () => void;
 };
 
 /**
@@ -115,7 +118,6 @@ function ChatInterface({
   onShowSettings,
   showRawParameters,
   showThinking,
-  sendByCtrlEnter,
   agyUseClaude = false,
   agyArmor = false,
   agyTransam = false,
@@ -124,6 +126,7 @@ function ChatInterface({
   externalMessageUpdate,
   newSessionTrigger,
   onShowAllTasks,
+  onOpenBrowserTab,
 }: ChatInterfaceProps) {
   const { tasksEnabled, isTaskMasterInstalled } = useTasksSettings();
   const { subscribe } = useWebSocket();
@@ -366,7 +369,6 @@ function ChatInterface({
     canAbortSession,
     tokenBudget,
     sendMessage,
-    sendByCtrlEnter,
     onSessionProcessing,
     onSessionEstablished: handleSessionEstablished,
     onFileOpen,
@@ -621,6 +623,15 @@ function ChatInterface({
     sessionId: activeSessionId,
     sendMessage,
   });
+  const chatBrowser = useChatBrowserSession({
+    chatSessionId: activeSessionId,
+    messages: chatMessages,
+    isProcessing,
+  });
+  const chatBrowserContextValue = useMemo(() => ({
+    openBrowserBox: chatBrowser.openBox,
+    activeBrowserSessionId: chatBrowser.activeSession?.id ?? null,
+  }), [chatBrowser.activeSession?.id, chatBrowser.openBox]);
 
   const { settings: uiAppearance } = useUiAppearance();
   const promptSuggestion = usePromptSuggestion({
@@ -751,6 +762,7 @@ function ChatInterface({
                 compactFloatingQuota={sideChat.isOpen || isSubagentsDrawerOpen || isEditorDocked}
                 reserveFloatingQuotaRight={chatMessages.length > 0}
               />
+              <ChatBrowserContext.Provider value={chatBrowserContextValue}>
               <DelegatedTasksContext.Provider value={delegatedTasksContextValue}>
               <MarkdownWorkspaceContext.Provider value={markdownWorkspaceValue}>
                 <TranscriptSessionContext.Provider value={transcriptSessionValue}>
@@ -822,6 +834,12 @@ function ChatInterface({
                 </TranscriptSessionContext.Provider>
               </MarkdownWorkspaceContext.Provider>
               </DelegatedTasksContext.Provider>
+              </ChatBrowserContext.Provider>
+              <ChatBrowserWidget
+                browser={chatBrowser}
+                isMobile={isMobile}
+                onOpenBrowserTab={onOpenBrowserTab}
+              />
             </div>
 
             <div className="relative flex-shrink-0">
@@ -941,7 +959,6 @@ function ChatInterface({
           onInputFocusChange={handleInputFocusChange}
           placeholder={t('input.placeholder', { provider: selectedProviderLabel })}
           isTextareaExpanded={isTextareaExpanded}
-          sendByCtrlEnter={sendByCtrlEnter}
           sessionId={activeSessionId}
           projectId={selectedProject.projectId}
           projectPath={selectedProject.fullPath || selectedProject.path}

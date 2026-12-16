@@ -63,7 +63,14 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
     try { return await loginPending; } finally { loginPending = null; }
   };
 
-  const request = async (method: string, target: string, body?: unknown, signal?: AbortSignal, contentType?: string): Promise<Response> => {
+  const request = async (
+    method: string,
+    target: string,
+    body?: unknown,
+    signal?: AbortSignal,
+    contentType?: string,
+    extraHeaders?: Record<string, string>,
+  ): Promise<Response> => {
     if (!target.startsWith('/api/') || target.includes('..') || target.includes('\\')
       || !/^\/api\/(?:accounts(?:\/(?:add|switch|[^/?]+(?:\/(?:verification|quota))?))?|acp-info|inspect-route|quota|models|chat|upload|download|fs|agy-fast\/(?:status|check-update|update|config)|think-translate\/(?:config|translate)|conversations(?:\/search|\/[^/?]+(?:\/(?:messages|activate|pin|recall))?)?|turns\/[^/?]+(?:\/(?:events|stop|messages))?)(?:\?[^#]*)?$/.test(target)) {
       throw new AppError('不支持的 Antigravity 操作。', { code: 'INVALID_ANTIGRAVITY_PATH', statusCode: 400 });
@@ -73,7 +80,11 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
         if (!cookie) await login();
         const response = await fetcher(new URL(target, url), {
           method, redirect: 'error', signal,
-          headers: { Cookie: cookie, ...(body === undefined ? {} : { 'Content-Type': contentType || 'application/json' }) },
+          headers: {
+            ...(extraHeaders || {}),
+            Cookie: cookie,
+            ...(body === undefined ? {} : { 'Content-Type': contentType || 'application/json' }),
+          },
           body: body === undefined ? undefined : Buffer.isBuffer(body) ? body : JSON.stringify(body),
         });
         if (response.status !== 401) return response;

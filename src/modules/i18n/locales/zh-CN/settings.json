@@ -78,6 +78,10 @@
     "sendByCtrlEnter": "使用 Ctrl+Enter 发送",
     "voiceEnabled": "语音（麦克风 + 朗读）",
     "sendByCtrlEnterDescription": "启用后，按 Ctrl+Enter 发送消息，而不是仅按 Enter。这对于使用输入法的用户可以避免意外发送。",
+    "enterKeyBehavior": "回车键行为",
+    "enterBehaviorDesktop": "Enter 发送",
+    "enterBehaviorTouch": "Enter 换行",
+    "enterKeyBehaviorDescription": "按设备自动适配：电脑按 Enter 直接发送（Shift+Enter 换行），手机和平板按 Enter 换行（点击发送按钮或按 Ctrl+Enter 发送）。",
     "dragHandle": {
       "dragging": "正在拖拽手柄",
       "closePanel": "关闭设置面板",
@@ -171,7 +175,8 @@
   "appearanceSettings": {
     "animatedThemes": {
       "title": "动态主题背景",
-      "builtinReady": "已内置 B 站动态主题头图与底栏（支持上传图片/视频替换）",
+      "builtinReady": "已内置 NAI 同人风景无缝循环动态壁纸（支持上传图片/视频替换）",
+      "oregairuReady": "两幅风景随明暗切换，带有轻柔的环境动效。",
       "restoreBuiltin": "恢复默认",
       "import": "自定义背景",
       "replace": "更换背景",
@@ -188,6 +193,9 @@
     "skins": {
       "bella": "贝拉 · 新版动态主题",
       "mygo": "MyGO!!!!! · 新版动态主题",
+      "gbc": "GBC 无刺有刺 · 动态主题",
+      "mujica": "Ave Mujica / 爱素 · 动态主题",
+      "oregairu": "春物 · 潮风",
       "agyGoogle": "Google 晨曦",
       "agyClaude": "Claude 暖纸",
       "agyNebula": "星云 Nebula",
@@ -247,8 +255,8 @@
         "description": "在编辑器中显示行号"
       },
       "fontSize": {
-        "label": "字体大小",
-        "description": "编辑器字体大小（px）"
+        "label": "代码编辑器字体大小",
+        "description": "仅控制右侧代码文件编辑器与预览字号（px）；聊天与全局字号请在上方「字体与阅读」调整"
       }
     }
   },

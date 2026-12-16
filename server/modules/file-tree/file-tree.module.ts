@@ -93,7 +93,11 @@ const fileTreeServices = createFileTreeService({
   fileSystem: fileTreeFileSystem,
   projects: fileTreeProjects,
   workspace: fileTreeWorkspace,
-  resolveMimeType: (filePath) => mime.lookup(filePath) || 'application/octet-stream',
+  resolveMimeType: (filePath) => {
+    const lower = filePath.toLowerCase();
+    if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4';
+    return mime.lookup(filePath) || 'application/octet-stream';
+  },
   fileSystemConcurrency: readFileSystemConcurrency(),
   logger: fileTreeLogger,
 });

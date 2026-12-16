@@ -531,6 +531,7 @@ async function dispatchRun(
     ...(preparedInjection?.extraMcpServers ? { extraMcpServers: preparedInjection.extraMcpServers } : {}),
     ...(preparedInjection?.extraEnv ? { extraEnv: preparedInjection.extraEnv } : {}),
     ...(preparedInjection?.orchestratorAutoAllow ? { orchestratorAutoAllow: true } : {}),
+    ...(preparedInjection?.browserUseAutoAllow ? { browserUseAutoAllow: true } : {}),
     ...(provider === 'codex' ? { fastMode } : {}),
     // Attachments are re-validated server-side: only direct children of the
     // global upload store may reach provider runtimes or their file tools.

@@ -9,6 +9,7 @@ import spawn from 'cross-spawn';
 
 import { appConfigDb } from '@/modules/database/index.js';
 import { providerMcpService } from '@/modules/providers/index.js';
+import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/index.js';
 import { getAppDataDir, getModuleDirectory } from '@/shared/utils.js';
 
 import { getBrowserUseRuntime } from './browser-use-runtime.js';
@@ -23,10 +24,28 @@ const BROWSER_USE_MCP_TOKEN_KEY = 'browser_use_mcp_token';
 type BrowserUseRuntime = ReturnType<typeof getBrowserUseRuntime>;
 type BrowserUseSessionStatus = 'ready' | 'stopped' | 'unavailable';
 
+export type BrowserUseActivityEntry = {
+  id: string;
+  at: string;
+  actor: 'agent' | 'user';
+  action: string;
+  detail: string | null;
+  url: string | null;
+  ok: boolean;
+};
+
+export type BrowserUseTabInfo = {
+  index: number;
+  url: string;
+  title: string;
+  active: boolean;
+};
+
 type BrowserUseSession = {
   id: string;
   ownerId: string;
-  createdBy: 'agent';
+  chatSessionId: string | null;
+  createdBy: 'agent' | 'user';
   runtime: BrowserUseRuntime;
   status: BrowserUseSessionStatus;
   url: string | null;
@@ -35,6 +54,7 @@ type BrowserUseSession = {
   createdAt: string;
   updatedAt: string;
   lastAction: string | null;
+  busyAction: string | null;
   message: string | null;
   profileName: string | null;
   viewport: {
@@ -47,6 +67,8 @@ type BrowserUseSession = {
     y: number;
     actor: 'agent' | 'user';
   } | null;
+  tabs: BrowserUseTabInfo[];
+  activityLog: BrowserUseActivityEntry[];
 };
 
 type PublicBrowserUseSession = Omit<BrowserUseSession, 'ownerId'>;
@@ -87,6 +109,81 @@ const MCP_SERVER_NAME = 'mintcli-browser';
 // Names written by earlier versions; removed whenever the entry is (re)registered or unregistered.
 const LEGACY_MCP_SERVER_NAMES = ['cloudcli-browser', 'cloudcli-browser-use'];
 const RUNTIME_READINESS_CACHE_TTL_MS = 30_000;
+const MAX_ACTIVITY_ENTRIES = 40;
+
+function normalizeChatSessionId(value?: string | null): string | null {
+  const normalized = String(value || '').trim();
+  return normalized ? normalized.slice(0, 128) : null;
+}
+
+function broadcastBrowserSessionUpdate(
+  session: BrowserUseSession | { id: string; chatSessionId?: string | null; status?: string },
+  eventType: 'created' | 'busy' | 'updated' | 'control' | 'stopped' | 'deleted',
+): void {
+  if (connectedClients.size === 0) {
+    return;
+  }
+  const full = 'activityLog' in session ? session : null;
+  const payload = JSON.stringify({
+    kind: 'browser_use_session_updated',
+    eventType,
+    browserSessionId: session.id,
+    chatSessionId: session.chatSessionId ?? null,
+    status: session.status ?? 'stopped',
+    url: full?.url ?? null,
+    title: full?.title ?? null,
+    lastAction: full?.lastAction ?? null,
+    busyAction: full?.busyAction ?? null,
+    controlMode: full?.controlMode ?? 'agent',
+    updatedAt: full?.updatedAt ?? new Date().toISOString(),
+    latestActivity: full && full.activityLog.length > 0 ? full.activityLog[full.activityLog.length - 1] : null,
+    sessionCount: sessions.size,
+    timestamp: new Date().toISOString(),
+  });
+  connectedClients.forEach((client) => {
+    if (client.readyState === WS_OPEN_STATE) {
+      try {
+        client.send(payload);
+      } catch {
+        // Ignore broken client sockets.
+      }
+    }
+  });
+}
+
+function recordActivity(
+  session: BrowserUseSession,
+  entry: {
+    actor: 'agent' | 'user';
+    action: string;
+    detail?: string | null;
+    url?: string | null;
+    ok?: boolean;
+  },
+): BrowserUseActivityEntry {
+  const item: BrowserUseActivityEntry = {
+    id: randomUUID(),
+    at: new Date().toISOString(),
+    actor: entry.actor,
+    action: entry.action,
+    detail: entry.detail ? String(entry.detail).slice(0, 240) : null,
+    url: entry.url ?? session.url ?? null,
+    ok: entry.ok !== false,
+  };
+  session.activityLog.push(item);
+  if (session.activityLog.length > MAX_ACTIVITY_ENTRIES) {
+    session.activityLog.splice(0, session.activityLog.length - MAX_ACTIVITY_ENTRIES);
+  }
+  return item;
+}
+
+function setSessionBusy(session: BrowserUseSession, action: string | null): void {
+  session.busyAction = action;
+  session.updatedAt = new Date().toISOString();
+  if (action) {
+    broadcastBrowserSessionUpdate(session, 'busy');
+  }
+}
 
 function readSettings(): BrowserUseSettings {
   try {
@@ -376,18 +473,37 @@ async function expireStaleSessions(now = Date.now()): Promise<void> {
 
     await closeHandle(session.id);
     session.status = 'stopped';
+    session.busyAction = null;
     session.updatedAt = new Date(now).toISOString();
     session.lastAction = 'expire';
     session.message = 'Browser session expired after inactivity.';
+    recordActivity(session, { actor: 'agent', action: 'expire', detail: '会话超时自动停止', ok: true });
+    broadcastBrowserSessionUpdate(session, 'stopped');
   }));
 }
 
-async function captureSession(session: BrowserUseSession, page: any): Promise<void> {
+async function collectTabs(handle: RuntimeHandle | undefined, activePage: any): Promise<BrowserUseTabInfo[]> {
+  const pages = handle?.context?.pages?.();
+  if (!Array.isArray(pages) || pages.length === 0) {
+    return [];
+  }
+  return Promise.all(
+    pages.map(async (page: any, index: number) => ({
+      index,
+      url: String(page.url?.() || ''),
+      title: String(await page.title?.().catch(() => '') || ''),
+      active: page === activePage,
+    })),
+  );
+}
+
+async function captureSession(session: BrowserUseSession, page: any, handle?: RuntimeHandle): Promise<void> {
   const screenshot = await page.screenshot({ type: 'jpeg', quality: 72, fullPage: false });
   session.screenshotDataUrl = `data:image/jpeg;base64,${Buffer.from(screenshot).toString('base64')}`;
   session.title = await page.title().catch(() => null);
   session.url = page.url() || session.url;
   session.viewport = page.viewportSize?.() || session.viewport;
+  session.tabs = await collectTabs(handle ?? handles.get(session.id), page);
   session.updatedAt = new Date().toISOString();
 }
 
@@ -478,6 +594,40 @@ export const browserUseService = {
     return getOrCreateMcpToken();
   },
 
+  prepareRunForSession(input: { sessionId: string; provider?: string }) {
+    const settings = readSettings();
+    if (!settings.enabled) {
+      return null;
+    }
+    const { command, args } = getMcpCommand();
+    const env: Record<string, string> = {
+      MINTCLI_BROWSER_USE_MCP_TOKEN: getOrCreateMcpToken(),
+      MINTCLI_BROWSER_USE_API_URL: getMcpApiUrl(),
+      MINTCLI_BROWSER_USE_CHAT_SESSION_ID: input.sessionId,
+    };
+    return {
+      extraMcpServers: {
+        [MCP_SERVER_NAME]: {
+          command,
+          args,
+          env,
+        },
+      },
+      browserUseAutoAllow: true,
+    };
+  },
+
+  bindChatSession(sessionId: string, chatSessionId?: string | null) {
+    const normalizedChatId = normalizeChatSessionId(chatSessionId);
+    if (!normalizedChatId) {
+      return;
+    }
+    const session = sessions.get(sessionId);
+    if (session && session.ownerId === AGENT_OWNER_ID) {
+      session.chatSessionId = normalizedChatId;
+    }
+  },
+
   async unregisterAgentMcp() {
     const results = (await Promise.all(
       [MCP_SERVER_NAME, ...LEGACY_MCP_SERVER_NAMES].map((name) => removeMcpServerFromAllProviders(name)),
@@ -497,10 +647,39 @@ export const browserUseService = {
     await expireStaleSessions();
     return [...sessions.values()]
       .filter((session) => session.ownerId === AGENT_OWNER_ID)
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
       .map(publicSession);
   },
 
-  async createAgentSession(options?: { profileName?: string | null }) {
+  async getSession(sessionId: string) {
+    await expireStaleSessions();
+    const session = sessions.get(sessionId);
+    if (!session || session.ownerId !== AGENT_OWNER_ID) {
+      return null;
+    }
+    return publicSession(session);
+  },
+
+  async refreshSession(sessionId: string) {
+    await expireStaleSessions();
+    const session = sessions.get(sessionId);
+    if (!session || session.ownerId !== AGENT_OWNER_ID) {
+      throw new Error('Browser session not found.');
+    }
+    const handle = handles.get(sessionId);
+    if (handle?.page && session.status === 'ready') {
+      await captureSession(session, handle.page, handle);
+      broadcastBrowserSessionUpdate(session, 'updated');
+    }
+    return publicSession(session);
+  },
+
+  async createAgentSession(options?: {
+    profileName?: string | null;
+    chatSessionId?: string | null;
+    initialUrl?: string | null;
+    createdBy?: 'agent' | 'user';
+  }) {
     const settings = readSettings();
     if (!settings.enabled) {
       throw new Error('Browser agent tools are disabled.');
@@ -508,12 +687,15 @@ export const browserUseService = {
 
     await expireStaleSessions();
     const profileName = normalizeProfileName(options?.profileName);
+    const chatSessionId = normalizeChatSessionId(options?.chatSessionId);
+    const actor: 'agent' | 'user' = options?.createdBy === 'user' ? 'user' : 'agent';
 
     const now = new Date().toISOString();
     const session: BrowserUseSession = {
       id: randomUUID(),
       ownerId: AGENT_OWNER_ID,
-      createdBy: 'agent',
+      chatSessionId,
+      createdBy: actor,
       runtime: getBrowserUseRuntime(),
       status: 'unavailable',
       url: null,
@@ -522,11 +704,14 @@ export const browserUseService = {
       createdAt: now,
       updatedAt: now,
       lastAction: 'create',
+      busyAction: 'create',
       message: null,
       profileName,
       viewport: { width: 1440, height: 900 },
-      controlMode: 'agent',
+      controlMode: actor === 'user' ? 'user' : 'agent',
       cursor: null,
+      tabs: [],
+      activityLog: [],
     };
 
     const activeOwnerSessions = ownerSessions(AGENT_OWNER_ID).filter((item) => item.status === 'ready');
@@ -536,8 +721,11 @@ export const browserUseService = {
 
     const readiness = getRuntimeReadiness();
     if (!settings.enabled || !readiness.playwrightInstalled || !readiness.chromiumInstalled || !readiness.playwright) {
+      session.busyAction = null;
       session.message = getSetupMessage(settings, readiness);
+      recordActivity(session, { actor, action: 'create', detail: session.message, ok: false });
       sessions.set(session.id, session);
+      broadcastBrowserSessionUpdate(session, 'created');
       return publicSession(session);
     }
 
@@ -567,9 +755,30 @@ export const browserUseService = {
     }
     session.status = 'ready';
     session.message = 'Browser session is ready.';
+    const handle: RuntimeHandle = { browser, context, page };
     sessions.set(session.id, session);
-    handles.set(session.id, { browser, context, page });
-    await captureSession(session, page);
+    handles.set(session.id, handle);
+    recordActivity(session, {
+      actor,
+      action: 'create',
+      detail: profileName ? `配置: ${profileName}` : '新浏览器会话',
+      ok: true,
+    });
+    if (options?.initialUrl && options.initialUrl.trim()) {
+      const normalized = normalizeUrl(options.initialUrl);
+      await page.goto(normalized, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      session.lastAction = actor === 'user' ? `user_navigate:${normalized}` : `navigate:${normalized}`;
+      recordActivity(session, {
+        actor,
+        action: actor === 'user' ? 'user_navigate' : 'navigate',
+        detail: normalized,
+        url: normalized,
+        ok: true,
+      });
+    }
+    session.busyAction = null;
+    await captureSession(session, page, handle);
+    broadcastBrowserSessionUpdate(session, 'created');
     return publicSession(session);
   },
 
@@ -618,11 +827,27 @@ export const browserUseService = {
     }
 
     const url = normalizeUrl(rawUrl);
-    await handle.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    session.lastAction = `navigate:${url}`;
-    session.cursor = null;
-    await captureSession(session, handle.page);
-    return publicSession(session);
+    setSessionBusy(session, `navigate:${url}`);
+    try {
+      await handle.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      session.lastAction = `navigate:${url}`;
+      session.cursor = null;
+      await captureSession(session, handle.page, handle);
+      recordActivity(session, { actor: 'agent', action: 'navigate', detail: url, url: session.url, ok: true });
+      return publicSession(session);
+    } catch (error) {
+      recordActivity(session, {
+        actor: 'agent',
+        action: 'navigate',
+        detail: `${url} (${error instanceof Error ? error.message : String(error)})`,
+        url: session.url,
+        ok: false,
+      });
+      throw error;
+    } finally {
+      session.busyAction = null;
+      broadcastBrowserSessionUpdate(session, 'updated');
+    }
   },
 
   async agentSnapshot(sessionId: string) {
@@ -631,12 +856,20 @@ export const browserUseService = {
     if (!handle?.page) {
       throw new Error('Browser runtime handle is not available.');
     }
-    await captureSession(session, handle.page);
-    const text = await handle.page.locator('body').innerText({ timeout: 5_000 }).catch(() => '');
-    return {
-      session: publicSession(session),
-      text: text.slice(0, 30_000),
-    };
+    setSessionBusy(session, 'snapshot');
+    try {
+      await captureSession(session, handle.page, handle);
+      const text = await handle.page.locator('body').innerText({ timeout: 5_000 }).catch(() => '');
+      session.lastAction = 'snapshot';
+      recordActivity(session, { actor: 'agent', action: 'snapshot', detail: session.title || session.url, url: session.url, ok: true });
+      return {
+        session: publicSession(session),
+        text: text.slice(0, 30_000),
+      };
+    } finally {
+      session.busyAction = null;
+      broadcastBrowserSessionUpdate(session, 'updated');
+    }
   },
 
   async agentClick(sessionId: string, input: { selector?: string; text?: string; x?: number; y?: number }) {
@@ -645,22 +878,45 @@ export const browserUseService = {
     if (!handle?.page) {
       throw new Error('Browser runtime handle is not available.');
     }
-    const point = await getActionPoint(handle.page, input);
+    const targetDesc = input.text
+      ? `"${input.text}"`
+      : input.selector
+        ? input.selector
+        : typeof input.x === 'number' && typeof input.y === 'number'
+          ? `(${input.x}, ${input.y})`
+          : '';
+    setSessionBusy(session, targetDesc ? `click:${targetDesc}` : 'click');
+    try {
+      const point = await getActionPoint(handle.page, input);
 
-    if (input.selector) {
-      await handle.page.locator(input.selector).first().click({ timeout: 10_000 });
-    } else if (input.text) {
-      await handle.page.getByText(input.text, { exact: false }).first().click({ timeout: 10_000 });
-    } else if (typeof input.x === 'number' && typeof input.y === 'number') {
-      await handle.page.mouse.click(input.x, input.y);
-    } else {
-      throw new Error('Provide selector, text, or x/y coordinates.');
+      if (input.selector) {
+        await handle.page.locator(input.selector).first().click({ timeout: 10_000 });
+      } else if (input.text) {
+        await handle.page.getByText(input.text, { exact: false }).first().click({ timeout: 10_000 });
+      } else if (typeof input.x === 'number' && typeof input.y === 'number') {
+        await handle.page.mouse.click(input.x, input.y);
+      } else {
+        throw new Error('Provide selector, text, or x/y coordinates.');
+      }
+
+      session.lastAction = targetDesc ? `click:${targetDesc}` : 'click';
+      session.cursor = point ? { ...point, actor: 'agent' } : null;
+      await captureSession(session, handle.page, handle);
+      recordActivity(session, { actor: 'agent', action: 'click', detail: targetDesc || null, url: session.url, ok: true });
+      return publicSession(session);
+    } catch (error) {
+      recordActivity(session, {
+        actor: 'agent',
+        action: 'click',
+        detail: `${targetDesc || 'element'} (${error instanceof Error ? error.message : String(error)})`,
+        url: session.url,
+        ok: false,
+      });
+      throw error;
+    } finally {
+      session.busyAction = null;
+      broadcastBrowserSessionUpdate(session, 'updated');
     }
-
-    session.lastAction = 'click';
-    session.cursor = point ? { ...point, actor: 'agent' } : null;
-    await captureSession(session, handle.page);
-    return publicSession(session);
   },
 
   async agentType(sessionId: string, input: { selector?: string; text: string; submit?: boolean }) {
@@ -669,22 +925,44 @@ export const browserUseService = {
     if (!handle?.page) {
       throw new Error('Browser runtime handle is not available.');
     }
+    const preview = input.text.length > 48 ? `${input.text.slice(0, 48)}…` : input.text;
+    setSessionBusy(session, `type:${preview}`);
+    try {
+      if (input.selector) {
+        await handle.page.locator(input.selector).first().fill(input.text, { timeout: 10_000 });
+        session.cursor = await getActionPoint(handle.page, input).then((point) => (
+          point ? { ...point, actor: 'agent' as const } : null
+        ));
+      } else {
+        await handle.page.keyboard.type(input.text);
+      }
+      if (input.submit) {
+        await handle.page.keyboard.press('Enter');
+      }
 
-    if (input.selector) {
-      await handle.page.locator(input.selector).first().fill(input.text, { timeout: 10_000 });
-      session.cursor = await getActionPoint(handle.page, input).then((point) => (
-        point ? { ...point, actor: 'agent' as const } : null
-      ));
-    } else {
-      await handle.page.keyboard.type(input.text);
+      session.lastAction = 'type';
+      await captureSession(session, handle.page, handle);
+      recordActivity(session, {
+        actor: 'agent',
+        action: 'type',
+        detail: input.selector ? `${input.selector}: "${preview}"` : `"${preview}"`,
+        url: session.url,
+        ok: true,
+      });
+      return publicSession(session);
+    } catch (error) {
+      recordActivity(session, {
+        actor: 'agent',
+        action: 'type',
+        detail: error instanceof Error ? error.message : String(error),
+        url: session.url,
+        ok: false,
+      });
+      throw error;
+    } finally {
+      session.busyAction = null;
+      broadcastBrowserSessionUpdate(session, 'updated');
     }
-    if (input.submit) {
-      await handle.page.keyboard.press('Enter');
-    }
-
-    session.lastAction = 'type';
-    await captureSession(session, handle.page);
-    return publicSession(session);
   },
 
   async agentFillForm(sessionId: string, fields: Array<{ selector: string; value: string }>) {
@@ -693,17 +971,24 @@ export const browserUseService = {
     if (!handle?.page) {
       throw new Error('Browser runtime handle is not available.');
     }
-    for (const field of fields) {
-      await handle.page.locator(field.selector).first().fill(field.value, { timeout: 10_000 });
+    setSessionBusy(session, `fill_form:${fields.length} fields`);
+    try {
+      for (const field of fields) {
+        await handle.page.locator(field.selector).first().fill(field.value, { timeout: 10_000 });
+      }
+      session.lastAction = 'fill_form';
+      if (fields[0]) {
+        session.cursor = await getActionPoint(handle.page, { selector: fields[0].selector }).then((point) => (
+          point ? { ...point, actor: 'agent' as const } : null
+        ));
+      }
+      await captureSession(session, handle.page, handle);
+      recordActivity(session, { actor: 'agent', action: 'fill_form', detail: `${fields.length} 个表单项`, url: session.url, ok: true });
+      return publicSession(session);
+    } finally {
+      session.busyAction = null;
+      broadcastBrowserSessionUpdate(session, 'updated');
     }
-    session.lastAction = 'fill_form';
-    if (fields[0]) {
-      session.cursor = await getActionPoint(handle.page, { selector: fields[0].selector }).then((point) => (
-        point ? { ...point, actor: 'agent' as const } : null
-      ));
-    }
-    await captureSession(session, handle.page);
-    return publicSession(session);
   },
 
   async agentPressKey(sessionId: string, key: string) {
@@ -712,10 +997,17 @@ export const browserUseService = {
     if (!handle?.page) {
       throw new Error('Browser runtime handle is not available.');
     }
-    await handle.page.keyboard.press(key);
-    session.lastAction = `press_key:${key}`;
-    await captureSession(session, handle.page);
-    return publicSession(session);
+    setSessionBusy(session, `press_key:${key}`);
+    try {
+      await handle.page.keyboard.press(key);
+      session.lastAction = `press_key:${key}`;
+      await captureSession(session, handle.page, handle);
+      recordActivity(session, { actor: 'agent', action: 'press_key', detail: key, url: session.url, ok: true });
+      return publicSession(session);
+    } finally {
+      session.busyAction = null;
+      broadcastBrowserSessionUpdate(session, 'updated');
+    }
   },
 
   async agentSelectOption(sessionId: string, selector: string, values: string[]) {
@@ -724,13 +1016,20 @@ export const browserUseService = {
     if (!handle?.page) {
       throw new Error('Browser runtime handle is not available.');
     }
-    await handle.page.locator(selector).first().selectOption(values, { timeout: 10_000 });
-    session.lastAction = 'select_option';
-    session.cursor = await getActionPoint(handle.page, { selector }).then((point) => (
-      point ? { ...point, actor: 'agent' as const } : null
-    ));
-    await captureSession(session, handle.page);
-    return publicSession(session);
+    setSessionBusy(session, `select_option:${selector}`);
+    try {
+      await handle.page.locator(selector).first().selectOption(values, { timeout: 10_000 });
+      session.lastAction = 'select_option';
+      session.cursor = await getActionPoint(handle.page, { selector }).then((point) => (
+        point ? { ...point, actor: 'agent' as const } : null
+      ));
+      await captureSession(session, handle.page, handle);
+      recordActivity(session, { actor: 'agent', action: 'select_option', detail: `${selector} -> ${values.join(', ')}`, url: session.url, ok: true });
+      return publicSession(session);
+    } finally {
+      session.busyAction = null;
+      broadcastBrowserSessionUpdate(session, 'updated');
+    }
   },
 
   async agentWaitFor(sessionId: string, input: { text?: string; url?: string; timeoutMs?: number }) {
@@ -740,16 +1039,24 @@ export const browserUseService = {
       throw new Error('Browser runtime handle is not available.');
     }
     const timeout = Math.max(250, Math.min(input.timeoutMs || 5_000, 30_000));
-    if (input.text) {
-      await handle.page.getByText(input.text, { exact: false }).first().waitFor({ timeout });
-    } else if (input.url) {
-      await handle.page.waitForURL(input.url, { timeout });
-    } else {
-      await handle.page.waitForTimeout(timeout);
+    const waitDetail = input.text ? `text "${input.text}"` : input.url ? `url ${input.url}` : `${timeout}ms`;
+    setSessionBusy(session, `wait_for:${waitDetail}`);
+    try {
+      if (input.text) {
+        await handle.page.getByText(input.text, { exact: false }).first().waitFor({ timeout });
+      } else if (input.url) {
+        await handle.page.waitForURL(input.url, { timeout });
+      } else {
+        await handle.page.waitForTimeout(timeout);
+      }
+      session.lastAction = 'wait_for';
+      await captureSession(session, handle.page, handle);
+      recordActivity(session, { actor: 'agent', action: 'wait_for', detail: waitDetail, url: session.url, ok: true });
+      return publicSession(session);
+    } finally {
+      session.busyAction = null;
+      broadcastBrowserSessionUpdate(session, 'updated');
     }
-    session.lastAction = 'wait_for';
-    await captureSession(session, handle.page);
-    return publicSession(session);
   },
 
   async agentTabs(sessionId: string, input: { action?: 'list' | 'new' | 'select' | 'close'; index?: number; url?: string }) {
@@ -759,37 +1066,42 @@ export const browserUseService = {
       throw new Error('Browser runtime handle is not available.');
     }
     const action = input.action || 'list';
-    if (action === 'new') {
-      const page = await handle.context.newPage();
-      handles.set(sessionId, { ...handle, page });
-      if (input.url) {
-        await this.agentNavigate(sessionId, input.url);
+    setSessionBusy(session, `tabs:${action}`);
+    try {
+      if (action === 'new') {
+        const page = await handle.context.newPage();
+        handles.set(sessionId, { ...handle, page });
+        if (input.url) {
+          const url = normalizeUrl(input.url);
+          await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        }
+      } else if (action === 'select') {
+        const page = handle.context.pages()[input.index || 0];
+        if (!page) {
+          throw new Error('Tab not found.');
+        }
+        handles.set(sessionId, { ...handle, page });
+      } else if (action === 'close') {
+        const pages = handle.context.pages();
+        const page = pages[input.index ?? pages.indexOf(handle.page)];
+        if (!page) {
+          throw new Error('Tab not found.');
+        }
+        await page.close();
+        handles.set(sessionId, { ...handle, page: handle.context.pages()[0] || await handle.context.newPage() });
       }
-    } else if (action === 'select') {
-      const page = handle.context.pages()[input.index || 0];
-      if (!page) {
-        throw new Error('Tab not found.');
-      }
-      handles.set(sessionId, { ...handle, page });
-    } else if (action === 'close') {
-      const pages = handle.context.pages();
-      const page = pages[input.index ?? pages.indexOf(handle.page)];
-      if (!page) {
-        throw new Error('Tab not found.');
-      }
-      await page.close();
-      handles.set(sessionId, { ...handle, page: handle.context.pages()[0] || await handle.context.newPage() });
+      const updatedHandle = handles.get(sessionId);
+      await captureSession(session, updatedHandle?.page || handle.page, updatedHandle ?? handle);
+      session.lastAction = `tabs:${action}`;
+      recordActivity(session, { actor: 'agent', action: 'tabs', detail: input.url ? `${action} ${input.url}` : action, url: session.url, ok: true });
+      return {
+        session: publicSession(session),
+        tabs: session.tabs,
+      };
+    } finally {
+      session.busyAction = null;
+      broadcastBrowserSessionUpdate(session, 'updated');
     }
-    const updatedHandle = handles.get(sessionId);
-    await captureSession(session, updatedHandle?.page || handle.page);
-    return {
-      session: publicSession(session),
-      tabs: handle.context.pages().map((page: any, index: number) => ({
-        index,
-        url: page.url(),
-        active: page === (updatedHandle?.page || handle.page),
-      })),
-    };
   },
 
   async setControlMode(sessionId: string, mode: 'agent' | 'user') {
@@ -802,15 +1114,35 @@ export const browserUseService = {
     session.updatedAt = new Date().toISOString();
     const handle = handles.get(sessionId);
     if (handle?.page && session.status === 'ready') {
-      await captureSession(session, handle.page).catch(() => undefined);
+      await captureSession(session, handle.page, handle).catch(() => undefined);
     }
+    recordActivity(session, {
+      actor: 'user',
+      action: mode === 'user' ? 'user_take_control' : 'user_release_control',
+      detail: mode === 'user' ? '用户接管浏览器控制' : '归还控制权给 Agent',
+      url: session.url,
+      ok: true,
+    });
+    broadcastBrowserSessionUpdate(session, 'control');
     return publicSession(session);
   },
 
   async userInteract(
     sessionId: string,
     input: {
-      action: 'click' | 'dblclick' | 'type' | 'press' | 'scroll' | 'navigate' | 'back' | 'forward' | 'reload';
+      action:
+        | 'click'
+        | 'dblclick'
+        | 'type'
+        | 'press'
+        | 'scroll'
+        | 'navigate'
+        | 'back'
+        | 'forward'
+        | 'reload'
+        | 'select_tab'
+        | 'new_tab'
+        | 'close_tab';
       normX?: number;
       normY?: number;
       x?: number;
@@ -819,6 +1151,7 @@ export const browserUseService = {
       key?: string;
       deltaY?: number;
       url?: string;
+      tabIndex?: number;
     },
   ) {
     const session = sessions.get(sessionId);
@@ -847,65 +1180,122 @@ export const browserUseService = {
     };
 
     session.controlMode = 'user';
+    let activePage = handle.page;
+    let activityDetail: string | null = null;
 
     switch (input.action) {
       case 'click': {
         const pt = resolveCoords();
-        await handle.page.mouse.click(pt.x, pt.y);
+        await activePage.mouse.click(pt.x, pt.y);
         session.cursor = { ...pt, actor: 'user' };
         session.lastAction = `user_click:${pt.x},${pt.y}`;
+        activityDetail = `(${pt.x}, ${pt.y})`;
         break;
       }
       case 'dblclick': {
         const pt = resolveCoords();
-        await handle.page.mouse.dblclick(pt.x, pt.y);
+        await activePage.mouse.dblclick(pt.x, pt.y);
         session.cursor = { ...pt, actor: 'user' };
         session.lastAction = `user_dblclick:${pt.x},${pt.y}`;
+        activityDetail = `(${pt.x}, ${pt.y})`;
         break;
       }
       case 'type': {
         if (input.text) {
-          await handle.page.keyboard.type(input.text);
+          await activePage.keyboard.type(input.text);
+          activityDetail = input.text.length > 48 ? `${input.text.slice(0, 48)}…` : input.text;
         }
         session.lastAction = 'user_type';
         break;
       }
       case 'press': {
         if (input.key) {
-          await handle.page.keyboard.press(input.key);
+          await activePage.keyboard.press(input.key);
+          activityDetail = input.key;
         }
         session.lastAction = `user_press:${input.key || ''}`;
         break;
       }
       case 'scroll': {
         const deltaY = typeof input.deltaY === 'number' ? input.deltaY : 400;
-        await handle.page.mouse.wheel(0, deltaY);
+        await activePage.mouse.wheel(0, deltaY);
         session.lastAction = `user_scroll:${deltaY}`;
+        activityDetail = deltaY > 0 ? `向下 ${deltaY}px` : `向上 ${Math.abs(deltaY)}px`;
         break;
       }
       case 'navigate': {
         if (input.url) {
           const url = normalizeUrl(input.url);
-          await handle.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          await activePage.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
           session.lastAction = `user_navigate:${url}`;
+          activityDetail = url;
         }
         break;
       }
       case 'back':
-        await handle.page.goBack({ timeout: 10_000 }).catch(() => undefined);
+        await activePage.goBack({ timeout: 10_000 }).catch(() => undefined);
         session.lastAction = 'user_back';
         break;
       case 'forward':
-        await handle.page.goForward({ timeout: 10_000 }).catch(() => undefined);
+        await activePage.goForward({ timeout: 10_000 }).catch(() => undefined);
         session.lastAction = 'user_forward';
         break;
       case 'reload':
-        await handle.page.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => undefined);
+        await activePage.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => undefined);
         session.lastAction = 'user_reload';
         break;
+      case 'select_tab': {
+        const pages = handle.context?.pages?.() || [];
+        const targetPage = pages[input.tabIndex ?? 0];
+        if (!targetPage) {
+          throw new Error('Tab not found.');
+        }
+        activePage = targetPage;
+        handles.set(sessionId, { ...handle, page: activePage });
+        session.lastAction = `user_select_tab:${input.tabIndex ?? 0}`;
+        activityDetail = `标签页 #${(input.tabIndex ?? 0) + 1}`;
+        break;
+      }
+      case 'new_tab': {
+        if (!handle.context?.newPage) {
+          throw new Error('Browser context is not available.');
+        }
+        activePage = await handle.context.newPage();
+        handles.set(sessionId, { ...handle, page: activePage });
+        if (input.url) {
+          const url = normalizeUrl(input.url);
+          await activePage.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          activityDetail = url;
+        }
+        session.lastAction = 'user_new_tab';
+        break;
+      }
+      case 'close_tab': {
+        const pages = handle.context?.pages?.() || [];
+        const targetIdx = typeof input.tabIndex === 'number' ? input.tabIndex : pages.indexOf(activePage);
+        const targetPage = pages[targetIdx];
+        if (!targetPage) {
+          throw new Error('Tab not found.');
+        }
+        await targetPage.close();
+        const remaining = handle.context?.pages?.() || [];
+        activePage = remaining[0] || await handle.context.newPage();
+        handles.set(sessionId, { ...handle, page: activePage });
+        session.lastAction = 'user_close_tab';
+        activityDetail = `关闭标签页 #${targetIdx + 1}`;
+        break;
+      }
     }
 
-    await captureSession(session, handle.page);
+    await captureSession(session, activePage, handles.get(sessionId) ?? handle);
+    recordActivity(session, {
+      actor: 'user',
+      action: `user_${input.action}`,
+      detail: activityDetail,
+      url: session.url,
+      ok: true,
+    });
+    broadcastBrowserSessionUpdate(session, 'updated');
     return publicSession(session);
   },
 
@@ -926,7 +1316,15 @@ export const browserUseService = {
     await handle.page.setViewportSize({ width, height });
     session.viewport = { width, height };
     session.lastAction = input.deviceLabel ? `viewport:${input.deviceLabel}` : `viewport:${width}x${height}`;
-    await captureSession(session, handle.page);
+    await captureSession(session, handle.page, handle);
+    recordActivity(session, {
+      actor: 'user',
+      action: 'viewport',
+      detail: input.deviceLabel || `${width}×${height}`,
+      url: session.url,
+      ok: true,
+    });
+    broadcastBrowserSessionUpdate(session, 'updated');
     return publicSession(session);
   },
 
@@ -1045,9 +1443,12 @@ export const browserUseService = {
     await closeHandle(sessionId);
 
     session.status = 'stopped';
+    session.busyAction = null;
     session.updatedAt = new Date().toISOString();
     session.lastAction = 'stop';
     session.message = 'Browser session stopped. Create a new session to continue browsing.';
+    recordActivity(session, { actor: 'user', action: 'stop', detail: '会话已停止', url: session.url, ok: true });
+    broadcastBrowserSessionUpdate(session, 'stopped');
     return { stopped: true, session: publicSession(session) };
   },
 
@@ -1059,6 +1460,7 @@ export const browserUseService = {
 
     await closeHandle(sessionId);
     sessions.delete(sessionId);
+    broadcastBrowserSessionUpdate(session, 'deleted');
     return { deleted: true, sessionId };
   },
 

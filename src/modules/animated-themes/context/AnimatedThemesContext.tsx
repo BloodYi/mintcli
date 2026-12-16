@@ -29,7 +29,7 @@ const STORAGE_KEY = 'dynamic-backdrops';
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 
 function isAnimatedThemeId(mode: ThemeMode): mode is AnimatedThemeId {
-  return mode === 'bella' || mode === 'mygo';
+  return mode === 'bella' || mode === 'mygo' || mode === 'gbc' || mode === 'mujica' || mode === 'oregairu';
 }
 
 function openDatabase(): Promise<IDBDatabase> {

@@ -6,12 +6,35 @@ import { beforeEach, test, vi } from 'vitest';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
 import StreamingMarkdown from '@/modules/chat/transcript/StreamingMarkdown';
 import { MarkdownWorkspaceContext } from '@/modules/chat/context/MarkdownWorkspaceContext';
+import { clearVerifiedMediaSourceCache } from '@/modules/chat/transcript/markdownMedia';
 
 const readFileBlob = vi.fn();
-let directVideo = false;
+let enableDirectUrls = false;
+const fileContentUrlImpl = (
+  projectId: string,
+  filePath: string,
+  options: { download?: boolean; preview?: boolean; width?: number } = {},
+) => {
+  const params = new URLSearchParams({ path: filePath });
+  if (options.download) params.set('download', '1');
+  if (options.preview) params.set('preview', '1');
+  if (options.preview && options.width) params.set('w', String(options.width));
+  return `/api/file-tree/projects/${encodeURIComponent(projectId)}/files/content?${params.toString()}`;
+};
+const antigravityDownloadUrlImpl = (filePath: string, options: { inline?: boolean } = {}) => {
+  const params = new URLSearchParams({ path: filePath });
+  if (options.inline) params.set('inline', '1');
+  return `/api/antigravity/download?${params.toString()}`;
+};
+
 vi.mock('@/shared/api', () => ({
   api: {
-    get fileContentUrl() { return directVideo ? () => '/stream/video' : undefined; },
+    get fileContentUrl() {
+      return enableDirectUrls ? fileContentUrlImpl : undefined;
+    },
+    get antigravity() {
+      return enableDirectUrls ? { downloadUrl: antigravityDownloadUrlImpl } : undefined;
+    },
     readFileBlob: (...args: unknown[]) => readFileBlob(...args),
   },
 }));
@@ -32,7 +55,8 @@ URL.createObjectURL = createObjectURL;
 URL.revokeObjectURL = revokeObjectURL;
 
 beforeEach(() => {
-  directVideo = false;
+  enableDirectUrls = false;
+  clearVerifiedMediaSourceCache();
   readFileBlob.mockReset();
   createObjectURL.mockClear();
   revokeObjectURL.mockClear();
@@ -247,6 +271,80 @@ test('StreamingMarkdown deduplicates a download link in the pending half when th
   assert.ok(view.getByRole('button', { name: '📥 点击下载 v2.mp4' }));
 });
 
+test('direct streaming URLs render <video> and lazy preview <img> immediately without buffering blobs', async () => {
+  enableDirectUrls = true;
+
+  const view = renderInProject(
+    '![封面](/home/ubuntu/shot.png)\n\n[📥 点击下载 bella-light-live.mp4](/api/download?path=/home/ubuntu/bella-light-live.mp4)',
+  );
+
+  const img = view.getByRole('img') as HTMLImageElement;
+  assert.equal(
+    img.getAttribute('src'),
+    '/api/file-tree/projects/project-1/files/content?path=%2Fhome%2Fubuntu%2Fbella-light-live.mp4'.replace(
+      'bella-light-live.mp4',
+      'shot.png',
+    ) + '&preview=1&w=1280',
+  );
+  assert.equal(img.getAttribute('loading'), 'lazy');
+
+  const video = view.container.querySelector('video') as HTMLVideoElement;
+  assert.ok(video);
+  assert.equal(
+    video.getAttribute('src'),
+    '/api/file-tree/projects/project-1/files/content?path=%2Fhome%2Fubuntu%2Fbella-light-live.mp4',
+  );
+  assert.equal(video.getAttribute('preload'), 'metadata');
+  assert.equal(readFileBlob.mock.calls.length, 0, 'must not eagerly download whole files as blobs');
+
+  const downloadLink = view.getByRole('link', { name: '📥 点击下载 bella-light-live.mp4' }) as HTMLAnchorElement;
+  assert.equal(
+    downloadLink.getAttribute('href'),
+    '/api/file-tree/projects/project-1/files/content?path=%2Fhome%2Fubuntu%2Fbella-light-live.mp4&download=1',
+  );
+  assert.equal(downloadLink.getAttribute('download'), 'bella-light-live.mp4');
+
+  // Once the video fires loadedmetadata, clicking download uses the 0ms native
+  // link fast path without even running a HEAD probe.
+  fireEvent.loadedMetadata(video);
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+  try {
+    fireEvent.click(downloadLink);
+    assert.equal(readFileBlob.mock.calls.length, 0);
+    assert.ok(view.getByText('已开始下载'));
+  } finally {
+    clickSpy.mockRestore();
+  }
+});
+
+test('clicking an unverified direct download runs a 0-byte HEAD probe then triggers native browser download', async () => {
+  enableDirectUrls = true;
+  readFileBlob.mockResolvedValue({ ok: true, status: 200 });
+
+  const clickedLinks: Array<{ href: string; download: string }> = [];
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    clickedLinks.push({ href: this.getAttribute('href') || '', download: this.download });
+  });
+
+  try {
+    const view = renderInProject('[📥 点击下载 archive.zip](/api/download?path=/home/ubuntu/archive.zip)');
+    const link = view.getByRole('link', { name: '📥 点击下载 archive.zip' });
+    fireEvent.click(link);
+
+    await waitFor(() => {
+      assert.equal(clickedLinks.length, 1);
+    });
+    assert.equal(readFileBlob.mock.calls.length, 1);
+    assert.equal(readFileBlob.mock.calls[0][2]?.method, 'HEAD');
+    assert.deepEqual(clickedLinks[0], {
+      href: '/api/file-tree/projects/project-1/files/content?path=%2Fhome%2Fubuntu%2Farchive.zip&download=1',
+      download: 'archive.zip',
+    });
+  } finally {
+    clickSpy.mockRestore();
+  }
+});
+
 test('offscreen video stays idle and a fallback blob remains valid until unmount', async () => {
   let show!: () => void;
   vi.stubGlobal('IntersectionObserver', class {
@@ -256,7 +354,7 @@ test('offscreen video stays idle and a fallback blob remains valid until unmount
     observe() {}
     disconnect() {}
   });
-  directVideo = true;
+  enableDirectUrls = true;
   readFileBlob.mockResolvedValue({ ok: true, blob: async () => new Blob(['mp4'], { type: 'video/mp4' }) });
   try {
     const view = renderInProject('![clip](clip.mp4)');
@@ -265,9 +363,10 @@ test('offscreen video stays idle and a fallback blob remains valid until unmount
     act(() => show());
     const player = view.container.querySelector('video')!;
     assert.equal(player.preload, 'metadata');
-    assert.equal(player.getAttribute('src'), '/stream/video');
+    assert.equal(player.getAttribute('src'), fileContentUrlImpl('project-1','clip.mp4'));
     assert.equal(readFileBlob.mock.calls.length, 0);
     fireEvent.error(player);
+    fireEvent.error(view.container.querySelector("video")!);
     await waitFor(() => assert.equal(view.container.querySelector('video')?.getAttribute('src'), OBJECT_URL));
     assert.equal(revokeObjectURL.mock.calls.length, 0);
     view.unmount();

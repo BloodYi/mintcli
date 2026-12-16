@@ -2,6 +2,7 @@ import { DownloadIcon, FileArchiveIcon, FileCodeIcon, FileIcon, FileTextIcon } f
 import { useState } from 'react';
 
 import { api } from '@/shared/api';
+import { triggerBlobDownload } from '@/modules/chat/transcript/markdownMedia';
 import type { ChatAttachment } from '@/shared/types';
 
 type ChatMessageFilesProps = {
@@ -27,24 +28,20 @@ const getFileIcon = (file: ChatAttachment) => {
 function ChatMessageFile({ file }: { file: ChatAttachment }) {
   const [isDownloading, setIsDownloading] = useState(false);
   const name = file.name || file.path?.split(/[\\/]/).pop() || 'Attached file';
+  const storedName = file.path?.split(/[\\/]/).pop() || '';
   const FileTypeIcon = getFileIcon(file);
   const size = formatFileSize(file.size);
+  const directUrl = storedName && typeof api.assets?.fileUrl === 'function'
+    ? api.assets.fileUrl(storedName, { download: true })
+    : null;
 
-  const download = async () => {
-    if (!file.path || isDownloading) return;
-    const storedName = file.path.split(/[\\/]/).pop();
-    if (!storedName) return;
-
+  const downloadFallback = async () => {
+    if (!storedName || isDownloading) return;
     setIsDownloading(true);
     try {
       const response = await api.assets.file(storedName);
       if (!response.ok) return;
-      const blobUrl = URL.createObjectURL(await response.blob());
-      const anchor = document.createElement('a');
-      anchor.href = blobUrl;
-      anchor.download = name;
-      anchor.click();
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 0);
+      triggerBlobDownload(await response.blob(), name);
     } catch (error) {
       console.error(`Failed to download attachment "${name}":`, error);
     } finally {
@@ -52,14 +49,10 @@ function ChatMessageFile({ file }: { file: ChatAttachment }) {
     }
   };
 
-  return (
-    <button
-      type="button"
-      onClick={() => void download()}
-      disabled={!file.path || isDownloading}
-      className="group/file flex w-64 max-w-full items-center gap-3 rounded-xl border border-border/50 bg-card px-3 py-2.5 text-left shadow-sm transition-colors hover:bg-accent/60 disabled:cursor-default disabled:hover:bg-card"
-      aria-label={`Download ${name}`}
-    >
+  const cardClass = 'group/file flex w-64 max-w-full items-center gap-3 rounded-xl border border-border/50 bg-card px-3 py-2.5 text-left shadow-sm transition-colors hover:bg-accent/60 disabled:cursor-default disabled:hover:bg-card';
+
+  const cardBody = (
+    <>
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
         <FileTypeIcon className="h-5 w-5" aria-hidden />
       </div>
@@ -73,6 +66,31 @@ function ChatMessageFile({ file }: { file: ChatAttachment }) {
         }`}
         aria-hidden
       />
+    </>
+  );
+
+  if (directUrl) {
+    return (
+      <a
+        href={directUrl}
+        download={name}
+        className={cardClass}
+        aria-label={`Download ${name}`}
+      >
+        {cardBody}
+      </a>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => void downloadFallback()}
+      disabled={!file.path || isDownloading}
+      className={cardClass}
+      aria-label={`Download ${name}`}
+    >
+      {cardBody}
     </button>
   );
 }

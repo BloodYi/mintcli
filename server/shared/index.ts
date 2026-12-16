@@ -16,6 +16,16 @@ export { resolveManagedCli, resolveCodexLauncher, readCodexVersion } from './uti
 // Used by account authorization services to parse safe fields from native CLI output.
 export { stripAnsiSequences } from './utils.js';
 
+// Used by file-tree and assets routes for RFC 5987 downloads, Range abort handling, and cached WebP previews.
+export {
+  buildAttachmentDisposition,
+  getImagePreviewEtag,
+  isClientAbortError,
+  matchesIfNoneMatch,
+  normalizePreviewWidth,
+  tryBuildImagePreview,
+} from './media-preview.js';
+
 export type {
   MonitorGlobalModelUsage,
   MonitorGlobalSummary,

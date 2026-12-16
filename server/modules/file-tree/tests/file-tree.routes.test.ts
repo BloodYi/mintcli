@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 
@@ -21,7 +21,6 @@ function createFakeServices(overrides: Partial<FileTreeServices> = {}): FileTree
     browseWorkspace: unexpectedOperation,
     createWorkspaceFolder: unexpectedOperation,
     readTextFile: unexpectedOperation,
-    resolveContentFile: unexpectedOperation,
     openFile: unexpectedOperation,
     saveTextFile: unexpectedOperation,
     listProjectFiles: unexpectedOperation,
@@ -229,27 +228,104 @@ test('files/content releases the opened file when the client disconnected while 
   }
 });
 
-test('video seeks read only the requested bytes from the authorized target', async t => {
-  const root = await mkdtemp(path.join(tmpdir(), 'video-range-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const filePath = path.join(root, 'authorized.mp4');
-  await writeFile(filePath, '0123456789');
+test('files/content with resolveContentFile supports Range 206, HEAD, ETag 304, and UTF-8 download=1', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'file-tree-range-'));
+  const videoPath = path.join(dir, '演示视频.mp4');
+  const payload = Buffer.alloc(64 * 1024, 0x41);
+  payload.write('FTYP_HEAD', 0, 'ascii');
+  payload.write('MOOV_TAIL', payload.length - 9, 'ascii');
+  await writeFile(videoPath, payload);
+  const stats = await stat(videoPath);
+
   const services = createFakeServices({
-    resolveContentFile: async (project, requested) => {
-      assert.equal(project, 'p');
-      assert.equal(requested, 'clip.mp4');
-      return { filePath, contentType: 'video/mp4' };
-    },
+    resolveContentFile: async () => ({
+      contentType: 'video/mp4',
+      filePath: videoPath,
+      size: stats.size,
+      mtimeMs: stats.mtime.getTime(),
+    }),
   });
-  await withFileTreeServer(services, async base => {
-    const url = `${base}/api/file-tree/projects/p/files/content?path=clip.mp4`;
-    const head = await fetch(url, { method: 'HEAD' });
-    assert.equal(head.headers.get('accept-ranges'), 'bytes');
-    const part = await fetch(url, { headers: { Range: 'bytes=3-5' } });
-    assert.equal(part.status, 206);
-    assert.equal(part.headers.get('content-range'), 'bytes 3-5/10');
-    assert.equal(await part.text(), '345');
-    const invalid = await fetch(url, { headers: { Range: 'bytes=12-' } });
-    assert.equal(invalid.status, 416);
+
+  try {
+    await withFileTreeServer(services, async (baseUrl) => {
+      const url = `${baseUrl}/api/file-tree/projects/project-1/files/content?path=${encodeURIComponent('演示视频.mp4')}`;
+
+      const head = await fetch(url, { method: 'HEAD' });
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get('accept-ranges'), 'bytes');
+      assert.equal(head.headers.get('content-length'), String(payload.length));
+      assert.equal(head.headers.get('content-type'), 'video/mp4');
+      assert.equal(head.headers.get('cache-control'), 'private, no-cache');
+      const etag = head.headers.get('etag');
+      assert.ok(etag);
+
+      const ranged = await fetch(url, { headers: { Range: 'bytes=0-15' } });
+      assert.equal(ranged.status, 206);
+      assert.equal(ranged.headers.get('content-range'), `bytes 0-15/${payload.length}`);
+      assert.equal((await ranged.arrayBuffer()).byteLength, 16);
+
+      // Real browsers send Cache-Control: max-age=0 on ETag revalidation
+      // (undici fetch injects Cache-Control: no-cache when If-None-Match is set manually).
+      const notModified = await fetch(url, {
+        headers: { 'If-None-Match': etag, 'Cache-Control': 'max-age=0' },
+      });
+      assert.equal(notModified.status, 304);
+
+      const download = await fetch(`${url}&download=1`);
+      assert.equal(download.status, 200);
+      const disposition = download.headers.get('content-disposition') || '';
+      assert.match(disposition, /^attachment;/);
+      assert.match(disposition, /filename\*=UTF-8''%E6%BC%94%E7%A4%BA%E8%A7%86%E9%A2%91\.mp4/);
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('files/content preview=1 generates a compact cached WebP preview with 304 revalidation for large PNGs', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'file-tree-preview-'));
+  const imagePath = path.join(dir, 'large.png');
+  // Build a deterministic >200KB noisy PNG via sharp so preview compression is exercised end-to-end.
+  const sharpMod = await import('sharp');
+  const sharp = (sharpMod.default ?? sharpMod) as unknown as (input: Buffer, opts?: unknown) => {
+    png(opts?: unknown): { toFile(filePath: string): Promise<void> };
+  };
+  const width = 1600;
+  const height = 1000;
+  const raw = Buffer.alloc(width * height * 3);
+  for (let i = 0; i < raw.length; i += 3) {
+    raw[i] = (i * 31) & 0xff;
+    raw[i + 1] = ((i >> 3) * 17) & 0xff;
+    raw[i + 2] = ((i >> 5) * 13) & 0xff;
+  }
+  await sharp(raw, { raw: { width, height, channels: 3 } }).png({ compressionLevel: 0 }).toFile(imagePath);
+  const stats = await stat(imagePath);
+  assert.ok(stats.size > 200 * 1024);
+
+  const services = createFakeServices({
+    resolveContentFile: async () => ({
+      contentType: 'image/png',
+      filePath: imagePath,
+      size: stats.size,
+      mtimeMs: stats.mtime.getTime(),
+    }),
   });
+
+  try {
+    await withFileTreeServer(services, async (baseUrl) => {
+      const previewUrl = `${baseUrl}/api/file-tree/projects/project-1/files/content?path=large.png&preview=1&w=640`;
+      const first = await fetch(previewUrl);
+      assert.equal(first.status, 200);
+      assert.equal(first.headers.get('content-type'), 'image/webp');
+      const etag = first.headers.get('etag');
+      assert.ok(etag);
+      const bytes = await first.arrayBuffer();
+      assert.ok(bytes.byteLength > 0 && bytes.byteLength < stats.size * 0.5);
+
+      const second = await fetch(previewUrl, { headers: { 'If-None-Match': etag } });
+      assert.equal(second.status, 304);
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

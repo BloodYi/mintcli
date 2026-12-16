@@ -12,11 +12,31 @@ type ImageViewerProps = {
 
 /** Rendered by FileTree to preview an image file picked in the tree. */
 export default function ImageViewer({ file, onClose }: ImageViewerProps) {
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const directUrl = typeof api.fileContentUrl === 'function'
+    ? api.fileContentUrl(file.projectId, file.path)
+    : null;
+  const [fallbackToBlob, setFallbackToBlob] = useState(false);
+  const [imageUrl, setImageUrl] = useState<string | null>(directUrl);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!directUrl);
 
   useEffect(() => {
+    setFallbackToBlob(false);
+    setError(null);
+    if (directUrl) {
+      setImageUrl(directUrl);
+      setLoading(false);
+      return;
+    }
+    setImageUrl(null);
+    setLoading(true);
+  }, [directUrl]);
+
+  useEffect(() => {
+    if (directUrl && !fallbackToBlob) {
+      return;
+    }
+
     let objectUrl: string | null = null;
     const controller = new AbortController();
 
@@ -48,7 +68,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
       }
     };
 
-    loadImage();
+    void loadImage();
 
     return () => {
       controller.abort();
@@ -56,7 +76,7 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [file.projectId, file.path]);
+  }, [directUrl, fallbackToBlob, file.projectId, file.path]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
@@ -78,6 +98,14 @@ export default function ImageViewer({ file, onClose }: ImageViewerProps) {
             <img
               src={imageUrl}
               alt={file.name}
+              onError={() => {
+                if (directUrl && !fallbackToBlob) {
+                  setFallbackToBlob(true);
+                } else {
+                  setImageUrl(null);
+                  setError('Unable to load image');
+                }
+              }}
               className="max-h-[70vh] max-w-full rounded-lg object-contain shadow-md"
             />
           )}

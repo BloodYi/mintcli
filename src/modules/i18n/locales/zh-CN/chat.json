@@ -149,6 +149,7 @@
     "hintText": {
       "ctrlEnter": "Ctrl+Enter 发送 • Shift+Enter 换行 • Tab 切换模式 • / 斜杠命令",
       "enter": "Enter 发送 • Shift+Enter 换行 • Tab 切换模式 • / 斜杠命令",
+      "touchEnter": "Enter 换行 • Ctrl+Enter 或点击按钮发送 • Tab 切换模式 • / 斜杠命令",
       "queue": "Enter 排队发送下一条消息",
       "appendQueued": "Enter 添加到排队消息"
     },

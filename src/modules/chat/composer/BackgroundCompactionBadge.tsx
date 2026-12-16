@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Loader2, Sparkles, X } from 'lucide-react';
 
 import { api } from '@/shared/api';
+import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
 
 type CompactionState = {
   sessionId: string;
@@ -32,6 +34,8 @@ export default function BackgroundCompactionBadge({
   const [open, setOpen] = useState(false);
   const [applying, setApplying] = useState(false);
   const [dismissedAt, setDismissedAt] = useState<string | null>(null);
+  const close = useCallback(() => setOpen(false), []);
+  const { triggerRef, menuRef, anchor, updateAnchor } = useComposerMenuAnchor(open, close, 320);
 
   useEffect(() => {
     if (!sessionId) {
@@ -86,8 +90,13 @@ export default function BackgroundCompactionBadge({
   return (
     <div className="relative inline-flex items-center">
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          updateAnchor();
+          setOpen((prev) => !prev);
+        }}
+        aria-expanded={open}
         title="后台已在 65% 上下文水位预生成压缩摘要，点击预览并一键应用"
         className="inline-flex h-7 items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 text-[11px] font-medium text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
       >
@@ -103,8 +112,18 @@ export default function BackgroundCompactionBadge({
         </span>
       </button>
 
-      {open && (
-        <div className="absolute bottom-full right-0 z-40 mb-2 w-80 max-w-[90vw] rounded-xl border border-border bg-popover p-3 text-xs shadow-xl">
+      {open && anchor && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={menuRef}
+          data-escape-layer
+          style={{
+            right: anchor.right,
+            bottom: anchor.bottom,
+            width: anchor.maxWidth,
+            maxHeight: anchor.maxHeight,
+          }}
+          className="fixed z-[100] overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-xl"
+        >
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="font-semibold text-foreground">
               后台无感预压缩 ({Math.round(record.tokenPercent)}%)
@@ -146,7 +165,8 @@ export default function BackgroundCompactionBadge({
               一键应用压缩
             </button>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

@@ -1635,6 +1635,9 @@ export type ThemeMode = 'light' | 'dark' | 'system' | ThemeSkin;
 export type ThemeSkin =
   | 'bella'
   | 'mygo'
+  | 'gbc'
+  | 'mujica'
+  | 'oregairu'
   | 'agy-google'
   | 'agy-claude'
   | 'agy-nebula'
@@ -1643,7 +1646,7 @@ export type ThemeSkin =
   | 'agy-bauhaus';
 
 /** Locally installed animated character packs that can be shown over the workspace. */
-export type AnimatedThemeId = 'bella' | 'mygo';
+export type AnimatedThemeId = 'bella' | 'mygo' | 'gbc' | 'mujica' | 'oregairu';
 
 /** The ordering applied to the project list, either alphabetically by name or by most recent activity, persisted alongside the user's appearance settings. */
 export type ProjectSortOrder = 'name' | 'date';
@@ -1981,6 +1984,7 @@ export type OfficialAccountLogin = {
   expiresAt?: number;
   accountId?: string;
   email?: string;
+  error?: string;
 };
 
 //----------------- PER-REPLY MODEL EVIDENCE & THROUGHPUT ------------

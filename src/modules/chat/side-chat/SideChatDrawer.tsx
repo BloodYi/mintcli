@@ -3,6 +3,7 @@ import { ArrowDownToLine, Loader2, MessageSquareDashed, Send, Trash2, X } from '
 
 import { Markdown } from '@/modules/chat/transcript/Markdown';
 import type { SideChatEntry } from '@/modules/chat/side-chat/useSideChat';
+import { shouldSubmitOnEnterKey, useIsTouchMobileOrTablet } from '@/shared/hooks/useDeviceSettings';
 
 type SideChatDrawerProps = {
   isOpen: boolean;
@@ -36,6 +37,7 @@ export default function SideChatDrawer({
   onClearAndClose,
 }: SideChatDrawerProps) {
   const [draft, setDraft] = useState('');
+  const isTouchMobileOrTablet = useIsTouchMobileOrTablet();
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -186,15 +188,17 @@ export default function SideChatDrawer({
           <textarea
             ref={inputRef}
             rows={2}
+            enterKeyHint={isTouchMobileOrTablet ? 'enter' : 'send'}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.nativeEvent.isComposing) return;
+              if (shouldSubmitOnEnterKey(e, isTouchMobileOrTablet)) {
                 e.preventDefault();
                 submit();
               }
             }}
-            placeholder="输入侧聊问题… (Enter 发送)"
+            placeholder={isTouchMobileOrTablet ? '输入侧聊问题… (Enter 换行)' : '输入侧聊问题… (Enter 发送)'}
             className="max-h-28 min-h-[2.25rem] flex-1 resize-none bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
           <button

@@ -1,4 +1,5 @@
 import type { ChatMessage, ToolGroupItem } from '@/shared/types';
+import { isBrowserToolName } from '@/modules/browser-use';
 import { getToolConfig } from '@/modules/chat/tools/configs/toolConfigs';
 
 export const TOOL_GROUP_THRESHOLD = 2;
@@ -56,10 +57,16 @@ export function isToolGroupItem(item: MessageListItem): item is ToolGroupItem {
   return '_isGroup' in item && (item as ToolGroupItem)._isGroup === true;
 }
 
-// An agent's or a workflow's row is its whole card — status, timeline, result —
-// so it never folds into a collapsed run with its neighbours.
+// An agent's, workflow's, or browser step's row is its own card — status,
+// timeline, snapshot/control jump — so it never folds into a collapsed run.
 function isGroupableToolMessage(message: ChatMessage): message is ChatMessage & { toolName: string } {
-  return Boolean(message.isToolUse && message.toolName && !message.isSubagentContainer && message.toolName !== 'Workflow');
+  return Boolean(
+    message.isToolUse
+    && message.toolName
+    && !message.isSubagentContainer
+    && message.toolName !== 'Workflow'
+    && !isBrowserToolName(message.toolName),
+  );
 }
 
 // Messages that render nothing (e.g. reasoning hidden when showThinking is off)

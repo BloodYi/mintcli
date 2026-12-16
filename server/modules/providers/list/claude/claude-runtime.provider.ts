@@ -1266,8 +1266,14 @@ async function queryClaudeSDK(
         ? (options.extraMcpServers as AnyRecord)
         : null;
     if (mcpServers || extraMcpServers) {
+      const baseMcpServers = mcpServers ? { ...mcpServers } : {};
+      // Avoid exposing duplicate browser MCP entries when the session-scoped mintcli-browser is injected.
+      if (extraMcpServers && 'mintcli-browser' in extraMcpServers) {
+        delete baseMcpServers['cloudcli-browser'];
+        delete baseMcpServers['cloudcli-browser-use'];
+      }
       sdkOptions.mcpServers = {
-        ...(mcpServers ?? {}),
+        ...baseMcpServers,
         ...(extraMcpServers ?? {}),
       };
     }

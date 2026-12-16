@@ -74,7 +74,7 @@ function WorkspaceMain({
   const handleStartNewSession = useCallback(() => {
     if (selectedProject) onProjectSelect(selectedProject);
   }, [onProjectSelect, selectedProject]);
-  const { showRawParameters, showThinking, sendByCtrlEnter, agyUseClaude, agyArmor, agyTransam, agyFast } = preferences;
+  const { showRawParameters, showThinking, agyUseClaude, agyArmor, agyTransam, agyFast } = preferences;
   const [storedProvider, setStoredProvider] = useState<LLMProvider>(readSelectedProvider);
   const [activeConnection, setActiveConnection] = useState<AgentConnectionChoice | null>(null);
   const { usingApiConnection: agyUsingApiConnection, setUsingApiConnection: setAgyUsingApiConnection } = useAgyApiConnection();
@@ -306,7 +306,6 @@ function WorkspaceMain({
                 onShowSettings={onShowSettings}
                 showRawParameters={showRawParameters}
                 showThinking={showThinking}
-                sendByCtrlEnter={sendByCtrlEnter}
                 agyUseClaude={agyUseClaude}
                 agyArmor={agyArmor}
                 agyTransam={agyTransam}
@@ -315,6 +314,7 @@ function WorkspaceMain({
                 externalMessageUpdate={externalMessageUpdate}
                 newSessionTrigger={newSessionTrigger}
                 onShowAllTasks={tasksEnabled ? showAllTasks : null}
+                onOpenBrowserTab={shouldShowBrowserTab ? () => setActiveTab('browser') : undefined}
               />
             </WorkspaceErrorBoundary>
           </div>

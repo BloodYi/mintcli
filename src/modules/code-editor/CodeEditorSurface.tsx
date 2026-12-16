@@ -59,6 +59,10 @@ export default function CodeEditorSurface({
   onSelectionChangeRef.current = onSelectionChange;
 
   const combinedExtensions = useMemo(() => {
+    const fontSizeTheme = EditorView.theme({
+      '&': { fontSize: `${fontSize}px` },
+      '.cm-scroller': { fontSize: `${fontSize}px` },
+    });
     const listener = EditorView.updateListener.of((update) => {
       if (!update.selectionSet && !update.docChanged) return;
       const cb = onSelectionChangeRef.current;
@@ -73,8 +77,8 @@ export default function CodeEditorSurface({
         hasSelection: !main.empty,
       });
     });
-    return [...extensions, listener];
-  }, [extensions]);
+    return [...extensions, fontSizeTheme, listener];
+  }, [extensions, fontSize]);
   // Tracked as state, not a ref: the editor view is created after the first
   // render, and a ref would not re-run the effect once it lands.
   const [view, setView] = useState<EditorView | null>(null);
@@ -102,7 +106,10 @@ export default function CodeEditorSurface({
   if (markdownPreview && isMarkdownFile) {
     return (
       <div className="h-full overflow-y-auto bg-white dark:bg-gray-900">
-        <div className="prose prose-sm mx-auto max-w-4xl px-8 py-6 dark:prose-invert prose-headings:font-semibold prose-a:text-blue-600 prose-code:text-sm prose-pre:bg-gray-900 prose-img:rounded-lg dark:prose-a:text-blue-400">
+        <div
+          className="prose prose-sm mx-auto max-w-4xl px-8 py-6 dark:prose-invert prose-headings:font-semibold prose-a:text-blue-600 prose-code:text-sm prose-pre:bg-gray-900 prose-img:rounded-lg dark:prose-a:text-blue-400"
+          style={{ fontSize: `${fontSize}px` }}
+        >
           <MarkdownPreview content={content} />
         </div>
       </div>
@@ -125,6 +132,7 @@ export default function CodeEditorSurface({
     return (
       <LargeTextViewer
         content={content}
+        fontSize={fontSize}
         gotoTarget={gotoTarget}
         onSwitchToFullEditor={onSwitchToFullEditor}
       />

@@ -9,6 +9,14 @@ import type {
   FileTreeServices,
   FileTreeUploadedFile,
 } from '@/shared/types.js';
+import {
+  buildAttachmentDisposition,
+  getImagePreviewEtag,
+  isClientAbortError,
+  matchesIfNoneMatch,
+  normalizePreviewWidth,
+  tryBuildImagePreview,
+} from '@/shared/index.js';
 import { AppError } from '@/shared/utils.js';
 
 const ACTIVE_DOCUMENT_EXTENSIONS = new Set([
@@ -41,15 +49,6 @@ function shouldForceAttachmentDownload(filePath: string, contentType: string): b
   }
   const extension = path.extname(filePath).toLowerCase();
   return ACTIVE_DOCUMENT_EXTENSIONS.has(extension);
-}
-
-function setContentHeaders(response: Response, filePath: string, contentType: string): void {
-  response.setHeader('X-Content-Type-Options', 'nosniff');
-  response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
-  if (shouldForceAttachmentDownload(filePath, contentType)) {
-    response.attachment(path.basename(filePath) || 'download');
-  }
-  response.setHeader('Content-Type', contentType);
 }
 
 type FileTreeUploadLimits = {
@@ -180,18 +179,84 @@ export function createFileTreeRouter(
     response.json(await services.readTextFile(readProjectId(request), filePath));
   }, logger));
 
-  router.get('/projects/:projectId/files/content', createRouteHandler(async (request, response) => {
+  const handleReadFileContent = createRouteHandler(async (request, response) => {
     const filePath = readRequiredString(request.query.path, 'path', 'Invalid file path');
-    // Let Express handle byte ranges, HEAD and aborted seeks without opening
-    // a second stream. Use the same authorization and document policy as downloads.
-    if (/\.(?:mp4|webm|mov|m4v|ogv)$/i.test(filePath)) {
-      const file = await services.resolveContentFile(readProjectId(request), filePath);
-      if (response.destroyed) return;
-      setContentHeaders(response, filePath, file.contentType);
+    const forceDownload = request.query.download === '1' || request.query.download === 'true';
+    const wantPreview = !forceDownload && (request.query.preview === '1' || request.query.preview === 'true');
+
+    if (services.resolveContentFile) {
+      const resolved = await services.resolveContentFile(readProjectId(request), filePath);
+      if (response.destroyed) {
+        return;
+      }
+
+      response.setHeader('X-Content-Type-Options', 'nosniff');
+      response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
       response.setHeader('Cache-Control', 'private, no-cache');
-      response.sendFile(file.filePath, { dotfiles: 'allow', cacheControl: false });
+
+      if (forceDownload || shouldForceAttachmentDownload(filePath, resolved.contentType)) {
+        response.setHeader('Content-Disposition', buildAttachmentDisposition(path.basename(filePath)));
+      }
+
+      if (wantPreview) {
+        const previewWidth = normalizePreviewWidth(request.query.w);
+        const previewEtag = getImagePreviewEtag({
+          contentType: resolved.contentType,
+          size: resolved.size,
+          mtimeMs: resolved.mtimeMs,
+          maxWidth: previewWidth,
+        });
+        if (previewEtag) {
+          response.setHeader('ETag', previewEtag);
+          response.setHeader('Last-Modified', new Date(resolved.mtimeMs).toUTCString());
+          if (matchesIfNoneMatch(request.headers['if-none-match'], previewEtag)) {
+            response.status(304).end();
+            return;
+          }
+          const preview = await tryBuildImagePreview({
+            filePath: resolved.filePath,
+            contentType: resolved.contentType,
+            size: resolved.size,
+            mtimeMs: resolved.mtimeMs,
+            maxWidth: previewWidth,
+          });
+          if (preview) {
+            if (response.destroyed) {
+              return;
+            }
+            response.setHeader('Content-Type', preview.contentType);
+            response.setHeader('Content-Length', String(preview.buffer.length));
+            if (request.method === 'HEAD') {
+              response.status(200).end();
+              return;
+            }
+            response.status(200).end(preview.buffer);
+            return;
+          }
+        }
+      }
+
+      response.setHeader('Content-Type', resolved.contentType);
+      await new Promise<void>((resolve) => {
+        response.sendFile(
+          resolved.filePath,
+          { dotfiles: 'allow', acceptRanges: true, cacheControl: false, etag: true, lastModified: true },
+          (error) => {
+            if (error && !isClientAbortError(error, request, response)) {
+              logger.error('Error streaming File Tree content', error);
+              if (!response.headersSent) {
+                response.status(500).json({ error: 'Error reading file' });
+              } else if (!response.writableEnded) {
+                response.destroy();
+              }
+            }
+            resolve();
+          },
+        );
+      });
       return;
     }
+
     const file = await services.openFile(readProjectId(request), filePath);
     // pipeline() throws synchronously into a destroyed response and would never
     // take ownership of the stream, leaking its file descriptor.
@@ -199,7 +264,17 @@ export function createFileTreeRouter(
       file.stream.destroy();
       return;
     }
-    setContentHeaders(response, filePath, file.contentType);
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    if (forceDownload || shouldForceAttachmentDownload(filePath, file.contentType)) {
+      response.setHeader('Content-Disposition', buildAttachmentDisposition(path.basename(filePath)));
+    }
+    response.setHeader('Content-Type', file.contentType);
+    if (request.method === 'HEAD') {
+      file.stream.destroy();
+      response.status(200).end();
+      return;
+    }
     await new Promise<void>((resolve) => {
       pipeline(file.stream, response, (error) => {
         if (error && (error as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
@@ -213,7 +288,10 @@ export function createFileTreeRouter(
         resolve();
       });
     });
-  }, logger));
+  }, logger);
+
+  router.get('/projects/:projectId/files/content', handleReadFileContent);
+  router.head('/projects/:projectId/files/content', handleReadFileContent);
 
   router.put('/projects/:projectId/file', createRouteHandler(async (request, response) => {
     const body = readBody(request);

@@ -304,7 +304,9 @@ function ChatMessagesPane({
       onWheel={onWheel}
       onTouchMove={onTouchMove}
       className={`chat-messages-pane relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${
-        isMobile ? 'pt-[calc(3.75rem+env(safe-area-inset-top))]' : 'pt-3'
+        chatMessages.length === 0 ? 'flex flex-col ' : ''
+      }${
+        isMobile ? 'pt-[calc(3.75rem+env(safe-area-inset-top))]' : 'pt-2'
       } ${
         hasActivityIndicator ? 'pb-12 sm:pb-14' : 'pb-3 sm:pb-4'
       }`}
@@ -439,7 +441,11 @@ function ChatMessagesPane({
           )}
         </div>
       )}
-      <div className="chat-transcript-stack mx-auto w-full max-w-[var(--mint-chat-max-width,54.25rem)] space-y-3 px-4 sm:space-y-4">
+      <div
+        className={`chat-transcript-stack mx-auto w-full max-w-[var(--mint-chat-max-width,54.25rem)] space-y-3 px-4 sm:space-y-4${
+          chatMessages.length === 0 ? ' flex min-h-full flex-1 flex-col' : ''
+        }`}
+      >
       {(isLoadingSessionMessages || (isProcessing && !sessionLoadFailed)) && chatMessages.length === 0 ? (
         <div className="mt-8 text-center text-gray-500 dark:text-gray-400">
           <div className="flex items-center justify-center space-x-2">

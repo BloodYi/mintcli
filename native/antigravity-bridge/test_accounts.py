@@ -248,6 +248,87 @@ class AccountStorageTests(unittest.TestCase):
                     self.assertEqual(app._load_tier_cache()["pro@example.com"]["tier"], expected)
                 self.assertEqual(posted, ["loadCodeAssist"])
 
+    def test_unified_token_isolated_home_switch_and_sync(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_home = root / "home"
+            cli_dir = source_home / ".gemini" / "antigravity-cli"
+            accounts_dir = cli_dir / "accounts"
+            accounts_dir.mkdir(parents=True)
+            active_file = cli_dir / "antigravity-oauth-token"
+            scratch = root / "scratch"
+            scratch.mkdir()
+
+            legacy_token = {
+                "auth_method": "consumer",
+                "id_token_email": "legacy@example.com",
+                "token": {"access_token": "tok-legacy", "refresh_token": "ref-legacy"},
+            }
+            unified_token = {
+                "auth_method": "consumer",
+                "id_token_email": "unified@example.com",
+                "unified": True,
+                "token": {"access_token": "tok-unified", "refresh_token": "ref-unified"},
+            }
+            (accounts_dir / "legacy@example.com.json").write_text(json.dumps(legacy_token))
+            active_file.write_text(json.dumps(legacy_token))
+
+            with (
+                patch.object(app, "HOME", str(source_home)),
+                patch.object(app, "SCRATCH", scratch),
+                patch.object(app, "ACCOUNTS_DIR", accounts_dir),
+                patch.object(app, "ACTIVE_TOKEN_FILE", active_file),
+            ):
+                saved = app._save_new_account(json.dumps(unified_token), alias="demo-account", switch_now=False)
+                self.assertTrue(saved["ok"])
+                self.assertEqual(saved["id"], "demo-account")
+
+                # Switching to a unified account writes -unified + -unified-session and removes legacy file.
+                app._switch_to_account("demo-account")
+                unified_active = cli_dir / "antigravity-oauth-token-unified"
+                unified_flag = cli_dir / "antigravity-oauth-token-unified-session"
+                self.assertTrue(unified_active.is_file())
+                self.assertTrue(unified_flag.is_file())
+                self.assertFalse(active_file.exists())
+
+                listed = app._list_stored_accounts()
+                by_id = {item["id"]: item for item in listed}
+                self.assertTrue(by_id["demo-account"]["active"])
+                self.assertFalse(by_id["legacy@example.com"]["active"])
+
+                # Isolated home for unified account uses unified slot + flag file.
+                env_u = app._agy_environment(account_id="demo-account")
+                home_u = Path(env_u["HOME"]) / ".gemini" / "antigravity-cli"
+                iso_unified = home_u / "antigravity-oauth-token-unified"
+                self.assertTrue(iso_unified.is_file())
+                self.assertTrue((home_u / "antigravity-oauth-token-unified-session").is_file())
+                self.assertFalse((home_u / "antigravity-oauth-token").exists())
+
+                # Refreshing token inside unified isolated home preserves unified=True back to storage & active slot.
+                refreshed = {
+                    "auth_method": "consumer",
+                    "id_token_email": "unified@example.com",
+                    "token": {"access_token": "tok-unified-2", "refresh_token": "ref-unified"},
+                }
+                iso_unified.write_text(json.dumps(refreshed))
+                app._sync_account_home_token_to_storage("demo-account")
+                stored = json.loads((accounts_dir / "demo-account.json").read_text())
+                self.assertTrue(stored.get("unified"))
+                self.assertEqual(stored["token"]["access_token"], "tok-unified-2")
+                self.assertEqual(json.loads(unified_active.read_text())["token"]["access_token"], "tok-unified-2")
+
+                # Switching back to legacy removes unified slot + flag and restores legacy file.
+                app._switch_to_account("legacy@example.com")
+                self.assertTrue(active_file.is_file())
+                self.assertFalse(unified_active.exists())
+                self.assertFalse(unified_flag.exists())
+
+                # Pasting an OAuth authorization code into manual import returns a clear 400 error.
+                with self.assertRaises(HTTPException) as ctx:
+                    app._save_new_account("4/0Abco6ExampleAuthCode")
+                self.assertEqual(ctx.exception.status_code, 400)
+                self.assertIn("授权码", ctx.exception.detail)
+
 
 if __name__ == "__main__":
     unittest.main()

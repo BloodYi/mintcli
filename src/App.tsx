@@ -9,6 +9,7 @@ import { AuthProvider, ProtectedRoute } from '@/modules/auth';
 import { TaskMasterProvider,TasksSettingsProvider } from '@/modules/task-master';
 import { WebSocketProvider } from '@/shared/context/WebSocketContext';
 import { PluginsProvider } from '@/modules/plugins';
+import { OAuthAuthorizePage } from '@/modules/chatgpt-dots';
 import { i18n } from '@/modules/i18n';
 
 // Sign-in and setup can render without downloading the full chat workspace.
@@ -142,6 +143,7 @@ export default function App() {
                             <Routes>
                               <Route path="/" element={<ProjectWorkspaceRoute />} />
                               <Route path="/session/:sessionId" element={<ProjectWorkspaceRoute />} />
+                              <Route path="/oauth/authorize" element={<OAuthAuthorizePage />} />
                               <Route path="/antigravity" element={<Navigate to="/" replace />} />
                             </Routes>
                           </ProtectedRoute>

@@ -9,3 +9,5 @@ export async function startBrowserUseMcp(): Promise<void> {
 
 // getBrowserUseRuntime: used by Browser Use services and environment-mode regression coverage.
 export { getBrowserUseRuntime } from './browser-use-runtime.js';
+export { browserUseService } from './browser-use.service.js';
+export type { BrowserUseActivityEntry, BrowserUseTabInfo } from './browser-use.service.js';

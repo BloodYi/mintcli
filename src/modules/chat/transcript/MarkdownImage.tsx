@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ImageOff } from 'lucide-react';
 
@@ -8,8 +8,10 @@ import { ImageLightbox } from '@/modules/chat/transcript/ChatMessageImages';
 import { MarkdownVideo } from '@/modules/chat/transcript/MarkdownVideo';
 import {
   fetchMediaBlob,
+  getDirectMediaCandidates,
   isBrowserLoadableMediaSrc,
   isVideoPath,
+  rememberVerifiedMediaSource,
 } from '@/modules/chat/transcript/markdownMedia';
 import { isAppAssetPath } from '@/shared/utils';
 
@@ -20,23 +22,60 @@ type MarkdownImageProps = {
   title?: string;
 };
 
-type LoadedImage = { key: string; url: string | null; failed: boolean };
+type ImageState = {
+  key: string;
+  candidateIndex: number;
+  loaded: boolean;
+  blobAttempted: boolean;
+  blobUrl: string | null;
+  failed: boolean;
+};
 
-/**
- * Resolves a markdown image src to something an <img> can display. Web, data
- * and blob URLs pass through untouched; workspace paths are fetched as blobs
- * (a bare <img src> cannot carry the auth header) and exposed as object URLs.
- */
-function useMarkdownImageSrc(src: string, projectId: string | null): { src: string | null; failed: boolean } {
+const INLINE_IMAGE_PREVIEW_WIDTH = 1280;
+
+function createInitialImageState(key: string): ImageState {
+  return {
+    key,
+    candidateIndex: 0,
+    loaded: false,
+    blobAttempted: false,
+    blobUrl: null,
+    failed: false,
+  };
+}
+
+function MarkdownImageInner({ src, alt, title }: { src: string; alt?: string; title?: string }) {
+  const { t } = useTranslation();
+  const projectId = useMarkdownWorkspaceProjectId();
   const passthrough = isBrowserLoadableMediaSrc(src);
-  const canFetch = Boolean(projectId || api.antigravity?.download || isAppAssetPath(src));
-  // Keyed by what was requested so a src change reads as "loading" until the
-  // new fetch settles, without resetting state synchronously in the effect.
+  const previewCandidates = useMemo(
+    () => getDirectMediaCandidates(src, projectId, 'image', { preview: true, width: INLINE_IMAGE_PREVIEW_WIDTH }),
+    [projectId, src],
+  );
+  const fullCandidates = useMemo(
+    () => getDirectMediaCandidates(src, projectId, 'image'),
+    [projectId, src],
+  );
+  const canBlobFetch = Boolean(
+    !passthrough && (projectId || api.antigravity?.download || isAppAssetPath(src)),
+  );
+
   const key = `${projectId ?? ''}:${src}`;
-  const [loaded, setLoaded] = useState<LoadedImage | null>(null);
+  const [state, setState] = useState<ImageState>(() => createInitialImageState(key));
+  const [expanded, setExpanded] = useState(false);
+  const current = state.key === key ? state : createInitialImageState(key);
+
+  const directPreviewUrl = previewCandidates[current.candidateIndex] ?? null;
+  const directFullUrl = fullCandidates[current.candidateIndex] ?? directPreviewUrl;
+  const shouldFetchBlobFallback =
+    !passthrough
+    && canBlobFetch
+    && !directPreviewUrl
+    && !current.blobAttempted
+    && !current.failed;
 
   useEffect(() => {
-    if (passthrough || !canFetch) {
+    if (!shouldFetchBlobFallback) {
       return;
     }
 
@@ -48,16 +87,32 @@ function useMarkdownImageSrc(src: string, projectId: string | null): { src: stri
         const blob = await fetchMediaBlob(src, projectId, 'image', controller.signal);
         if (controller.signal.aborted) return;
         if (!blob) {
-          setLoaded({ key, url: null, failed: true });
+          setState((prev) => ({
+            ...(prev.key === key ? prev : createInitialImageState(key)),
+            blobAttempted: true,
+            blobUrl: null,
+            failed: true,
+          }));
           return;
         }
         objectUrl = URL.createObjectURL(blob);
-        setLoaded({ key, url: objectUrl, failed: false });
+        setState((prev) => ({
+          ...(prev.key === key ? prev : createInitialImageState(key)),
+          blobAttempted: true,
+          blobUrl: objectUrl,
+          loaded: true,
+          failed: false,
+        }));
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') {
           return;
         }
-        setLoaded({ key, url: null, failed: true });
+        setState((prev) => ({
+          ...(prev.key === key ? prev : createInitialImageState(key)),
+          blobAttempted: true,
+          blobUrl: null,
+          failed: true,
+        }));
       }
     };
 
@@ -69,27 +124,14 @@ function useMarkdownImageSrc(src: string, projectId: string | null): { src: stri
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [canFetch, key, passthrough, projectId, src]);
-
-  if (passthrough) {
-    return { src, failed: false };
-  }
-  if (!canFetch) {
-    return { src: null, failed: true };
-  }
-  const current = loaded && loaded.key === key ? loaded : null;
-  return { src: current?.url ?? null, failed: current?.failed ?? false };
-}
-
-function MarkdownImageInner({ src, alt, title }: { src: string; alt?: string; title?: string }) {
-  const { t } = useTranslation();
-  const projectId = useMarkdownWorkspaceProjectId();
-  const { src: resolved, failed } = useMarkdownImageSrc(src, projectId);
-  const [expanded, setExpanded] = useState(false);
+  }, [key, projectId, shouldFetchBlobFallback, src]);
 
   const label = alt || title || src;
+  const activeUrl = directPreviewUrl ?? current.blobUrl;
+  const lightboxUrl = directFullUrl ?? current.blobUrl ?? activeUrl;
+  const unavailable = current.failed || (!passthrough && !directPreviewUrl && !canBlobFetch);
 
-  if (failed) {
+  if (unavailable) {
     return (
       <span
         className="my-1 inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/60 bg-muted px-2 py-1 text-xs text-muted-foreground"
@@ -101,9 +143,31 @@ function MarkdownImageInner({ src, alt, title }: { src: string; alt?: string; ti
     );
   }
 
-  if (!resolved) {
+  if (!activeUrl) {
     return <span className="my-2 block h-40 max-w-md animate-pulse rounded-xl border border-border/50 bg-muted" />;
   }
+
+  const handleLoad = () => {
+    rememberVerifiedMediaSource(src, projectId, activeUrl);
+    setState((prev) => {
+      const base = prev.key === key ? prev : createInitialImageState(key);
+      return base.loaded ? base : { ...base, loaded: true };
+    });
+  };
+
+  const handleError = () => {
+    setState((prev) => {
+      const base = prev.key === key ? prev : createInitialImageState(key);
+      const nextIndex = base.candidateIndex + 1;
+      if (nextIndex < previewCandidates.length) {
+        return { ...base, candidateIndex: nextIndex, loaded: false };
+      }
+      if (!passthrough && canBlobFetch && !base.blobAttempted && directPreviewUrl) {
+        return { ...base, candidateIndex: nextIndex, loaded: false };
+      }
+      return { ...base, failed: true };
+    });
+  };
 
   return (
     <>
@@ -111,26 +175,38 @@ function MarkdownImageInner({ src, alt, title }: { src: string; alt?: string; ti
         type="button"
         onClick={() => setExpanded(true)}
         aria-label={t('chat:misc.expandImage', { name: label })}
-        className="my-2 block max-w-full overflow-hidden rounded-xl border border-border/50 bg-muted/30 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/60"
+        className={`my-2 block max-w-full overflow-hidden rounded-xl border border-border/50 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/60 ${
+          current.loaded ? 'bg-muted/30' : 'min-h-[120px] min-w-[160px] animate-pulse bg-muted'
+        }`}
       >
         <img
-          src={resolved}
+          src={activeUrl}
           alt={alt ?? ''}
           title={title}
           loading="lazy"
+          decoding="async"
+          onLoad={handleLoad}
+          onError={handleError}
           className="block max-h-96 max-w-full cursor-zoom-in object-contain"
         />
       </button>
-      {expanded && <ImageLightbox src={resolved} alt={label} onClose={() => setExpanded(false)} />}
+      {expanded && lightboxUrl && (
+        <ImageLightbox
+          src={lightboxUrl}
+          previewSrc={lightboxUrl !== activeUrl ? activeUrl : undefined}
+          alt={label}
+          onClose={() => setExpanded(false)}
+        />
+      )}
     </>
   );
 }
 
 /**
  * `img` renderer for chat markdown. Shows images the model references by
- * workspace path (screenshots it took, files it generated) inline, with the
- * same click-to-expand lightbox as user attachments. Video paths embedded via
- * `![alt](video.mp4)` are delegated to an inline video player.
+ * workspace path (screenshots it took, files it generated) inline via direct
+ * cached preview URLs, with click-to-expand full-resolution lightbox. Video
+ * paths embedded via `![alt](video.mp4)` are delegated to an inline video player.
  */
 export function MarkdownImage({ node: _node, src, alt, title }: MarkdownImageProps) {
   const source = src ?? '';

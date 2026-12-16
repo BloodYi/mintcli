@@ -258,14 +258,30 @@ export function useFileTreeOperations({
     anchor.click();
     document.body.removeChild(anchor);
 
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }, []);
 
-  // Download a single file
+  // Download a single file directly via the browser's native download manager
+  // so large files stream straight to disk without buffering into JS RAM.
   const downloadSingleFile = useCallback(async (item: FileTreeNode) => {
     if (!selectedProject) return;
 
-    // Use the binary streaming endpoint so downloads preserve raw bytes.
+    if (typeof api.fileContentUrl === 'function') {
+      const probe = await api.readFileBlob(selectedProject.projectId, item.path, { method: 'HEAD' });
+      if (!probe.ok && probe.status !== 405) {
+        throw new Error('Failed to download file');
+      }
+      const anchor = document.createElement('a');
+      anchor.href = api.fileContentUrl(selectedProject.projectId, item.path, { download: true });
+      anchor.download = item.name;
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      return;
+    }
+
+    // Fallback when URL builders are unavailable (e.g. mocked tests).
     const response = await api.readFileBlob(selectedProject.projectId, item.path);
 
     if (!response.ok) {

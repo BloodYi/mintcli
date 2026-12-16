@@ -40,5 +40,19 @@ describe('AppearanceThemePicker dual-mode skins', () => {
     expect(localStorage.getItem('mintcli-skin-appearance')).toBe('system');
     expect(choices[2].getAttribute('aria-pressed')).toBe('true');
     expect(choices[1].getAttribute('aria-pressed')).toBe('false');
+
+    for (const dynamicSkin of ['gbc', 'mujica', 'oregairu'] as const) {
+      const card = screen.getByText(`appearanceSettings.skins.${dynamicSkin}`).closest('button')!.parentElement!;
+      if (dynamicSkin === 'oregairu') {
+        expect(card.querySelector('img')?.getAttribute('src')).toContain('themes/oregairu-v2-');
+      }
+      const skinChoices = within(card).getAllByRole('button').slice(1);
+      fireEvent.click(skinChoices[0]);
+      expect(document.documentElement.dataset.themeSkin).toBe(dynamicSkin);
+      expect(document.documentElement.classList.contains('dark')).toBe(false);
+      fireEvent.click(skinChoices[1]);
+      expect(document.documentElement.dataset.themeSkin).toBe(dynamicSkin);
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+    }
   });
 });

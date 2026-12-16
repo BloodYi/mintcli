@@ -78,6 +78,10 @@
     "sendByCtrlEnter": "Send by Ctrl+Enter",
     "voiceEnabled": "Voice (mic + read aloud)",
     "sendByCtrlEnterDescription": "When enabled, pressing Ctrl+Enter will send the message instead of just Enter. This is useful for IME users to avoid accidental sends.",
+    "enterKeyBehavior": "Enter key behavior",
+    "enterBehaviorDesktop": "Enter to send",
+    "enterBehaviorTouch": "Enter for new line",
+    "enterKeyBehaviorDescription": "Adapts automatically by device: Enter sends on desktop (Shift+Enter for new line), while Enter inserts a new line on phones and tablets (tap Send or press Ctrl+Enter to send).",
     "dragHandle": {
       "dragging": "Dragging handle",
       "closePanel": "Close settings panel",
@@ -171,7 +175,8 @@
   "appearanceSettings": {
     "animatedThemes": {
       "title": "Dynamic Theme Backdrops",
-      "builtinReady": "Built-in Bilibili-style header & dock artwork (optional image/video override)",
+      "builtinReady": "Built-in NAI scenic seamless looping dynamic wallpaper (optional image/video override)",
+      "oregairuReady": "Two illustrated landscapes with subtle ambient motion, paired with light and dark mode.",
       "restoreBuiltin": "Reset",
       "import": "Custom media",
       "replace": "Replace media",
@@ -188,6 +193,9 @@
     "skins": {
       "bella": "Bella · Dynamic Theme",
       "mygo": "MyGO!!!!! · Dynamic Theme",
+      "gbc": "GBC TogeToge · Dynamic Theme",
+      "mujica": "Ave Mujica / AnoSoyo · Dynamic Theme",
+      "oregairu": "Oregairu · Tides",
       "agyGoogle": "Google Dawn",
       "agyClaude": "Claude Warm Paper",
       "agyNebula": "Nebula (Catppuccin)",
@@ -242,8 +250,8 @@
         "description": "Display line numbers in the editor"
       },
       "fontSize": {
-        "label": "Font Size",
-        "description": "Editor font size in pixels"
+        "label": "Code Editor Font Size",
+        "description": "Font size in pixels for the code editor only; adjust chat and UI text size under Typography above"
       }
     },
     "keepProjectsExpanded": {

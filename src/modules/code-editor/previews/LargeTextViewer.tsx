@@ -5,6 +5,7 @@ import type { CodeEditorGotoTarget } from '@/shared/types';
 
 type LargeTextViewerProps = {
   content: string;
+  fontSize?: number;
   gotoTarget?: CodeEditorGotoTarget | null;
   onSwitchToFullEditor: () => void;
 };
@@ -13,6 +14,7 @@ const LINES_PER_PAGE = 250;
 
 export default function LargeTextViewer({
   content,
+  fontSize,
   gotoTarget = null,
   onSwitchToFullEditor,
 }: LargeTextViewerProps) {
@@ -124,7 +126,10 @@ export default function LargeTextViewer({
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto font-mono text-xs leading-5">
+      <div
+        className="flex-1 overflow-auto font-mono text-xs leading-5"
+        style={fontSize ? { fontSize: `${fontSize}px`, lineHeight: 1.55 } : undefined}
+      >
         {visibleLines.length === 0 ? (
           <div className="p-8 text-center text-muted-foreground">未匹配到任何行</div>
         ) : (

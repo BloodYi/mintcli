@@ -683,15 +683,23 @@ def _prepare_isolated_translate_env(
 
     (isolated_cfg / "mcp_config.json").write_text('{"mcpServers": {}}\n', encoding="utf-8")
 
-    src_token = source_cli / "antigravity-oauth-token"
+    src_unified_flag = source_cli / "antigravity-oauth-token-unified-session"
+    src_unified_token = source_cli / "antigravity-oauth-token-unified"
+    src_legacy_token = source_cli / "antigravity-oauth-token"
+    use_unified = src_unified_token.is_file() and (src_unified_flag.exists() or not src_legacy_token.is_file())
+    src_token = src_unified_token if use_unified else src_legacy_token
     dst_token: Path | None = None
     src_bytes: bytes | None = None
     if src_token.is_file():
         try:
             src_bytes = src_token.read_bytes()
-            dst_token = isolated_cli / "antigravity-oauth-token"
+            dst_token = isolated_cli / src_token.name
             dst_token.write_bytes(src_bytes)
             dst_token.chmod(0o600)
+            if use_unified:
+                dst_flag = isolated_cli / "antigravity-oauth-token-unified-session"
+                dst_flag.write_text("", encoding="utf-8")
+                dst_flag.chmod(0o600)
         except OSError:
             dst_token = None
             src_bytes = None
@@ -713,7 +721,13 @@ def _sync_refreshed_translate_token(
         if not updated_bytes or updated_bytes == original_bytes:
             return
         parsed = json.loads(updated_bytes.decode("utf-8"))
-        if not isinstance(parsed, dict) or not (parsed.get("access_token") or parsed.get("refresh_token")):
+        nested = parsed.get("token") if isinstance(parsed, dict) else None
+        has_token = isinstance(parsed, dict) and bool(
+            parsed.get("access_token")
+            or parsed.get("refresh_token")
+            or (isinstance(nested, dict) and (nested.get("access_token") or nested.get("refresh_token")))
+        )
+        if not has_token:
             return
         tmp_path = src_token.with_name(f".{src_token.name}.{os.getpid()}.{time.time_ns()}.tmp")
         tmp_path.write_bytes(updated_bytes)

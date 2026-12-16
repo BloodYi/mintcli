@@ -132,6 +132,17 @@ test('Bella and MyGO dynamic themes support switching between light, dark, and s
   assert.equal(result.current.isDarkMode, false);
   assert.equal(document.documentElement.dataset.themeSkin, 'mygo');
   assert.equal(readUserPreference('theme', null), 'mygo');
+
+  act(() => result.current.setThemeMode('gbc'));
+  assert.equal(document.documentElement.dataset.themeSkin, 'gbc');
+  assert.equal(result.current.isDarkMode, false);
+
+  act(() => result.current.setSkinAppearance('dark'));
+  assert.equal(result.current.isDarkMode, true);
+  act(() => result.current.setThemeMode('mujica'));
+  assert.equal(document.documentElement.dataset.themeSkin, 'mujica');
+  assert.equal(result.current.isDarkMode, true);
+  assert.equal(readUserPreference('theme', null), 'mujica');
 });
 
 test('Community skins keep their colours while following the OS appearance', () => {

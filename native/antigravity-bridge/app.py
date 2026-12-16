@@ -667,6 +667,8 @@ _SENSITIVE_FILENAMES = frozenset({
     "auth.db-wal",
     "auth.db-shm",
     "antigravity-oauth-token",
+    "antigravity-oauth-token-unified",
+    "antigravity-oauth-token-unified-session",
     "oauth_creds.json",
     ".credentials.json",
     "credentials.json",
@@ -1063,8 +1065,25 @@ async def api_upload(request: Request, file: UploadFile | None = File(None)) -> 
         raise HTTPException(status_code=500, detail=f"Failed to save upload: {exc}")
 
 
-@app.get("/api/download")
-async def api_download(path: str) -> FileResponse:
+_SAFE_INLINE_MEDIA_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".ogv": "video/ogg",
+}
+
+
+@app.api_route("/api/download", methods=["GET", "HEAD"])
+async def api_download(path: str, inline: bool = False) -> FileResponse:
     """Download a file from the server directly to the user's client."""
     if not path or not path.strip():
         raise HTTPException(status_code=400, detail="path parameter is required")
@@ -1108,12 +1127,16 @@ async def api_download(path: str) -> FileResponse:
         for c in filename
     ).strip() or "download"
     safe_filename = urllib.parse.quote(filename, safe="")
+    ext = Path(rp).suffix.lower()
+    inline_mime = _SAFE_INLINE_MEDIA_TYPES.get(ext) if inline else None
+    disposition_type = "inline" if inline_mime else "attachment"
     return FileResponse(
         path=rp,
-        media_type="application/octet-stream",
+        media_type=inline_mime or "application/octet-stream",
         headers={
-            "Content-Disposition": f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{safe_filename}",
+            "Content-Disposition": f"{disposition_type}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{safe_filename}",
             "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox; default-src 'none'",
             "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )
@@ -2226,33 +2249,94 @@ def _atomic_write_json(path: Path, payload: str) -> None:
     tmp.replace(path)
 
 
+def _unified_token_file(legacy_token_file: Path) -> Path:
+    return legacy_token_file.with_name(f"{legacy_token_file.name}-unified")
+
+
+def _unified_session_flag_file(legacy_token_file: Path) -> Path:
+    return legacy_token_file.with_name(f"{legacy_token_file.name}-unified-session")
+
+
+def _is_unified_token(data: object) -> bool:
+    return isinstance(data, dict) and bool(data.get("unified"))
+
+
+def _locate_slot_token_file(legacy_token_file: Path) -> tuple[Path | None, bool]:
+    """Locate the active OAuth token file matching agy's slottedTokenStorage precedence."""
+    unified_file = _unified_token_file(legacy_token_file)
+    unified_flag = _unified_session_flag_file(legacy_token_file)
+    if unified_flag.exists() and unified_file.exists():
+        return unified_file, True
+    if legacy_token_file.exists():
+        return legacy_token_file, False
+    if unified_file.exists():
+        return unified_file, True
+    return None, False
+
+
+def _read_slot_token(legacy_token_file: Path) -> tuple[dict | None, Path | None]:
+    token_file, is_unified = _locate_slot_token_file(legacy_token_file)
+    if not token_file:
+        return None, None
+    data = json.loads(token_file.read_text())
+    if not isinstance(data, dict):
+        return None, token_file
+    if is_unified and not data.get("unified"):
+        data = {**data, "unified": True}
+    return data, token_file
+
+
+def _write_slot_token(legacy_token_file: Path, data: dict, raw_json: str | None = None) -> Path:
+    unified = _is_unified_token(data)
+    unified_file = _unified_token_file(legacy_token_file)
+    unified_flag = _unified_session_flag_file(legacy_token_file)
+    payload = raw_json if raw_json is not None else (json.dumps(data, indent=2) + "\n")
+    if unified:
+        if unified_file.is_symlink():
+            unified_file.unlink(missing_ok=True)
+        _atomic_write_json(unified_file, payload)
+        unified_flag.parent.mkdir(parents=True, exist_ok=True)
+        if unified_flag.is_symlink():
+            unified_flag.unlink(missing_ok=True)
+        if not unified_flag.exists():
+            unified_flag.write_text("")
+            unified_flag.chmod(0o600)
+        legacy_token_file.unlink(missing_ok=True)
+        return unified_file
+    if legacy_token_file.is_symlink():
+        legacy_token_file.unlink(missing_ok=True)
+    _atomic_write_json(legacy_token_file, payload)
+    unified_flag.unlink(missing_ok=True)
+    unified_file.unlink(missing_ok=True)
+    return legacy_token_file
+
+
 def _sync_account_home_token_to_storage(account_id: str) -> None:
     """Persist any refreshed OAuth token from an isolated account home back to storage."""
     target_file = _resolve_account_file(account_id)
     if not target_file or not target_file.exists():
         return
     account_token = _account_home_dir(target_file.stem) / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
-    if not account_token.exists() or account_token.is_symlink():
-        return
     try:
-        home_data = json.loads(account_token.read_text())
-        if not _has_valid_token(home_data):
+        home_data, home_token_file = _read_slot_token(account_token)
+        if not home_token_file or home_token_file.is_symlink() or not _has_valid_token(home_data):
             return
         stored_data = json.loads(target_file.read_text())
+        if _is_unified_token(stored_data) and not home_data.get("unified"):
+            home_data = {**home_data, "unified": True}
         if not _same_account(home_data, stored_data):
             return
         merged = {**stored_data, **home_data}
         if merged != stored_data:
             _atomic_write_json(target_file, json.dumps(merged, indent=2) + "\n")
-        if ACTIVE_TOKEN_FILE.exists():
-            try:
-                active_data = json.loads(ACTIVE_TOKEN_FILE.read_text())
-                if _same_account(active_data, merged):
-                    active_merged = {**active_data, **merged}
-                    if active_merged != active_data:
-                        _atomic_write_json(ACTIVE_TOKEN_FILE, json.dumps(active_merged, indent=2) + "\n")
-            except Exception:
-                pass
+        try:
+            active_data, _ = _read_slot_token(ACTIVE_TOKEN_FILE)
+            if active_data and _same_account(active_data, merged):
+                active_merged = {**active_data, **merged}
+                if active_merged != active_data:
+                    _write_slot_token(ACTIVE_TOKEN_FILE, active_merged)
+        except Exception:
+            pass
     except Exception as exc:
         logger.warning("Failed to sync isolated account token for %s: %s", account_id, exc)
 
@@ -2290,23 +2374,29 @@ def _prepare_account_home(account_id: str) -> Path:
     _write_mcp_config(source_home, account_home)
 
     account_token = account_cli_dir / "antigravity-oauth-token"
-    if account_token.is_symlink():
-        account_token.unlink(missing_ok=True)
+    target_is_unified = _is_unified_token(target_data)
+    target_slot_file = _unified_token_file(account_token) if target_is_unified else account_token
+    slot_flag_file = _unified_session_flag_file(account_token)
+    slot_layout_matches = (
+        slot_flag_file.exists() if target_is_unified else not slot_flag_file.exists()
+    )
+    if target_slot_file.is_symlink():
+        target_slot_file.unlink(missing_ok=True)
 
     needs_write = True
-    if account_token.exists():
+    if slot_layout_matches and target_slot_file.exists():
         try:
-            existing_data = json.loads(account_token.read_text())
+            existing_data = json.loads(target_slot_file.read_text())
             if _same_account(existing_data, target_data):
                 if _active_account_turns.get(canonical_id, 0) > 0:
                     needs_write = False
-                elif account_token.stat().st_mtime_ns > target_file.stat().st_mtime_ns:
+                elif target_slot_file.stat().st_mtime_ns > target_file.stat().st_mtime_ns:
                     needs_write = False
                     _sync_account_home_token_to_storage(canonical_id)
         except Exception:
             needs_write = True
     if needs_write:
-        _atomic_write_json(account_token, content)
+        _write_slot_token(account_token, target_data, content)
 
     return account_home
 
@@ -2316,7 +2406,7 @@ def _agy_environment(account_id: str | None = None) -> dict[str, str]:
     env = egress_environment(os.environ.copy())
 
     effective_account = account_id
-    if not effective_account and ACTIVE_TOKEN_FILE.exists():
+    if not effective_account and _locate_slot_token_file(ACTIVE_TOKEN_FILE)[0] is not None:
         effective_account = _active_account_id()
     if effective_account:
         try:
@@ -2335,8 +2425,9 @@ def _agy_environment(account_id: str | None = None) -> dict[str, str]:
         return env
 
     source_home = Path(os.path.expanduser("~")).resolve()
-    token_source = source_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
-    if not token_source.exists():
+    source_legacy_token = source_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    token_source, source_is_unified = _locate_slot_token_file(source_legacy_token)
+    if not token_source:
         logger.warning("AGY_DISABLE_MCP is enabled but no agy OAuth token was found; using the current HOME")
         return env
 
@@ -2348,8 +2439,23 @@ def _agy_environment(account_id: str | None = None) -> dict[str, str]:
     _write_mcp_config(source_home, runtime_home)
 
     # Reuse the user's token without copying credentials into the runtime directory.
-    runtime_token = runtime_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
-    _ensure_symlink(runtime_token, token_source)
+    runtime_legacy_token = runtime_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    runtime_unified_token = _unified_token_file(runtime_legacy_token)
+    runtime_unified_flag = _unified_session_flag_file(runtime_legacy_token)
+    if source_is_unified:
+        _ensure_symlink(runtime_unified_token, token_source)
+        source_flag = _unified_session_flag_file(source_legacy_token)
+        if source_flag.exists():
+            _ensure_symlink(runtime_unified_flag, source_flag)
+        else:
+            runtime_unified_flag.parent.mkdir(parents=True, exist_ok=True)
+            runtime_unified_flag.write_text("")
+            runtime_unified_flag.chmod(0o600)
+        runtime_legacy_token.unlink(missing_ok=True)
+    else:
+        _ensure_symlink(runtime_legacy_token, token_source)
+        runtime_unified_flag.unlink(missing_ok=True)
+        runtime_unified_token.unlink(missing_ok=True)
 
     source_installation_id = source_home / ".gemini" / "antigravity-cli" / "installation_id"
     if source_installation_id.exists():
@@ -3470,11 +3576,8 @@ def _same_account(left: dict, right: dict) -> bool:
 
 def _sync_active_account_to_storage() -> None:
     """Ensure the currently active OAuth token is saved in ACCOUNTS_DIR."""
-    if not ACTIVE_TOKEN_FILE.exists():
-        return
     try:
-        content = ACTIVE_TOKEN_FILE.read_text()
-        data = json.loads(content)
+        data, _ = _read_slot_token(ACTIVE_TOKEN_FILE)
         if not _has_valid_token(data):
             return
         info = _get_token_account_info(data)
@@ -3824,11 +3927,12 @@ def _list_stored_accounts() -> list[dict]:
     _sync_active_account_to_storage()
     tier_cache = _load_tier_cache()
     active_data = {}
-    if ACTIVE_TOKEN_FILE.exists():
-        try:
-            active_data = json.loads(ACTIVE_TOKEN_FILE.read_text())
-        except Exception:
-            pass
+    try:
+        loaded_active, _ = _read_slot_token(ACTIVE_TOKEN_FILE)
+        if isinstance(loaded_active, dict):
+            active_data = loaded_active
+    except Exception:
+        pass
 
     accounts: list[dict] = []
     if ACCOUNTS_DIR.exists():
@@ -3887,10 +3991,10 @@ def _resolve_account_file(account_id: str) -> Path | None:
 
 def _active_account_id() -> str | None:
     _sync_active_account_to_storage()
-    if not ACTIVE_TOKEN_FILE.exists() or not ACCOUNTS_DIR.exists():
+    if not ACCOUNTS_DIR.exists():
         return None
     try:
-        active_data = json.loads(ACTIVE_TOKEN_FILE.read_text())
+        active_data, _ = _read_slot_token(ACTIVE_TOKEN_FILE)
         if not _has_valid_token(active_data):
             return None
     except Exception:
@@ -3926,11 +4030,7 @@ def _switch_to_account(account_id: str) -> dict:
         raise HTTPException(status_code=400, detail=f"账号 '{account_id}' 凭证无效")
     info = _get_token_account_info(data)
 
-    ACTIVE_TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp_file = ACTIVE_TOKEN_FILE.with_suffix(".tmp")
-    tmp_file.write_text(content)
-    tmp_file.chmod(0o600)
-    tmp_file.replace(ACTIVE_TOKEN_FILE)
+    active_written = _write_slot_token(ACTIVE_TOKEN_FILE, data, content)
 
     # Prepare this account's isolated runtime home without touching any other running account.
     try:
@@ -3941,10 +4041,20 @@ def _switch_to_account(account_id: str) -> dict:
     # Sync runtime isolate token if configured
     runtime_home = Path(os.getenv("AGY_RUNTIME_HOME", str(SCRATCH / ".agy-home"))).expanduser().resolve()
     runtime_token = runtime_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
-    if runtime_token.exists() and not runtime_token.is_symlink():
+    runtime_unified = _unified_token_file(runtime_token)
+    runtime_flag = _unified_session_flag_file(runtime_token)
+    if runtime_token.parent.exists():
         try:
-            runtime_token.unlink()
-            runtime_token.symlink_to(ACTIVE_TOKEN_FILE)
+            if _is_unified_token(data):
+                if runtime_unified.exists() or runtime_token.exists():
+                    _ensure_symlink(runtime_unified, active_written)
+                    _ensure_symlink(runtime_flag, _unified_session_flag_file(ACTIVE_TOKEN_FILE))
+                    runtime_token.unlink(missing_ok=True)
+            else:
+                if runtime_token.exists() or runtime_unified.exists():
+                    _ensure_symlink(runtime_token, active_written)
+                    runtime_flag.unlink(missing_ok=True)
+                    runtime_unified.unlink(missing_ok=True)
         except Exception:
             pass
 
@@ -3960,6 +4070,10 @@ def _switch_to_account(account_id: str) -> dict:
 def _save_new_account(token_data: dict | str, alias: str | None = None, switch_now: bool = False) -> dict:
     if isinstance(token_data, str):
         token_str = token_data.strip()
+        if not token_str:
+            raise HTTPException(status_code=400, detail="请先粘贴 agy 凭证 JSON，或使用上方「打开官方授权 / 添加账号」完成登录")
+        if token_str.startswith("4/") or token_str.startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="这是 Google 授权码或链接，请粘贴到上方官方授权卡片的「授权返回码 / 回调地址」框中提交，不要粘贴到手动凭证导入框")
         try:
             data = json.loads(token_str)
         except Exception:
@@ -4064,16 +4178,16 @@ def _delete_stored_account(account_id: str) -> dict:
     if _active_account_turns.get(target_file.stem, 0) > 0:
         raise HTTPException(status_code=409, detail="该账号仍有回复正在生成，请等待结束后再删除")
 
-    if ACTIVE_TOKEN_FILE.exists():
-        try:
-            active_data = json.loads(ACTIVE_TOKEN_FILE.read_text())
+    try:
+        active_data, _ = _read_slot_token(ACTIVE_TOKEN_FILE)
+        if active_data:
             target_data = json.loads(target_file.read_text())
             if _same_account(active_data, target_data):
                 raise HTTPException(status_code=400, detail="无法删除当前正在使用的账号，请先切换到其他账号")
-        except HTTPException:
-            raise
-        except Exception:
-            pass
+    except HTTPException:
+        raise
+    except Exception:
+        pass
 
     target_file.unlink(missing_ok=True)
     _remove_tier_cache_entry(target_file.stem)
@@ -4183,12 +4297,13 @@ async def _fetch_quota_from_agy(force: bool = False) -> dict:
         credits_val = _parse_credits_output(credits_text)
 
         current_email = "未知账号"
-        if ACTIVE_TOKEN_FILE.exists():
-            try:
-                info = _get_token_account_info(json.loads(ACTIVE_TOKEN_FILE.read_text()))
+        try:
+            active_data, _ = _read_slot_token(ACTIVE_TOKEN_FILE)
+            if active_data:
+                info = _get_token_account_info(active_data)
                 current_email = info.get("email") or current_email
-            except Exception:
-                pass
+        except Exception:
+            pass
 
         data = {
             "ok": True,
@@ -4368,6 +4483,12 @@ async def add_account_ep(req: AddAccountRequest) -> dict:
     if isinstance(acc_id, str) and acc_id:
         _remove_tier_cache_entry(acc_id)
         _schedule_tier_refresh([{"id": acc_id}], force=True)
+        task = _tier_refresh_tasks.get(acc_id)
+        if task and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=4.0)
+            except Exception:
+                pass
     return result
 
 

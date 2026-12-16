@@ -18,8 +18,11 @@ const SKIN_APPEARANCES = [
 ] as const;
 
 const DYNAMIC_COVERS = {
-  bella: { light: 'themes/bella-light-cover.jpg', dark: 'themes/bella-dark-cover.jpg' },
-  mygo: { light: 'themes/mygo-light-cover.jpg', dark: 'themes/mygo-dark-cover.png' },
+  bella: { light: 'themes/bella-light-4k-cover.webp', dark: 'themes/bella-dark-4k-cover.webp' },
+  mygo: { light: 'themes/mygo-light-4k-cover.webp', dark: 'themes/mygo-dark-4k-cover.webp' },
+  gbc: { light: 'themes/gbc-light-4k-cover.webp', dark: 'themes/gbc-dark-4k-cover.webp' },
+  oregairu: { light: 'themes/oregairu-v2-light.webp', dark: 'themes/oregairu-v2-dark.webp' },
+  mujica: { light: 'themes/mujica-light-4k-cover.webp', dark: 'themes/mujica-dark-4k-cover.webp' },
 } as const;
 
 /** Used by AppearanceSettingsTab to preview and apply MintCLI's installed themes. */
@@ -47,7 +50,10 @@ export default function AppearanceThemePicker() {
 
       <div className="grid grid-cols-2 gap-2 sm:gap-3">
         {THEME_SKINS.map((skin) => {
-          const isDynamic = 'animated' in skin && skin.animated && (skin.id === 'bella' || skin.id === 'mygo');
+          const dynamicCover = 'animated' in skin && skin.animated && skin.id in DYNAMIC_COVERS
+            ? DYNAMIC_COVERS[skin.id as keyof typeof DYNAMIC_COVERS]
+            : null;
+          const isDynamic = dynamicCover !== null;
           const supportsDualMode = skin.appearance === 'system';
           const selected = themeMode === skin.id;
           return (
@@ -72,11 +78,12 @@ export default function AppearanceThemePicker() {
                     supportsDualMode && isDarkMode && 'dark',
                   )}
                 >
-                  {isDynamic && (
+                  {dynamicCover && (
                     <img
-                      src={`${import.meta.env.BASE_URL}${DYNAMIC_COVERS[skin.id][variant]}`}
+                      src={`${import.meta.env.BASE_URL}${dynamicCover[variant]}`}
+                      loading={skin.id === 'oregairu' ? 'lazy' : undefined}
                       alt=""
-                      className="pointer-events-none absolute inset-0 h-full w-full object-cover object-top opacity-65"
+                      className="pointer-events-none absolute inset-0 h-full w-full object-cover object-[68%_24%] opacity-70"
                     />
                   )}
                   <span className="relative flex w-[31%] shrink-0 flex-col gap-1.5 border-r border-border bg-card/85 p-2">

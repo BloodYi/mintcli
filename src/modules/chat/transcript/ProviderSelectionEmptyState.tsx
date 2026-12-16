@@ -212,10 +212,16 @@ export default function ProviderSelectionEmptyState({
 
   if (!selectedSession && !currentSessionId) {
     return (
-      <div className="flex min-h-[calc(100dvh-13rem)] items-center justify-center px-4 sm:h-full sm:min-h-0">
+      <div
+        data-chat-empty-state="true"
+        className="flex flex-1 items-center justify-center px-4 sm:h-full"
+      >
         <div className="w-full max-w-[34.25rem]">
-          <div className="mb-7 text-center sm:mb-8">
-            <div className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl border border-border/50 bg-muted/40 shadow-sm sm:hidden">
+          <div data-chat-empty-heading="true" className="mb-7 text-center sm:mb-8">
+            <div
+              data-chat-empty-badge="true"
+              className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl border border-border/50 bg-muted/40 shadow-sm sm:hidden"
+            >
               <LLMProviderLogo provider={provider} className="h-6 w-6" />
             </div>
             <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-xl">
@@ -229,6 +235,7 @@ export default function ProviderSelectionEmptyState({
           <Dialog open={dialogOpen} onOpenChange={setPickerOpen}>
             <DialogTrigger asChild>
               <Card
+                data-chat-empty-card="true"
                 className="group mx-auto max-w-xs cursor-pointer rounded-2xl border-border/60 bg-card/80 shadow-sm transition-all duration-150 hover:border-border hover:shadow-md active:scale-[0.98] sm:rounded-xl"
                 role="button"
                 tabIndex={0}
@@ -396,7 +403,7 @@ export default function ProviderSelectionEmptyState({
 
   if (selectedSession) {
     return (
-      <div className="flex h-full items-center justify-center">
+      <div data-chat-empty-state="true" className="flex flex-1 items-center justify-center sm:h-full">
         <div className="max-w-[34.25rem] px-6 text-center">
           <p className="mb-1.5 text-lg font-semibold text-foreground">
             {t("session.continue.title")}

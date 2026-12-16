@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Bot, Check, Copy, Plus, Terminal, Trash2, Webhook } from 'lucide-react';
 
 import { api } from '@/shared/api';
+import { ChatgptDotsSection } from '@/modules/chatgpt-dots';
 
 type AcpAgentItem = {
   id: string;
@@ -85,6 +86,9 @@ export default function AcpAndExternalMcpSection() {
 
   return (
     <div className="space-y-4">
+      {/* ChatGPT Dots Custom MCP Server (OAuth 2.1 + WebMCP) */}
+      <ChatgptDotsSection />
+
       {/* Universal ACP Adapter Registry */}
       <section className="space-y-3 rounded-xl border border-border bg-card/50 p-4 text-xs">
         <div>

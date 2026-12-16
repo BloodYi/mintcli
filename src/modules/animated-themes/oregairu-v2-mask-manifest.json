@@ -1,0 +1,900 @@
+{
+  "oregairu-v2-dark-2k.webp": [
+    {
+      "sourceSize": [
+        2560,
+        1440
+      ],
+      "box": [
+        289,
+        407,
+        812,
+        1033
+      ],
+      "sprite": "oregairu-v2-dark-2k-r30-sprite-0.webp",
+      "plate": "oregairu-v2-dark-2k-r30-plate-0.webp",
+      "phase": 0.7,
+      "motionStrength": 1,
+      "swayBounds": [
+        -1,
+        0.62
+      ],
+      "motionPx": [
+        37,
+        27
+      ],
+      "pivotY": 0.1438712948877518,
+      "tipY": 0.8822661688102154
+    },
+    {
+      "sourceSize": [
+        2560,
+        1440
+      ],
+      "box": [
+        1977,
+        198,
+        504,
+        618
+      ],
+      "sprite": "oregairu-v2-dark-2k-r30-sprite-1.webp",
+      "plate": "oregairu-v2-dark-2k-r32-plate-1.webp",
+      "phase": 2.1,
+      "motionStrength": 0.86,
+      "swayBounds": [
+        -0.62,
+        0.84
+      ],
+      "motionPx": [
+        24,
+        17
+      ],
+      "pivotY": 0.24048389582370164,
+      "tipY": 0.7287717676067191
+    },
+    {
+      "sourceSize": [
+        2560,
+        1440
+      ],
+      "box": [
+        1663,
+        368,
+        235,
+        334
+      ],
+      "sprite": "oregairu-v2-dark-2k-r31-sprite-2.webp",
+      "plate": "oregairu-v2-dark-2k-r32-plate-2.webp",
+      "phase": 1.45,
+      "motionStyle": "lock",
+      "motionStrength": 0.82,
+      "swayBounds": [
+        -0.22,
+        0.88
+      ],
+      "motionPx": [
+        10.5,
+        8
+      ],
+      "pivotY": 0.4221556886227545,
+      "tipY": 0.8147989734816082
+    },
+    {
+      "sourceSize": [
+        2560,
+        1440
+      ],
+      "box": [
+        1907,
+        765,
+        195,
+        347
+      ],
+      "sprite": "oregairu-v2-dark-2k-r22-sprite-1.webp",
+      "plate": "oregairu-v2-dark-2k-r32-plate-3.webp",
+      "phase": 2.2,
+      "motionStrength": 0.68,
+      "pivotY": 0.17757650610676548,
+      "tipY": 0.8357348703170029
+    },
+    {
+      "sourceSize": [
+        2560,
+        1440
+      ],
+      "box": [
+        1810,
+        774,
+        256,
+        282
+      ],
+      "sprite": "oregairu-v2-dark-2k-r22-sprite-2.webp",
+      "plate": "oregairu-v2-dark-2k-r32-plate-4.webp",
+      "phase": 4.1,
+      "motionStrength": 0.62,
+      "pivotY": 0.2220533603512327,
+      "tipY": 0.7872340425531915
+    }
+  ],
+  "oregairu-v2-dark-4k.webp": [
+    {
+      "sourceSize": [
+        3840,
+        2160
+      ],
+      "box": [
+        433,
+        610,
+        1219,
+        1550
+      ],
+      "sprite": "oregairu-v2-dark-4k-r30-sprite-0.webp",
+      "plate": "oregairu-v2-dark-4k-r30-plate-0.webp",
+      "phase": 0.7,
+      "motionStrength": 1,
+      "swayBounds": [
+        -1,
+        0.62
+      ],
+      "motionPx": [
+        37,
+        27
+      ],
+      "pivotY": 0.14479262672811058,
+      "tipY": 0.8829493087557604
+    },
+    {
+      "sourceSize": [
+        3840,
+        2160
+      ],
+      "box": [
+        2965,
+        296,
+        756,
+        928
+      ],
+      "sprite": "oregairu-v2-dark-4k-r30-sprite-1.webp",
+      "plate": "oregairu-v2-dark-4k-r32-plate-1.webp",
+      "phase": 2.1,
+      "motionStrength": 0.86,
+      "swayBounds": [
+        -0.62,
+        0.84
+      ],
+      "motionPx": [
+        24,
+        17
+      ],
+      "pivotY": 0.24076354679802955,
+      "tipY": 0.7301416256157636
+    },
+    {
+      "sourceSize": [
+        3840,
+        2160
+      ],
+      "box": [
+        2496,
+        554,
+        350,
+        498
+      ],
+      "sprite": "oregairu-v2-dark-4k-r31-sprite-2.webp",
+      "plate": "oregairu-v2-dark-4k-r32-plate-2.webp",
+      "phase": 1.45,
+      "motionStyle": "lock",
+      "motionStrength": 0.82,
+      "swayBounds": [
+        -0.22,
+        0.88
+      ],
+      "motionPx": [
+        10.5,
+        8
+      ],
+      "pivotY": 0.42168674698795183,
+      "tipY": 0.8166953528399312
+    },
+    {
+      "sourceSize": [
+        3840,
+        2160
+      ],
+      "box": [
+        2862,
+        1148,
+        290,
+        518
+      ],
+      "sprite": "oregairu-v2-dark-4k-r22-sprite-1.webp",
+      "plate": "oregairu-v2-dark-4k-r32-plate-3.webp",
+      "phase": 2.2,
+      "motionStrength": 0.68,
+      "pivotY": 0.1765030336458908,
+      "tipY": 0.8397683397683398
+    },
+    {
+      "sourceSize": [
+        3840,
+        2160
+      ],
+      "box": [
+        2717,
+        1162,
+        381,
+        421
+      ],
+      "sprite": "oregairu-v2-dark-4k-r22-sprite-2.webp",
+      "plate": "oregairu-v2-dark-4k-r32-plate-4.webp",
+      "phase": 4.1,
+      "motionStrength": 0.62,
+      "pivotY": 0.21954530030539532,
+      "tipY": 0.7885985748218527
+    }
+  ],
+  "oregairu-v2-dark-mobile.webp": [
+    {
+      "sourceSize": [
+        1080,
+        1920
+      ],
+      "box": [
+        0,
+        550,
+        341,
+        748
+      ],
+      "sprite": "oregairu-v2-dark-mobile-r30-sprite-0.webp",
+      "plate": "oregairu-v2-dark-mobile-r30-plate-0.webp",
+      "phase": 1.3,
+      "motionStrength": 1,
+      "swayBounds": [
+        -0.76,
+        0.91
+      ],
+      "motionPx": [
+        37,
+        27
+      ],
+      "pivotY": 0.14502972393387442,
+      "tipY": 0.8442750889003502
+    },
+    {
+      "sourceSize": [
+        1080,
+        1920
+      ],
+      "box": [
+        728,
+        517,
+        352,
+        422
+      ],
+      "sprite": "oregairu-v2-dark-mobile-r32-sprite-1.webp",
+      "plate": "oregairu-v2-dark-mobile-r32-plate-1.webp",
+      "phase": 2.9,
+      "motionStrength": 0.92,
+      "swayBounds": [
+        -0.62,
+        0.84
+      ],
+      "motionPx": [
+        24,
+        17
+      ],
+      "pivotY": 0.25706690403445037,
+      "tipY": 0.6682464454976303
+    },
+    {
+      "sourceSize": [
+        1080,
+        1920
+      ],
+      "box": [
+        588,
+        620,
+        128,
+        226
+      ],
+      "sprite": "oregairu-v2-dark-mobile-r31-sprite-2.webp",
+      "plate": "oregairu-v2-dark-mobile-r32-plate-2.webp",
+      "phase": 2.1,
+      "motionStyle": "lock",
+      "motionStrength": 0.86,
+      "swayBounds": [
+        -0.2,
+        0.86
+      ],
+      "motionPx": [
+        10,
+        8.8
+      ],
+      "pivotY": 0.42920353982300885,
+      "tipY": 0.8296460176991151
+    },
+    {
+      "sourceSize": [
+        1080,
+        1920
+      ],
+      "box": [
+        520,
+        862,
+        116,
+        190
+      ],
+      "sprite": "oregairu-v2-dark-mobile-r21-sprite-1.webp",
+      "plate": "oregairu-v2-dark-mobile-r32-plate-3.webp",
+      "phase": 3.4,
+      "motionStrength": 0.68,
+      "pivotY": 0.2341170184344109,
+      "tipY": 0.7263157894736842
+    },
+    {
+      "sourceSize": [
+        1080,
+        1920
+      ],
+      "box": [
+        484,
+        864,
+        117,
+        193
+      ],
+      "sprite": "oregairu-v2-dark-mobile-r22-sprite-2.webp",
+      "plate": "oregairu-v2-dark-mobile-r32-plate-4.webp",
+      "phase": 5.1,
+      "motionStrength": 0.6,
+      "pivotY": 0.23565924094579313,
+      "tipY": 0.7823834196891192
+    }
+  ],
+  "oregairu-v2-dark.webp": [
+    {
+      "sourceSize": [
+        1344,
+        756
+      ],
+      "box": [
+        152,
+        214,
+        426,
+        542
+      ],
+      "sprite": "oregairu-v2-dark-r30-sprite-0.webp",
+      "plate": "oregairu-v2-dark-r30-plate-0.webp",
+      "phase": 0.7,
+      "motionStrength": 1,
+      "swayBounds": [
+        -1,
+        0.62
+      ],
+      "motionPx": [
+        37,
+        27
+      ],
+      "pivotY": 0.14391143911439114,
+      "tipY": 0.8819188191881919
+    },
+    {
+      "sourceSize": [
+        1344,
+        756
+      ],
+      "box": [
+        1038,
+        104,
+        264,
+        324
+      ],
+      "sprite": "oregairu-v2-dark-r30-sprite-1.webp",
+      "plate": "oregairu-v2-dark-r32-plate-1.webp",
+      "phase": 2.1,
+      "motionStrength": 0.86,
+      "swayBounds": [
+        -0.62,
+        0.84
+      ],
+      "motionPx": [
+        24,
+        17
+      ],
+      "pivotY": 0.24074074074074073,
+      "tipY": 0.7253086419753086
+    },
+    {
+      "sourceSize": [
+        1344,
+        756
+      ],
+      "box": [
+        874,
+        194,
+        122,
+        174
+      ],
+      "sprite": "oregairu-v2-dark-r31-sprite-2.webp",
+      "plate": "oregairu-v2-dark-r32-plate-2.webp",
+      "phase": 1.45,
+      "motionStyle": "lock",
+      "motionStrength": 0.82,
+      "swayBounds": [
+        -0.22,
+        0.88
+      ],
+      "motionPx": [
+        10.5,
+        8
+      ],
+      "pivotY": 0.41954022988505746,
+      "tipY": 0.8132183908045977
+    },
+    {
+      "sourceSize": [
+        1344,
+        756
+      ],
+      "box": [
+        1002,
+        402,
+        101,
+        181
+      ],
+      "sprite": "oregairu-v2-dark-r22-sprite-1.webp",
+      "plate": "oregairu-v2-dark-r32-plate-3.webp",
+      "phase": 2.2,
+      "motionStrength": 0.68,
+      "pivotY": 0.17679558011049723,
+      "tipY": 0.8397790055248618
+    },
+    {
+      "sourceSize": [
+        1344,
+        756
+      ],
+      "box": [
+        951,
+        407,
+        133,
+        147
+      ],
+      "sprite": "oregairu-v2-dark-r22-sprite-2.webp",
+      "plate": "oregairu-v2-dark-r32-plate-4.webp",
+      "phase": 4.1,
+      "motionStrength": 0.62,
+      "pivotY": 0.21768707482993196,
+      "tipY": 0.782312925170068
+    }
+  ],
+  "oregairu-v2-light-2k.webp": [
+    {
+      "sourceSize": [
+        2560,
+        1440
+      ],
+      "box": [
+        761,
+        373,
+        714,
+        957
+      ],
+      "sprite": "oregairu-v2-light-2k-r30-sprite-0.webp",
+      "plate": "oregairu-v2-light-2k-r30-plate-0.webp",
+      "phase": 1.25,
+      "motionStrength": 1,
+      "swayBounds": [
+        -1,
+        0.62
+      ],
+      "motionPx": [
+        37,
+        27
+      ],
+      "pivotY": 0.15529681046922425,
+      "tipY": 0.8258944121013087
+    },
+    {
+      "sourceSize": [
+        2560,
+        1440
+      ],
+      "box": [
+        1618,
+        178,
+        258,
+        410
+      ],
+      "sprite": "oregairu-v2-light-2k-r31-sprite-1.webp",
+      "plate": "oregairu-v2-light-2k-r32-plate-1.webp",
+      "phase": 1.65,
+      "motionStyle": "lock",
+      "motionStrength": 0.82,
+      "swayBounds": [
+        -1,
+        0.28
+      ],
+      "motionPx": [
+        12.5,
+        9
+      ],
+      "pivotY": 0.33170731707317075,
+      "tipY": 0.7710801393728224
+    },
+    {
+      "sourceSize": [
+        2560,
+        1440
+      ],
+      "box": [
+        2014,
+        273,
+        212,
+        319
+      ],
+      "sprite": "oregairu-v2-light-2k-r31-sprite-2.webp",
+      "plate": "oregairu-v2-light-2k-r32-plate-2.webp",
+      "phase": 2.05,
+      "motionStyle": "lock",
+      "motionStrength": 0.8,
+      "swayBounds": [
+        -0.25,
+        1
+      ],
+      "motionPx": [
+        9.5,
+        7
+      ],
+      "pivotY": 0.3887147335423197,
+      "tipY": 0.7559337214509628
+    },
+    {
+      "sourceSize": [
+        2560,
+        1440
+      ],
+      "box": [
+        1909,
+        624,
+        149,
+        333
+      ],
+      "sprite": "oregairu-v2-light-2k-r22-sprite-1.webp",
+      "plate": "oregairu-v2-light-2k-r22-plate-1.webp",
+      "phase": 2.7,
+      "motionStrength": 0.68,
+      "pivotY": 0.18504218504218506,
+      "tipY": 0.8318318318318318,
+      "swayBounds": [
+        -1,
+        0.56
+      ]
+    }
+  ],
+  "oregairu-v2-light-4k.webp": [
+    {
+      "sourceSize": [
+        3840,
+        2160
+      ],
+      "box": [
+        1142,
+        559,
+        1070,
+        1436
+      ],
+      "sprite": "oregairu-v2-light-4k-r30-sprite-0.webp",
+      "plate": "oregairu-v2-light-4k-r30-plate-0.webp",
+      "phase": 1.25,
+      "motionStrength": 1,
+      "swayBounds": [
+        -1,
+        0.62
+      ],
+      "motionPx": [
+        37,
+        27
+      ],
+      "pivotY": 0.1555909271786709,
+      "tipY": 0.8256068444090728
+    },
+    {
+      "sourceSize": [
+        3840,
+        2160
+      ],
+      "box": [
+        2428,
+        268,
+        384,
+        613
+      ],
+      "sprite": "oregairu-v2-light-4k-r31-sprite-1.webp",
+      "plate": "oregairu-v2-light-4k-r32-plate-1.webp",
+      "phase": 1.65,
+      "motionStyle": "lock",
+      "motionStrength": 0.82,
+      "swayBounds": [
+        -1,
+        0.28
+      ],
+      "motionPx": [
+        12.5,
+        9
+      ],
+      "pivotY": 0.33278955954323003,
+      "tipY": 0.7727802377068282
+    },
+    {
+      "sourceSize": [
+        3840,
+        2160
+      ],
+      "box": [
+        3022,
+        411,
+        316,
+        475
+      ],
+      "sprite": "oregairu-v2-light-4k-r31-sprite-2.webp",
+      "plate": "oregairu-v2-light-4k-r32-plate-2.webp",
+      "phase": 2.05,
+      "motionStyle": "lock",
+      "motionStrength": 0.8,
+      "swayBounds": [
+        -0.25,
+        1
+      ],
+      "motionPx": [
+        9.5,
+        7
+      ],
+      "pivotY": 0.3894736842105263,
+      "tipY": 0.7593984962406015
+    },
+    {
+      "sourceSize": [
+        3840,
+        2160
+      ],
+      "box": [
+        2865,
+        937,
+        221,
+        498
+      ],
+      "sprite": "oregairu-v2-light-4k-r22-sprite-1.webp",
+      "plate": "oregairu-v2-light-4k-r22-plate-1.webp",
+      "phase": 2.7,
+      "motionStrength": 0.68,
+      "pivotY": 0.18359150889271372,
+      "tipY": 0.8353413654618473,
+      "swayBounds": [
+        -1,
+        0.56
+      ]
+    }
+  ],
+  "oregairu-v2-light-mobile.webp": [
+    {
+      "sourceSize": [
+        1080,
+        1920
+      ],
+      "box": [
+        0,
+        441,
+        401,
+        781
+      ],
+      "sprite": "oregairu-v2-light-mobile-r30-sprite-0.webp",
+      "plate": "oregairu-v2-light-mobile-r30-plate-0.webp",
+      "phase": 1.2,
+      "motionStrength": 1,
+      "swayBounds": [
+        -1,
+        0.62
+      ],
+      "motionPx": [
+        37,
+        27
+      ],
+      "pivotY": 0.13762129769851225,
+      "tipY": 0.8021994449391318
+    },
+    {
+      "sourceSize": [
+        1080,
+        1920
+      ],
+      "box": [
+        830,
+        476,
+        148,
+        252
+      ],
+      "sprite": "oregairu-v2-light-mobile-r31-sprite-1.webp",
+      "plate": "oregairu-v2-light-mobile-r32-plate-1.webp",
+      "phase": 2.05,
+      "motionStyle": "lock",
+      "motionStrength": 0.85,
+      "swayBounds": [
+        -0.24,
+        1
+      ],
+      "motionPx": [
+        10,
+        7.5
+      ],
+      "pivotY": 0.376984126984127,
+      "tipY": 0.7876984126984127
+    },
+    {
+      "sourceSize": [
+        1080,
+        1920
+      ],
+      "box": [
+        562,
+        408,
+        146,
+        292
+      ],
+      "sprite": "oregairu-v2-light-mobile-r31-sprite-2.webp",
+      "plate": "oregairu-v2-light-mobile-r32-plate-2.webp",
+      "phase": 1.65,
+      "motionStyle": "lock",
+      "motionStrength": 0.82,
+      "swayBounds": [
+        -1,
+        0.26
+      ],
+      "motionPx": [
+        10,
+        8
+      ],
+      "pivotY": 0.3287671232876712,
+      "tipY": 0.7585616438356164
+    },
+    {
+      "sourceSize": [
+        1080,
+        1920
+      ],
+      "box": [
+        645,
+        755,
+        129,
+        224
+      ],
+      "sprite": "oregairu-v2-light-mobile-r21-sprite-1.webp",
+      "plate": "oregairu-v2-light-mobile-r21-plate-1.webp",
+      "phase": 3.2,
+      "motionStrength": 0.68,
+      "pivotY": 0.20304568527918782,
+      "tipY": 0.7946428571428571
+    },
+    {
+      "sourceSize": [
+        1080,
+        1920
+      ],
+      "box": [
+        590,
+        758,
+        156,
+        197
+      ],
+      "sprite": "oregairu-v2-light-mobile-r21-sprite-2.webp",
+      "plate": "oregairu-v2-light-mobile-r21-plate-2.webp",
+      "phase": 4.2,
+      "motionStrength": 0.6,
+      "pivotY": 0.22579813960679224,
+      "tipY": 0.766497461928934
+    }
+  ],
+  "oregairu-v2-light.webp": [
+    {
+      "sourceSize": [
+        1344,
+        756
+      ],
+      "box": [
+        400,
+        196,
+        374,
+        502
+      ],
+      "sprite": "oregairu-v2-light-r30-sprite-0.webp",
+      "plate": "oregairu-v2-light-r30-plate-0.webp",
+      "phase": 1.25,
+      "motionStrength": 1,
+      "swayBounds": [
+        -1,
+        0.62
+      ],
+      "motionPx": [
+        37,
+        27
+      ],
+      "pivotY": 0.1553784860557769,
+      "tipY": 0.8247011952191236
+    },
+    {
+      "sourceSize": [
+        1344,
+        756
+      ],
+      "box": [
+        850,
+        94,
+        134,
+        214
+      ],
+      "sprite": "oregairu-v2-light-r31-sprite-1.webp",
+      "plate": "oregairu-v2-light-r32-plate-1.webp",
+      "phase": 1.65,
+      "motionStyle": "lock",
+      "motionStrength": 0.82,
+      "swayBounds": [
+        -1,
+        0.28
+      ],
+      "motionPx": [
+        12.5,
+        9
+      ],
+      "pivotY": 0.3317757009345794,
+      "tipY": 0.7686915887850467
+    },
+    {
+      "sourceSize": [
+        1344,
+        756
+      ],
+      "box": [
+        1058,
+        144,
+        110,
+        166
+      ],
+      "sprite": "oregairu-v2-light-r31-sprite-2.webp",
+      "plate": "oregairu-v2-light-r32-plate-2.webp",
+      "phase": 2.05,
+      "motionStyle": "lock",
+      "motionStrength": 0.8,
+      "swayBounds": [
+        -0.25,
+        1
+      ],
+      "motionPx": [
+        9.5,
+        7
+      ],
+      "pivotY": 0.3855421686746988,
+      "tipY": 0.7560240963855421
+    },
+    {
+      "sourceSize": [
+        1344,
+        756
+      ],
+      "box": [
+        1003,
+        328,
+        77,
+        174
+      ],
+      "sprite": "oregairu-v2-light-r22-sprite-1.webp",
+      "plate": "oregairu-v2-light-r22-plate-1.webp",
+      "phase": 2.7,
+      "motionStrength": 0.68,
+      "pivotY": 0.1839080459770115,
+      "tipY": 0.8333333333333334,
+      "swayBounds": [
+        -1,
+        0.56
+      ]
+    }
+  ]
+}

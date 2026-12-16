@@ -48,6 +48,56 @@ test('a logged-out sign-in is refused over HTTP and WebSocket, other sign-ins ke
     assert.equal(authenticateWebSocket(loggedOut), null);
     assert.equal(await runHttp(otherDevice), 200, 'logging out one device leaves other sign-ins alone');
     assert.ok(authenticateWebSocket(otherDevice));
+
+    // HttpOnly cookie auth for direct <img>/<video>/download requests.
+    const runWithHeaders = async (method: string, headers: Record<string, string>) => {
+      let status = 200;
+      let passed = false;
+      const setCookies: string[] = [];
+      const req = { method, headers, query: {} } as never;
+      const res = {
+        setHeader(name: string, value: string) {
+          if (name.toLowerCase() === 'set-cookie') setCookies.push(value);
+        },
+        append(name: string, value: string) {
+          if (name.toLowerCase() === 'set-cookie') setCookies.push(value);
+        },
+        status(code: number) { status = code; return this; },
+        json: () => undefined,
+      } as never;
+      await authenticateToken(req, res, () => { passed = true; });
+      return { status: passed ? 200 : status, setCookies };
+    };
+
+    const bearerSync = await runWithHeaders('GET', {
+      authorization: `Bearer ${otherDevice}`,
+      'x-forwarded-proto': 'https',
+    });
+    assert.equal(bearerSync.status, 200);
+    assert.equal(bearerSync.setCookies.length, 1);
+    assert.match(bearerSync.setCookies[0], /mintcli_auth=/);
+    assert.match(bearerSync.setCookies[0], /HttpOnly/);
+    assert.match(bearerSync.setCookies[0], /SameSite=Lax/);
+    assert.match(bearerSync.setCookies[0], /Secure/);
+
+    const cookieHeader = `mintcli_auth=${encodeURIComponent(otherDevice)}`;
+    assert.equal((await runWithHeaders('GET', { cookie: cookieHeader })).status, 200);
+    assert.equal((await runWithHeaders('HEAD', { cookie: cookieHeader })).status, 200);
+    assert.equal(
+      (await runWithHeaders('POST', { cookie: cookieHeader })).status,
+      401,
+      'mutating requests must never authenticate via cookie',
+    );
+    assert.equal(
+      (await runWithHeaders('GET', { cookie: cookieHeader, 'sec-fetch-site': 'cross-site' })).status,
+      401,
+      'cross-site fetches must not authenticate via cookie',
+    );
+    assert.equal(
+      (await runWithHeaders('GET', { cookie: `mintcli_auth=${encodeURIComponent(loggedOut)}` })).status,
+      401,
+      'revoked sessions must be rejected via cookie too',
+    );
   } finally {
     closeConnection();
     for (const [key, value] of Object.entries(previous)) {

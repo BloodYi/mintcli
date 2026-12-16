@@ -26,7 +26,7 @@ export function NativeOfficialLogin({ provider, name = '', disabled, onChanged }
         if (value.authorized) { setCode(''); await onChanged(); }
         if (['error', 'expired', 'cancelled'].includes(value.status)) closePlaceholder();
       }).catch(() => { if (alive) setError('授权状态暂时无法读取，请稍后重试'); });
-    }, 2000);
+    }, login.status === 'completing' ? 1000 : 2000);
     return () => { alive = false; clearInterval(timer); };
   }, [login?.id, login?.status, onChanged, closePlaceholder]);
   const perform = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (failure) { setError(failure instanceof Error ? failure.message : '授权失败，请重试'); closePlaceholder(); } finally { setBusy(false); } };

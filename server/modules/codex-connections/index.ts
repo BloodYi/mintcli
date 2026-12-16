@@ -4,3 +4,4 @@ export { runCompatibleChat, abortCompatibleChat } from './compatible-chat.servic
 export { getCodexModelCatalog } from './connections.service.js';
 export { connectionService } from './connections.service.js';
 export { startApiRelay } from './api-relay.service.js';
+export { refreshOfficialAccount } from './quota.service.js';
