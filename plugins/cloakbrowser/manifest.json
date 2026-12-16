@@ -1,8 +1,8 @@
 {
   "name": "cloakbrowser",
   "displayName": "CF 穿透 · CloakBrowser",
-  "version": "1.1.0",
-  "description": "通用 Cloudflare 穿透：用隐身 Chromium（CloakBrowser）打开开了 CF 人机验证的网站，拿到截图、文字和 HTML。可以在插件页直接输入网址，也可以用 cf-fetch 命令调用。QQ 机器人的 HLTV 战报也在用它。许可证密钥保存在插件内。",
+  "version": "1.2.0",
+  "description": "隐身浏览器页面抓取：支持在 CloakBrowser 与开源免密钥 Patchright 之间一键切换，拿到截图、文字和 HTML。可在插件页直接使用，也可用 cf-fetch 命令调用。",
   "author": "mintcli",
   "icon": "icon.svg",
   "type": "module",
