@@ -319,3 +319,24 @@ describe('transcript array reuse', () => {
     assert.equal(raw[5].kind, 'stream_delta');
   });
 });
+
+it('retires the Codex echo on session re-entry when the client clock runs ahead', async () => {
+  const { result } = await loadedStore();
+  const local = {
+    ...row('5', 'first prompt', 'new'),
+    id: 'local_codex', provider: 'codex' as const, transcriptAnchorId: undefined,
+    timestamp: '2026-01-01T00:01:18.000Z',
+  };
+  act(() => result.current.appendRealtime('session-1', local));
+  // An intentional repeat must remain visible until its own saved row arrives.
+  assert.equal(result.current.getMessages('session-1').at(-1)?.id, local.id);
+  const saved = { ...row('5', 'first prompt', 'codex-turn'), provider: 'codex' as const };
+  const reply = { ...row('6', 'final answer'), provider: 'codex' as const };
+  const messages = [...HISTORY, saved, reply];
+  sessionMessages.mockResolvedValueOnce(Response.json({
+    data: { messages, total: messages.length, hasMore: false },
+  }));
+  await act(async () => { await result.current.refreshLatestFromServer('session-1'); });
+  assert.deepEqual(result.current.getMessages('session-1').map(m => m.id), messages.map(m => m.id));
+  assert.deepEqual(result.current.getSessionSlot('session-1')?.realtimeMessages, []);
+});

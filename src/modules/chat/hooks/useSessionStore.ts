@@ -802,9 +802,9 @@ export function useSessionStore() {
         || slot.serverMessages.some((message) => message.id === confirmedId)) {
         return;
       }
-      // Older servers generate their own user ID. Only a new history row can
+      // Providers such as Codex assign their own user IDs. Only a new history row can
       // retire the echo by matching its content in that case.
-      if (normalizedMessage.provider === 'antigravity' && !normalizedMessage.replacesAnchorId) {
+      if (!normalizedMessage.replacesAnchorId) {
         for (let index = slot.serverMessages.length - 1; index >= 0; index--) {
           const saved = slot.serverMessages[index];
           if (saved.kind === 'text' && saved.role === 'user') {
