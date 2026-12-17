@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { api } from '@/shared/api';
+import { extractApiErrorMessage, type ApiErrorPayload } from '@/shared/apiError';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import type { LLMProvider } from '@/shared/types';
 import type { ChildPendingApproval, DelegatedTaskRecord } from '@/modules/chat/orchestrator/types';
@@ -152,8 +153,8 @@ export function useDelegatedTasks({ sessionId, sendMessage }: UseDelegatedTasksO
   const sendTaskMessage = useCallback(async (taskId: string, message: string) => {
     const response = await api.orchestrator.sendTaskMessage(taskId, message);
     if (!response.ok) {
-      const payload = (await response.json().catch(() => null)) as { error?: string; message?: string } | null;
-      throw new Error(payload?.error || payload?.message || `HTTP ${response.status}`);
+      const payload = (await response.json().catch(() => null)) as ApiErrorPayload | null;
+      throw new Error(extractApiErrorMessage(payload, `HTTP ${response.status}`));
     }
     const payload = (await response.json().catch(() => null)) as { data?: { task?: DelegatedTaskRecord } } | null;
     const updatedTask = payload?.data?.task;
@@ -187,13 +188,11 @@ export function useDelegatedTasks({ sessionId, sendMessage }: UseDelegatedTasksO
       isolation: input.isolation,
       mode: 'async',
     });
-    const payload = (await response.json().catch(() => null)) as {
+    const payload = (await response.json().catch(() => null)) as (ApiErrorPayload & {
       data?: { task?: DelegatedTaskRecord };
-      error?: string;
-      message?: string;
-    } | null;
+    }) | null;
     if (!response.ok) {
-      throw new Error(payload?.error || payload?.message || `HTTP ${response.status}`);
+      throw new Error(extractApiErrorMessage(payload, `HTTP ${response.status}`));
     }
     const created = payload?.data?.task;
     if (created) {

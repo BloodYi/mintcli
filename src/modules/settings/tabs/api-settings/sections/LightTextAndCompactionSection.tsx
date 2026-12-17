@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Loader2, Minimize2, Sparkles, Zap } from 'lucide-react';
 
 import { api } from '@/shared/api';
+import { extractApiErrorMessage, type ApiErrorPayload } from '@/shared/apiError';
 
 type LightTextProtocol = 'openai_compatible' | 'anthropic' | 'gemini';
 
@@ -124,13 +125,11 @@ export default function LightTextAndCompactionSection() {
         allowLocalhost: textConfig.allowLocalhost,
         tasks: textConfig.tasks,
       });
-      const json = (await res.json().catch(() => null)) as {
+      const json = (await res.json().catch(() => null)) as (ApiErrorPayload & {
         config?: Partial<LightTextConfigState>;
-        error?: string;
-        message?: string;
-      } | null;
+      }) | null;
       if (!res.ok) {
-        throw new Error(json?.error || json?.message || `HTTP ${res.status}`);
+        throw new Error(extractApiErrorMessage(json, `HTTP ${res.status}`));
       }
       if (json?.config) {
         setTextConfig((prev) => ({
@@ -160,14 +159,12 @@ export default function LightTextAndCompactionSection() {
         model: textConfig.model,
         allowLocalhost: textConfig.allowLocalhost,
       });
-      const json = (await res.json().catch(() => null)) as {
+      const json = (await res.json().catch(() => null)) as (ApiErrorPayload & {
         model?: string;
         latencyMs?: number;
-        error?: string;
-        message?: string;
-      } | null;
+      }) | null;
       if (!res.ok) {
-        throw new Error(json?.error || json?.message || `HTTP ${res.status}`);
+        throw new Error(extractApiErrorMessage(json, `HTTP ${res.status}`));
       }
       setTextMessage({
         kind: 'ok',
@@ -185,13 +182,11 @@ export default function LightTextAndCompactionSection() {
     setCompactionMessage(null);
     try {
       const res = await api.scheduledMessages.updateIdleCompactionConfig(compactionConfig);
-      const json = (await res.json().catch(() => null)) as {
+      const json = (await res.json().catch(() => null)) as (ApiErrorPayload & {
         data?: Partial<IdleCompactionConfigState>;
-        error?: string;
-        message?: string;
-      } | null;
+      }) | null;
       if (!res.ok) {
-        throw new Error(json?.error || json?.message || `HTTP ${res.status}`);
+        throw new Error(extractApiErrorMessage(json, `HTTP ${res.status}`));
       }
       if (json?.data) {
         setCompactionConfig((prev) => ({ ...prev, ...json.data }));
@@ -239,11 +234,15 @@ export default function LightTextAndCompactionSection() {
               onChange={(e) => {
                 const nextId = e.target.value;
                 const matched = connections.find((item) => item.id === nextId);
-                setTextConfig((prev) => ({
-                  ...prev,
-                  connectionId: nextId,
-                  ...(matched?.model && !prev.model ? { model: matched.model } : {}),
-                }));
+                setTextConfig((prev) => {
+                  const prevConn = connections.find((item) => item.id === prev.connectionId);
+                  const shouldAutoFillModel = !prev.model || (Boolean(prevConn?.model) && prev.model === prevConn?.model);
+                  return {
+                    ...prev,
+                    connectionId: nextId,
+                    ...(shouldAutoFillModel ? { model: matched?.model ?? '' } : {}),
+                  };
+                });
               }}
               className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
             >

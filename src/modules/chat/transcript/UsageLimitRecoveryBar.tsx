@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { BellOff, CheckCircle2, Clock, Loader2, Play, X } from 'lucide-react';
 
 import { api } from '@/shared/api';
+import { extractApiErrorMessage, type ApiErrorPayload } from '@/shared/apiError';
 import { formatCountdownUntil } from '@/modules/chat/utils/usageLimitRecovery';
 
 type UsageLimitRecoveryBarProps = {
@@ -107,8 +108,8 @@ export default function UsageLimitRecoveryBar({
         failedAtMs,
       });
       if (!res.ok) {
-        const errPayload = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
-        throw new Error(errPayload?.error || errPayload?.message || `HTTP ${res.status}`);
+        const errPayload = (await res.json().catch(() => null)) as ApiErrorPayload | null;
+        throw new Error(extractApiErrorMessage(errPayload, `HTTP ${res.status}`));
       }
       await loadState();
     } catch (err) {

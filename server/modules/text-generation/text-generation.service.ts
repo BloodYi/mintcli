@@ -1,5 +1,5 @@
 import { appConfigDb, sessionsDb } from '@/modules/database/index.js';
-import { connectionService, resolveCodexConnection, validateConnectionEndpoint } from '@/modules/codex-connections/index.js';
+import { connectionService, resolveApiConnection, validateConnectionEndpoint } from '@/modules/codex-connections/index.js';
 import { egressFetch } from '@/modules/egress/index.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -172,10 +172,10 @@ type ResolvedEndpoint = {
 
 function resolveEndpoint(config: LightTextGenerationConfig): ResolvedEndpoint | null {
   if (config.connectionId) {
-    const cleanId = config.connectionId.replace(/^api:/, '');
+    const cleanId = config.connectionId.replace(/^api:/, '').trim();
     try {
-      const resolved = resolveCodexConnection(cleanId);
-      if (resolved.kind === 'api' && resolved.baseUrl) {
+      const resolved = resolveApiConnection(cleanId);
+      if (resolved && resolved.baseUrl) {
         const protocol: LightTextProtocol =
           resolved.protocol === 'anthropic'
             ? 'anthropic'
@@ -186,7 +186,7 @@ function resolveEndpoint(config: LightTextGenerationConfig): ResolvedEndpoint | 
         if (!model) {
           return null;
         }
-        const normalized = normalizeTextGenBaseUrl(resolved.baseUrl, protocol, false);
+        const normalized = normalizeTextGenBaseUrl(resolved.baseUrl, protocol, config.allowLocalhost);
         return {
           protocol,
           baseUrl: normalized.baseUrl,
@@ -360,10 +360,30 @@ async function callEndpoint(
   }
 
   if (!response.ok) {
-    throw new AppError(`轻量文本模型返回 HTTP ${response.status}`, {
-      code: 'TEXT_GEN_HTTP_ERROR',
-      statusCode: 502,
-    });
+    let upstreamDetail = '';
+    try {
+      const errJson = JSON.parse(rawText) as {
+        error?: string | { message?: string };
+        message?: string;
+      };
+      const rawDetail =
+        (typeof errJson?.error === 'string' ? errJson.error : errJson?.error?.message)
+        || (typeof errJson?.message === 'string' ? errJson.message : '');
+      if (rawDetail.trim()) {
+        upstreamDetail = sanitizeSecret(rawDetail.trim(), endpoint.apiKey).slice(0, 200);
+      }
+    } catch {
+      // Ignore non-JSON error payloads.
+    }
+    throw new AppError(
+      upstreamDetail
+        ? `轻量文本模型返回 HTTP ${response.status}：${upstreamDetail}`
+        : `轻量文本模型返回 HTTP ${response.status}`,
+      {
+        code: 'TEXT_GEN_HTTP_ERROR',
+        statusCode: 502,
+      },
+    );
   }
 
   let parsed: Record<string, unknown>;
@@ -508,9 +528,15 @@ export const textGenerationService = {
 
   async testConnection(overridePatch?: Record<string, unknown>, fetchImpl?: typeof fetch): Promise<LightTextGenerationResult> {
     const current = readStoredConfig();
+    const switchingConnection =
+      Boolean(overridePatch)
+      && typeof overridePatch?.connectionId === 'string'
+      && overridePatch.connectionId.trim() !== current.connectionId
+      && !('model' in (overridePatch ?? {}));
     const candidate = overridePatch
       ? normalizeConfig({
           ...current,
+          ...(switchingConnection ? { model: '' } : {}),
           ...overridePatch,
           apiKey:
             typeof overridePatch.apiKey === 'string' && overridePatch.apiKey.trim()
@@ -532,7 +558,7 @@ export const textGenerationService = {
       {
         systemPrompt: 'Reply with OK only.',
         messages: [{ role: 'user', content: 'ping' }],
-        maxTokens: 32,
+        maxTokens: 64,
         temperature: 0,
         timeoutMs: 15_000,
       },

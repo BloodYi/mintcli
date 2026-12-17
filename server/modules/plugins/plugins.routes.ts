@@ -65,7 +65,12 @@ export function createPluginsRouter(service: ReturnType<typeof createPluginsServ
       proxyRequest.on('error', (error) => {
         if (!res.headersSent && !res.destroyed) next(error);
       });
-      if (req.headers['content-length'] && req.body !== undefined) {
+      const methodHasBody = req.method !== 'GET' && req.method !== 'HEAD';
+      const hasRawBody =
+        methodHasBody
+        && req.body !== undefined
+        && (Boolean(req.headers['content-length']) || Boolean(req.headers['transfer-encoding']) || Object.keys(req.body ?? {}).length > 0);
+      if (hasRawBody) {
         const body = JSON.stringify(req.body);
         proxyRequest.setHeader('content-length', Buffer.byteLength(body));
         proxyRequest.write(body);

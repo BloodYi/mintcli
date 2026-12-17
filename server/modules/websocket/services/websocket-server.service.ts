@@ -114,7 +114,7 @@ export function createWebSocketServer(
     }
 
     if (pathname.startsWith('/plugin-ws/')) {
-      handlePluginWsProxy(ws, pathname, dependencies.getPluginPort);
+      handlePluginWsProxy(ws, pathname, dependencies.getPluginPort, incomingRequest);
       return;
     }
 

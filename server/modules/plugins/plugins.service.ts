@@ -143,10 +143,12 @@ export function createPluginsService(dependencies: PluginDependencies) {
         const plugin = this.getManifest(pluginName);
         if (!plugin.server) throw new AppError('Plugin server is not running', { code: 'PLUGIN_SERVER_UNAVAILABLE', statusCode: 503 });
         if (!plugin.enabled) throw new AppError('Plugin is disabled', { code: 'PLUGIN_DISABLED', statusCode: 503 });
-        const pluginDirectory = dependencies.joinPath(
-          dependencies.getPluginsDirectory(),
-          plugin.dirName ?? plugin.name,
-        );
+        const pluginDirectory =
+          dependencies.getPluginDirectory(pluginName)
+          ?? dependencies.joinPath(
+            dependencies.getPluginsDirectory(),
+            plugin.dirName ?? plugin.name,
+          );
         port = await dependencies.startServer(pluginName, pluginDirectory, plugin.server);
       }
       const secrets = dependencies.readConfig()[pluginName]?.secrets ?? {};

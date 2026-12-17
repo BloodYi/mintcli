@@ -13,6 +13,7 @@ import { useDropzone } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
 
 import { api, ApiRequestError } from '@/shared/api';
+import { extractApiErrorMessage } from '@/shared/apiError';
 import { MAX_FILE_UPLOAD_SIZE_BYTES, MAX_FILE_UPLOAD_SIZE_LABEL, PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
 import { readUserPreference } from '@/shared/userSettings';
 import { shouldSubmitOnEnterKey, useIsTouchMobileOrTablet } from '@/shared/hooks/useDeviceSettings';
@@ -796,7 +797,7 @@ export function useChatComposerState({
 
       if (!response.ok) {
         const body = await response.json().catch(() => null);
-        throw new Error(body?.error || body?.message || 'Failed to upload files');
+        throw new Error(extractApiErrorMessage(body, 'Failed to upload files'));
       }
 
       const result = await response.json();

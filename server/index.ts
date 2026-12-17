@@ -43,7 +43,7 @@ import projectModuleRoutes from './modules/projects/projects.routes.js';
 import notificationRoutes from './modules/notifications/notifications.routes.js';
 import { userRoutes } from './modules/user/index.js';
 import {
-    getPluginPort,
+    ensurePluginPort,
     pluginsRoutes,
     startEnabledPluginServers,
     stopAllPlugins,
@@ -283,7 +283,7 @@ const wss = createWebSocketServer(server, {
             return null;
         },
     },
-    getPluginPort,
+    getPluginPort: ensurePluginPort,
 });
 
 app.use(cors((req, callback) => {
