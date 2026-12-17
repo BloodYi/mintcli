@@ -107,6 +107,7 @@ npm run lint
 
 ## 技术文档
 
+- [插件中心与配套插件源码](plugins/README.md) · Local PC（我的电脑）、我的 Chrome、CF 穿透（CloakBrowser / Patchright）、Token Monitor、GitHub 与 ChatGPT Dots MCP
 - [聊天运行机制](docs/architecture/README.md) · WebSocket、流式消息、会话交接、历史加载与滚动
 - [任务中心与数据恢复](docs/workspace-center.zh-CN.md) · 调度、成本统计、Git 检查点与备份
 - [Nginx 子路径配置](docs/nginx-subpath-template.conf) · [systemd 内存配置](docs/systemd/README.md) · [Antigravity 桥接](native/antigravity-bridge/README.md)

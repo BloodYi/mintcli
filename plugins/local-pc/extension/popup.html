@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body{font:13px/1.5 system-ui,sans-serif;width:300px;margin:0;padding:12px;background:#0f1217;color:#e5e7eb}
+    h3{margin:0 0 8px;font-size:14px}
+    .row{display:flex;gap:8px;align-items:center;margin:8px 0}
+    button{padding:6px 10px;border-radius:6px;border:1px solid #2f3542;background:#171b22;color:#e5e7eb;cursor:pointer;font:inherit}
+    input{flex:1;min-width:0;padding:5px 8px;border-radius:6px;border:1px solid #2f3542;background:#171b22;color:#e5e7eb;font:inherit;font-size:12px}
+    .ok{color:#10b981}.warn{color:#f59e0b}.bad{color:#ef4444}.mute{color:#9ca3af;font-size:12px;word-break:break-all}
+  </style>
+</head>
+<body>
+  <h3>mintcli Local PC Bridge</h3>
+  <div id="status" class="mute">读取状态中…</div>
+  <div class="row">
+    <button id="toggle">暂停</button>
+    <button id="reconnect">重新连接</button>
+  </div>
+  <div class="row">
+    <input id="secret-input" type="password" placeholder="更新配对密钥（可选）" />
+    <button id="save-secret">保存</button>
+  </div>
+  <div id="msg" class="mute"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -37,12 +37,15 @@ function browserName(ua) {
   return v ? `${v[1] === 'Edg' ? 'Edge' : 'Chrome'} ${v[2]}${os ? ' · ' + os : ''}` : (ua || '未知');
 }
 
-let timer = null, unsub = null;
+let timer = null, unsub = null, activeMount = 0;
 export async function mount(el, api) {
+  clearInterval(timer); timer = null; unsub?.(); unsub = null;
+  const mountId = ++activeMount;
+  const isDisposed = () => mountId !== activeMount;
   const root = document.createElement('div'); root.className = 'mc';
   const style = document.createElement('style'); style.textContent = css;
   el.replaceChildren(style, root);
-  const theme = () => { for (const [k, v] of Object.entries(THEMES[api.context.theme === 'light' ? 'light' : 'dark'])) root.style.setProperty(k, v); };
+  const theme = () => { if (isDisposed()) return; for (const [k, v] of Object.entries(THEMES[api.context.theme === 'light' ? 'light' : 'dark'])) root.style.setProperty(k, v); };
   theme(); unsub = api.onContextChange(theme);
 
   let st = null, msg = '', msgCls = '', busy = '', tabs = null, tabsErr = '';
@@ -146,10 +149,12 @@ mychrome help                      # 全部命令</pre>
 
   async function load() {
     const r = await call('GET', '/status');
+    if (isDisposed()) return;
     if (r.ok) st = r; else if (!st) { root.innerHTML = `<p class="bad">${esc(r.error)}</p>`; return; }
     render();
   }
   render(); await load();
+  if (isDisposed()) return;
   timer = setInterval(load, 5000);
 }
-export function unmount(el) { clearInterval(timer); timer = null; unsub?.(); unsub = null; el.replaceChildren(); }
+export function unmount(el) { activeMount++; clearInterval(timer); timer = null; unsub?.(); unsub = null; el.replaceChildren(); }

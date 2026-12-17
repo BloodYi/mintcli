@@ -6,11 +6,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import os from 'node:os';
+import {fileURLToPath} from 'node:url';
 
+const HERE=path.dirname(fileURLToPath(import.meta.url));
 const DATA=process.env.CLOAKBROWSER_DATA||path.join(process.env.HOME||'/var/lib/mintcli','.mintcli','plugin-data','cloakbrowser');
 const CONFIG=path.join(DATA,'config.json'),STATUS=path.join(DATA,'relay-status.json');
 const PY=process.env.CLOAKBROWSER_PYTHON||'/home/ubuntu/cloakbrowser/venv/bin/python';
-const CF_FETCH=process.env.CF_FETCH_BIN||'/usr/local/bin/cf-fetch';
+const CF_FETCH=process.env.CF_FETCH_BIN||(fs.existsSync('/usr/local/bin/cf-fetch')?'/usr/local/bin/cf-fetch':path.join(HERE,'cf-fetch'));
 const ENGINES=new Set(['cloakbrowser','patchright']);
 const DEFAULTS={engine:'cloakbrowser',licenseKey:'',generalFetch:true,hltvStats:true,mvpPhoto:true,maxEventsPerRun:2};
 fs.mkdirSync(DATA,{recursive:true,mode:0o700});

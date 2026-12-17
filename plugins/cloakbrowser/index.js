@@ -34,11 +34,14 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 function ago(ms){if(!ms)return '从未';const m=Math.round((Date.now()-ms)/60000);return m<1?'刚刚':m<60?m+' 分钟前':Math.round(m/60)+' 小时前';}
 const RELAY={ok:['正常','ok'],idle:['空闲（没有待处理赛事）','ok'],disabled:['已暂停（插件开关关闭）','warn'],error:['出错','bad']};
 const ENGINE_LABELS={cloakbrowser:'CloakBrowser',patchright:'Patchright（免密钥）'};
-let timer=null,unsub=null;
+let timer=null,unsub=null,activeMount=0;
 export async function mount(el,api){
+  clearInterval(timer);timer=null;unsub?.();unsub=null;
+  const mountId=++activeMount;
+  const isDisposed=()=>mountId!==activeMount;
   const root=document.createElement('div');root.className='cbp';const style=document.createElement('style');style.textContent=css;
   el.replaceChildren(style,root);
-  const theme=()=>{for(const [k,v]of Object.entries(THEMES[api.context.theme==='light'?'light':'dark']))root.style.setProperty(k,v);};
+  const theme=()=>{if(isDisposed())return;for(const [k,v]of Object.entries(THEMES[api.context.theme==='light'?'light':'dark']))root.style.setProperty(k,v);};
   theme();unsub=api.onContextChange(theme);
   let st=null,busy=false,msg='',msgCls='',engMsg='',engMsgCls='',fUrl='',fWait='',fBusy=false,fRes=null;
   const call=async(m,p,b)=>{try{return await api.rpc(m,p,b);}catch(e){return {ok:false,error:'插件服务未响应：'+e.message};}};
@@ -124,7 +127,7 @@ cf-fetch URL --wait-for "关键文字" --timeout 90</pre>
     const cp=root.querySelector('#cbp-copy');if(cp)cp.onclick=async()=>{try{await navigator.clipboard.writeText(fRes.html||'');cp.textContent='已复制';}catch{cp.textContent='复制失败';}};
     const dl=root.querySelector('#cbp-dl');if(dl)dl.onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([fRes.html||''],{type:'text/html'}));a.download=(new URL(fRes.finalUrl||fUrl).hostname||'page')+'.html';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);};
   }
-  async function load(){const r=await call('GET','/status');const typing=root.contains(document.activeElement)&&document.activeElement.tagName==='INPUT';if(r.ok){st={...r,plan:r.plan??st?.plan};}else if(!st){root.innerHTML=`<p class="bad">${esc(r.error)}</p>`;return;}if(!typing||!root.querySelector('.card'))render();}
-  render();await load();timer=setInterval(load,30000);
+  async function load(){const r=await call('GET','/status');if(isDisposed())return;const typing=root.contains(document.activeElement)&&document.activeElement.tagName==='INPUT';if(r.ok){st={...r,plan:r.plan??st?.plan};}else if(!st){root.innerHTML=`<p class="bad">${esc(r.error)}</p>`;return;}if(!typing||!root.querySelector('.card'))render();}
+  render();await load();if(isDisposed())return;timer=setInterval(load,30000);
 }
-export function unmount(el){clearInterval(timer);timer=null;unsub?.();unsub=null;el.replaceChildren();}
+export function unmount(el){activeMount++;clearInterval(timer);timer=null;unsub?.();unsub=null;el.replaceChildren();}

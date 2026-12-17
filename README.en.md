@@ -162,6 +162,7 @@ npm run lint
 
 ## Documentation
 
+- [Bundled and companion plugins](plugins/README.md) · Local PC (`local-pc`), My Chrome (`my-chrome`), CloakBrowser / Patchright (`cloakbrowser`), Token Monitor (`token-monitor`), built-in GitHub, and ChatGPT Dots MCP manifest
 - [Chat runtime architecture](docs/architecture/README.md) · WebSocket transport, streaming, handoff, message history and scrolling
 - [Workspace center and data recovery](docs/workspace-center.zh-CN.md) · Scheduling, usage, checkpoints and backups (Chinese)
 - [Nginx subpath template](docs/nginx-subpath-template.conf) · [systemd memory settings](docs/systemd/README.md) · [Antigravity bridge](native/antigravity-bridge/README.md)

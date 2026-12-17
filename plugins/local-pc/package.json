@@ -1,0 +1,10 @@
+{
+  "name": "mintcli-local-pc",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "mintcli plugin: let any model or agent in mintcli inspect and control the computer currently running the open browser tab.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

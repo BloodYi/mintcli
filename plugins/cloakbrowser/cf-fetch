@@ -7,9 +7,17 @@
 #   cf-fetch URL --engine patchright --html out.html --screenshot s.png --text
 #   cf-fetch URL --wait-for "marker" --timeout 60
 set -euo pipefail
-MINT="${MINTCLI_DATA_DIR:-/var/lib/mintcli/.mintcli}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MINT="${MINTCLI_DATA_DIR:-${HOME:-/var/lib/mintcli}/.mintcli}"
+[ -d "$MINT" ] || MINT="/var/lib/mintcli/.mintcli"
 PY="${CLOAKBROWSER_PYTHON:-/home/ubuntu/cloakbrowser/venv/bin/python}"
-SCRIPT="${CLOAKBROWSER_FETCH_PY:-/home/ubuntu/cloakbrowser/cf-fetch.py}"
+if [ -n "${CLOAKBROWSER_FETCH_PY:-}" ]; then
+  SCRIPT="$CLOAKBROWSER_FETCH_PY"
+elif [ -f "$SCRIPT_DIR/cf-fetch.py" ]; then
+  SCRIPT="$SCRIPT_DIR/cf-fetch.py"
+else
+  SCRIPT="/home/ubuntu/cloakbrowser/cf-fetch.py"
+fi
 
 eval "$(/usr/bin/python3 - "$MINT" "$@" <<'EOF'
 import json, sys, shlex

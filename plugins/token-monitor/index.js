@@ -1,5 +1,7 @@
 let cleanup;
 export function mount(container, host) {
+  cleanup?.();
+  cleanup = null;
   const render = () => {
     container.replaceChildren();
     const section = document.createElement('section');
