@@ -4,7 +4,7 @@ import { renderHook } from '@testing-library/react';
 import { test } from 'vitest';
 
 import { useChatRealtimeHandlers } from '@/modules/chat/hooks/useChatRealtimeHandlers';
-import type { ServerEvent, ProjectSession } from '@/shared/types';
+import type { ChatReplayCursor, ServerEvent, ProjectSession } from '@/shared/types';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 
 /**
@@ -18,6 +18,7 @@ import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 const renderHandlers = () => {
   let listener: ((event: ServerEvent) => void) | null = null;
   const budgets: Array<Record<string, unknown> | null> = [];
+  const lastSeqRef = { current: new Map<string, ChatReplayCursor>() };
 
   renderHook(() => useChatRealtimeHandlers({
     isActive: true,
@@ -33,14 +34,14 @@ const renderHandlers = () => {
     setPendingPermissionRequests: () => {},
     streamTimerRef: { current: null },
     accumulatedStreamRef: { current: '' },
-    lastSeqRef: { current: new Map() },
+    lastSeqRef,
     statusCheckSentAtRef: { current: new Map() },
     requestLatestMessages: async () => {},
     sessionStore: {} as SessionStore,
   }));
 
   const dispatch = (event: ServerEvent) => listener?.(event);
-  return { budgets, dispatch };
+  return { budgets, dispatch, lastSeqRef };
 };
 
 const budgetEvent = (sessionId: string): ServerEvent => ({
@@ -65,4 +66,11 @@ test('ignores token budgets from other running sessions', () => {
   dispatch(budgetEvent('some-other-session'));
 
   assert.equal(budgets.length, 0);
+});
+
+test('a new run starts its own replay cursor in the same conversation', () => {
+  const { dispatch, lastSeqRef } = renderHandlers();
+  dispatch({ ...budgetEvent('viewed-session'), runId: 'first-run', seq: 20 });
+  dispatch({ ...budgetEvent('viewed-session'), runId: 'second-run', seq: 1 });
+  assert.deepEqual(lastSeqRef.current.get('viewed-session'), { runId: 'second-run', seq: 1 });
 });

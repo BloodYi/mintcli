@@ -70,6 +70,25 @@ test('keeps the existing optimistic text reconciliation behavior', () => {
   assert.deepEqual(removeOptimisticUserEchoes([persisted], [local]), []);
 });
 
+test('reserves an exact acknowledgement even if another local prompt repeats the text', () => {
+  const time = '2026-01-01T10:00:00.000Z';
+  const repeated = createUserMessage('local_earlier', time, { content: 'Continue' });
+  const correlated = createUserMessage('local_confirmed', '2026-01-01T10:01:25.000Z', { content: 'Continue' });
+  const confirmed = createUserMessage('confirmed', time, { content: 'Continue' });
+  assert.deepEqual(removeOptimisticUserEchoes([confirmed], [repeated, correlated]), [repeated]);
+});
+
+test('matches a legacy echo after the saved user anchor leaves the history window', () => {
+  const local = createUserMessage('local_new', '2026-01-01T10:00:05.000Z', {
+    content: 'Continue',
+    afterServerMessage: { id: 'outside-page', timestamp: '2026-01-01T10:00:00.000Z' },
+  });
+  const older = createUserMessage('older', '2026-01-01T09:59:58.000Z', { content: 'Continue' });
+  const saved = createUserMessage('saved', '2026-01-01T10:00:06.000Z', { content: 'Continue' });
+  assert.deepEqual(removeOptimisticUserEchoes([older], [local]), [local]);
+  assert.deepEqual(removeOptimisticUserEchoes([saved], [local]), []);
+});
+
 test('a replacement echo survives a kept turn that repeats its text', () => {
   // The exact shape a rewind that branches produces: the turn that survived
   // the cut is re-stamped to the moment of the copy, one second before the

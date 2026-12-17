@@ -280,9 +280,13 @@ export type ServerEvent = {
   kind?: string;
   type?: string;
   sessionId?: string;
+  runId?: string;
   seq?: number;
   [key: string]: unknown;
 };
+
+/** Last live event received for a session, scoped to the run that emitted it. */
+export type ChatReplayCursor = { seq: number; runId?: string };
 
 
 // ---------------------------
@@ -374,6 +378,8 @@ export type SubagentInfo = {
 export type ChatMessage = {
   /** Normalized row identity for per-reply evidence joins; legacy generated IDs require an exact unique timestamp, never the active model picker. */
   modelSourceId?: string;
+  /** Matches an optimistic user message to the row acknowledged by the provider. */
+  clientMessageId?: string;
   type: string;
   content?: string;
   displayText?: string;
@@ -527,18 +533,12 @@ export type NormalizedMessage = {
    */
   replacesAnchorId?: string;
   /**
-   * How many persisted rows survived the cut this echo was sent for, stamped
-   * when the truncation is applied.
-   *
-   * The echo is retired once the provider persists it, and that is decided by
-   * matching text and attachments inside a time window. That is enough until a
-   * rewind re-stamps the surviving turns — a provider that has to branch
-   * writes the copy with the timestamps of the copy — because an earlier turn
-   * with the same words then sits inside the window and retires the message
-   * the user just sent. The replacement can only be a row that was not there
-   * when the cut was made, so this is where those rows begin.
+   * Number of persisted rows kept by an edit. Fallback matching for the
+   * replacement starts after those rows, even if a provider re-stamps them.
    */
   replacesAfterRowCount?: number;
+  /** Last known saved user row when the prompt was sent. Legacy echoes must match a later row. */
+  afterServerMessage?: { id: string; timestamp: string };
   sessionId: string;
   timestamp: string;
   provider: LLMProvider;

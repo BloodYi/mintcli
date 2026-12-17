@@ -70,7 +70,6 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
   const { openBrowserBox } = useChatBrowserContext();
   const isGrouped = prevMessage && prevMessage.type === message.type &&
     ((prevMessage.type === 'assistant') ||
-      (prevMessage.type === 'user') ||
       (prevMessage.type === 'tool') ||
       (prevMessage.type === 'error'));
   const messageRef = useRef<HTMLDivElement | null>(null);

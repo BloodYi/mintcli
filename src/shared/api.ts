@@ -427,10 +427,11 @@ const pluginAssetPath = (pluginName: string, assetFile: string) =>
 // import a named method instead of assembling URLs of their own.
 
 // Public GitHub requests must never inherit MintCLI authentication headers.
-async function readMintRevision(path: string, signal: AbortSignal) {
+async function readMintRevision(path: string, signal: AbortSignal, allowMissingRevision = false) {
   const response = await fetch('https://api.github.com/repos/BloodYi/mintcli/' + path, {
     signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store',
   });
+  if (allowMissingRevision && response.status === 404) return null;
   if (!response.ok) throw new Error('Version check failed');
   return response.json();
 }
@@ -442,17 +443,19 @@ export const api = {
       const head = await readMintRevision('git/ref/heads/main', signal);
       const latest: unknown = head?.object?.sha;
       if (typeof latest !== 'string' || !/^[a-f0-9]{40}$/.test(latest)) throw new Error('Invalid revision');
-      if (!commit) return { latest, status: 'unknown' as const };
+      if (!/^[a-f0-9]{40}$/.test(commit)) return { latest, status: 'unknown' as const };
       if (latest === commit) return { latest, status: 'current' as const };
       // A custom build can be ahead of main or on a different branch.
       // Page one includes changed files. Treat incomplete comparisons conservatively.
-      const comparison = await readMintRevision(`compare/${commit}...${latest}?page=1&per_page=1`, signal);
+      const comparison = await readMintRevision(`compare/${commit}...${latest}?page=1&per_page=1`, signal, true);
+      if (comparison === null) return { latest, status: 'custom' as const };
       switch (comparison.status) {
+        case 'identical': return { latest, status: 'current' as const };
         case 'ahead': {
           const files = comparison.files;
           const documentation = (path: unknown) => typeof path === 'string'
             && /^(?:README(?:[.][a-z-]+)?|docs\/.+)[.]md$/i.test(path);
-          if (Array.isArray(files) && files.length > 0 && files.length < 300
+          if (Array.isArray(files) && files.length < 300
               && files.every(file => documentation(file?.filename)
                 && (file.status !== 'renamed' || documentation(file.previous_filename)))) {
             return { latest, status: 'current' as const };

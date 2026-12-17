@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 
-import './season-air.css';
+import '@/modules/animated-themes/season-air.css';
 
 // x/y are viewport percentages; negative phase lets a fresh mount look settled.
 // Deliberately asymmetric: keep the reading area and the face line quiet.

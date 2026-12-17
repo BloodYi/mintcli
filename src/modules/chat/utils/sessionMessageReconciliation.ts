@@ -54,7 +54,19 @@ function findServerEchoForLocalUser(
   // the moment of the copy, so an earlier turn with the same words — "yes",
   // "continue", the typo being corrected — lands inside the window and would
   // retire the message the user just sent.
-  const firstEligibleIndex = localMessage.replacesAfterRowCount ?? 0;
+  let firstEligibleIndex = localMessage.replacesAfterRowCount ?? 0;
+  let lastKnownTime: number | null = null;
+  const anchor = localMessage.afterServerMessage;
+  if (anchor) {
+    const lastKnownIndex = serverMessages.findIndex((message) => message.id === anchor.id);
+    if (lastKnownIndex >= 0) {
+      firstEligibleIndex = lastKnownIndex + 1;
+    } else {
+      // The matching row can remain in the page after the older anchor scrolls out.
+      lastKnownTime = Date.parse(anchor.timestamp);
+      if (!Number.isFinite(lastKnownTime)) return null;
+    }
+  }
 
   const dedupeWindow = localFingerprint.text
     ? LOCAL_USER_DEDUPE_WINDOW_MS
@@ -76,6 +88,7 @@ function findServerEchoForLocalUser(
     const serverTime = readMessageTime(serverMessage);
     if (
       serverTime === null
+      || (lastKnownTime !== null && serverTime <= lastKnownTime)
       || serverTime < localTime - LOCAL_USER_DEDUPE_CLOCK_SKEW_MS
       || serverTime - localTime > dedupeWindow
     ) {
@@ -101,11 +114,23 @@ export function removeOptimisticUserEchoes(
   realtimeMessages: NormalizedMessage[],
 ): NormalizedMessage[] {
   const claimedServerIds = new Set<string>();
+  const localIds = new Set(realtimeMessages.filter((message) => message.id.startsWith('local_')).map((message) => message.id));
+  if (localIds.size === 0) return realtimeMessages;
+  // Reserve exact acknowledgements before matching legacy rows by fingerprint,
+  // so earlier echoes with identical content cannot claim another send's row.
+  const acknowledgedIds = new Set<string>();
+  for (const message of serverMessages) {
+    if (message.kind === 'text' && message.role === 'user' && localIds.has(`local_${message.id}`)) {
+      acknowledgedIds.add(message.id);
+      claimedServerIds.add(message.id);
+    }
+  }
 
   return realtimeMessages.filter((message) => {
     if (!message.id.startsWith('local_')) {
       return true;
     }
+    if (acknowledgedIds.has(message.id.slice('local_'.length))) return false;
 
     const serverEcho = findServerEchoForLocalUser(message, serverMessages, claimedServerIds);
     if (!serverEcho) {

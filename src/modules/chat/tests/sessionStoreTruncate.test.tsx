@@ -60,6 +60,81 @@ async function loadedStore() {
   return view;
 }
 
+it('reconciles consecutive Antigravity sends when the browser clock is ahead', async () => {
+  const { result } = await loadedStore();
+  const firstPrompt = {
+    ...row('new-user-1', 'Continue', 'new-user-1'),
+    provider: 'antigravity' as const,
+    timestamp: '2026-01-01T00:00:05.000Z',
+  };
+  const nextPrompt = {
+    ...firstPrompt, id: 'new-user-2', transcriptAnchorId: 'new-user-2', timestamp: '2026-01-01T00:00:07.000Z',
+  };
+  const firstReply = { ...row('6', 'First reply'), provider: 'antigravity' as const };
+  const nextReply = { ...row('8', 'Second reply'), provider: 'antigravity' as const };
+  const optimistic = (prompt: NormalizedMessage): NormalizedMessage => ({
+    ...prompt, id: `local_${prompt.id}`, transcriptAnchorId: undefined, timestamp: '2026-01-01T00:01:30.000Z',
+  });
+  const turns = [firstPrompt, firstReply, nextPrompt, nextReply];
+
+  act(() => {
+    result.current.appendRealtime('session-1', optimistic(firstPrompt));
+    result.current.appendRealtime('session-1', firstPrompt);
+    result.current.appendRealtime('session-1', firstReply);
+    result.current.appendRealtime('session-1', nextPrompt);
+    result.current.appendRealtime('session-1', optimistic(nextPrompt));
+    result.current.appendRealtime('session-1', nextReply);
+  });
+  assert.deepEqual(result.current.getMessages('session-1').slice(-4), turns);
+
+  sessionMessages.mockResolvedValueOnce(Response.json({
+    data: { messages: [...HISTORY, ...turns], total: HISTORY.length + turns.length, hasMore: false },
+  }));
+  await act(async () => { await result.current.refreshLatestFromServer('session-1'); });
+  assert.deepEqual(result.current.getMessages('session-1'), [...HISTORY, ...turns]);
+  assert.deepEqual(result.current.getSessionSlot('session-1')?.realtimeMessages, []);
+});
+
+it('inserts a delayed Antigravity user acknowledgement before its live reply in a fresh tab', async () => {
+  const { result } = await loadedStore();
+  const prompt = { ...row('1', 'Prompt', '1'), provider: 'antigravity' as const };
+  const reply = { ...row('2', 'Reply'), provider: 'antigravity' as const };
+
+  act(() => {
+    result.current.appendRealtime('fresh', reply);
+    result.current.appendRealtime('fresh', prompt);
+  });
+  assert.deepEqual(result.current.getMessages('fresh').map((message) => message.id), ['1', '2']);
+});
+
+it('keeps a repeated Antigravity prompt pending until an older server saves a new matching row', async () => {
+  const { result } = await loadedStore();
+  const local = {
+    ...row('5', 'first prompt', 'new'),
+    id: 'local_client-id', provider: 'antigravity' as const, transcriptAnchorId: undefined,
+  };
+  act(() => result.current.appendRealtime('session-1', local));
+  assert.equal(result.current.getMessages('session-1').at(-1)?.id, local.id);
+
+  const earlier = HISTORY.map((message, index) => ({
+    ...message, id: `earlier-${index}`, content: `Earlier message ${index}`, timestamp: '2025-12-31T23:59:00.000Z',
+  }));
+  const refreshed = [...earlier, ...HISTORY];
+  sessionMessages.mockResolvedValueOnce(Response.json({
+    data: { messages: refreshed, total: refreshed.length, hasMore: false },
+  }));
+  await act(async () => { await result.current.refreshLatestFromServer('session-1'); });
+  assert.equal(result.current.getMessages('session-1').at(-1)?.id, local.id);
+
+  const saved = { ...row('6', 'first prompt', 'legacy-server-id'), provider: 'antigravity' as const };
+  sessionMessages.mockResolvedValueOnce(Response.json({
+    data: { messages: [...refreshed, saved], total: refreshed.length + 1, hasMore: false },
+  }));
+  await act(async () => { await result.current.refreshLatestFromServer('session-1'); });
+  assert.deepEqual(result.current.getMessages('session-1'), [...refreshed, saved]);
+  assert.deepEqual(result.current.getSessionSlot('session-1')?.realtimeMessages, []);
+});
+
 describe('truncateAt', () => {
   it('drops the anchored message and everything after it', async () => {
     const { result } = await loadedStore();

@@ -783,14 +783,51 @@ export function useSessionStore() {
 
   const appendRealtime = useCallback((sessionId: string, msg: NormalizedMessage) => {
     const slot = getSlot(sessionId);
-    const normalizedMessage =
+    let normalizedMessage =
       msg.sessionId === sessionId
         ? msg
         : { ...msg, sessionId };
+    const isUser = normalizedMessage.kind === 'text' && normalizedMessage.role === 'user';
+    const isOptimisticUser = isUser && !normalizedMessage.transcriptAnchorId
+      && normalizedMessage.id.startsWith('local_');
+    const isConfirmedAgyUser = isUser && normalizedMessage.provider === 'antigravity'
+      && Boolean(normalizedMessage.transcriptAnchorId);
     // Native snapshots and replayed events replace the same logical row.
-    const existingIndex = slot.realtimeMessages.findIndex(message => message.id === normalizedMessage.id);
+    const existingIndex = slot.realtimeMessages.findIndex((message) => message.id === normalizedMessage.id
+      || (isConfirmedAgyUser && message.id === `local_${normalizedMessage.id}`));
+    if (isOptimisticUser) {
+      const confirmedId = normalizedMessage.id.slice('local_'.length);
+      // A new chat can defer the optimistic insert until after the live or saved acknowledgement.
+      if (slot.realtimeMessages.some((message) => message.id === confirmedId)
+        || slot.serverMessages.some((message) => message.id === confirmedId)) {
+        return;
+      }
+      // Older servers generate their own user ID. Only a new history row can
+      // retire the echo by matching its content in that case.
+      if (normalizedMessage.provider === 'antigravity' && !normalizedMessage.replacesAnchorId) {
+        for (let index = slot.serverMessages.length - 1; index >= 0; index--) {
+          const saved = slot.serverMessages[index];
+          if (saved.kind === 'text' && saved.role === 'user') {
+            normalizedMessage = {
+              ...normalizedMessage,
+              afterServerMessage: { id: saved.id, timestamp: saved.timestamp },
+            };
+            break;
+          }
+        }
+      }
+    }
     let updated = existingIndex < 0 ? [...slot.realtimeMessages, normalizedMessage]
       : slot.realtimeMessages.map((message, index) => index === existingIndex ? normalizedMessage : message);
+    if (isConfirmedAgyUser && slot.serverMessages.length === 0
+      && slot.realtimeMessages[existingIndex]?.id !== normalizedMessage.id) {
+      // A live follow-up reply can reach another tab before the bridge acknowledges the user row.
+      updated.splice(existingIndex < 0 ? updated.length - 1 : existingIndex, 1);
+      const laterIndex = updated.findIndex(
+        (message) => compareMessagesChronologically(normalizedMessage, message) < 0,
+      );
+      updated.splice(laterIndex < 0 ? updated.length : laterIndex, 0, normalizedMessage);
+    }
     if (updated.length > MAX_REALTIME_MESSAGES) {
       updated = updated.slice(-MAX_REALTIME_MESSAGES);
     }

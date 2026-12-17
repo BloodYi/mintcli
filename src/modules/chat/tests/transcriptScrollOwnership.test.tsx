@@ -338,7 +338,7 @@ it('subscribes once per socket and session even while the history read is blocke
   store.fetchFromServer.mockImplementationOnce(() => new Promise(() => {}));
   const sendMessage = vi.fn();
   const socket = {} as WebSocket;
-  const lastSeqRef = { current: new Map([[SESSION_A, 14]]) };
+  const lastSeqRef = { current: new Map([[SESSION_A, { seq: 14, runId: 'live-run-1' }]]) };
   const statusCheckSentAtRef = { current: new Map() };
   const resetStreamingState = vi.fn();
   const hook = renderHook(({ ws }) => useChatSessionState({
@@ -349,5 +349,7 @@ it('subscribes once per socket and session even while the history read is blocke
   expect(sendMessage).toHaveBeenCalledTimes(1);
   hook.rerender({ ws: {} as WebSocket });
   expect(sendMessage).toHaveBeenCalledTimes(2);
-  expect(sendMessage).toHaveBeenLastCalledWith({ type: 'chat.subscribe', sessions: [{ sessionId: SESSION_A, lastSeq: 14 }] });
+  expect(sendMessage).toHaveBeenLastCalledWith({
+    type: 'chat.subscribe', sessions: [{ sessionId: SESSION_A, lastSeq: 14, runId: 'live-run-1' }],
+  });
 });

@@ -43,6 +43,17 @@ import {
 } from '@/shared/reviewComments';
 import type { AttachmentUploadState } from '@/modules/chat/composer/ComposerAttachment';
 
+function createClientMessageId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+
+  // Self-hosted HTTP pages have getRandomValues even without a secure context.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
 type UseChatComposerStateArgs = {
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
@@ -1442,29 +1453,19 @@ export function useChatComposerState({
       }
 
       const attachmentRecords = uploadedAttachments as ChatAttachment[];
+      const clientMessageId = provider === 'antigravity' ? createClientMessageId() : undefined;
       const userMessage: ChatMessage = {
         type: 'user',
         content: messageContent,
         images: attachmentRecords.filter(isImageAttachment),
         files: attachmentRecords.filter((attachment) => !isImageAttachment(attachment)),
         timestamp: new Date(),
+        ...(clientMessageId ? { clientMessageId } : {}),
         // Tags this echo as the replacement, so the truncation the server
         // broadcasts a moment later cuts the turns being replaced without
         // taking the message the user just sent with them.
         ...(editingAnchorId ? { replacesAnchorId: editingAnchorId } : {}),
       };
-
-      addMessage(userMessage);
-      // Mark this request as processing in the per-session activity map (the
-      // single source of truth the indicator derives from). When a turn is
-      // already in flight, keep its live status text intact while continuing.
-      onSessionProcessing?.(
-        targetSessionId,
-        isLoading ? undefined : { statusText: null, canInterrupt: true },
-      );
-
-      setIsUserScrolledUp(false);
-      setTimeout(() => scrollToBottom(), 100);
 
       // One message shape for every provider. The backend resolves the
       // provider, project path, and provider-native resume id from the
@@ -1480,9 +1481,19 @@ export function useChatComposerState({
         options: {
           ...(queuedSubmission?.options ?? buildSendOptions(messageContent)),
           attachments: uploadedAttachments,
+          ...(clientMessageId ? { clientMessageId } : {}),
         },
       });
       if (accepted === false) return;
+
+      addMessage(userMessage);
+      // Keep the ongoing turn's status when this is a follow-up.
+      onSessionProcessing?.(
+        targetSessionId,
+        isLoading ? undefined : { statusText: null, canInterrupt: true },
+      );
+      setIsUserScrolledUp(false);
+      setTimeout(() => scrollToBottom(), 100);
       setEditingAnchorId(null);
 
       // Recorded under the (possibly just-allocated) session id, so the first

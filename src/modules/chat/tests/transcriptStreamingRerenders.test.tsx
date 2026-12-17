@@ -154,3 +154,13 @@ test('only text turns receive the optional bubble surface', () => {
   const surfaces = view.container.querySelectorAll('.chat-messages-pane [data-chat-bubble]');
   assert.deepEqual(Array.from(surfaces, node => node.getAttribute('data-chat-bubble')), ['user', 'reply']);
 });
+
+test('consecutive prompts each keep their own user avatar', () => {
+  const view = render(pane([
+    { type: 'user', content: 'First prompt', timestamp: '2026-01-01T00:00:00.000Z' },
+    { type: 'user', content: 'Follow-up prompt', timestamp: '2026-01-01T00:00:01.000Z' },
+  ]));
+  const prompts = Array.from(view.container.querySelectorAll('.chat-message.user'));
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts.every((prompt) => !prompt.classList.contains('grouped') && prompt.textContent?.endsWith('U')));
+});

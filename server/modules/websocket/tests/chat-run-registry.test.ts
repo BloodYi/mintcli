@@ -224,9 +224,25 @@ test('replayEvents returns only events after the requested seq', async () => {
     run.writer.send({ kind: 'stream_delta', provider: 'claude', sessionId: 'x', content: 'b' });
     run.writer.send({ kind: 'stream_delta', provider: 'claude', sessionId: 'x', content: 'c' });
 
-    const replayed = chatRunRegistry.replayEvents('app-run-4', 1);
+    const replayed = chatRunRegistry.replayEvents('app-run-4', 1, run.id);
     assert.deepEqual(replayed.map((event) => event.content), ['b', 'c']);
     assert.deepEqual(replayed.map((event) => event.seq), [2, 3]);
+    assert.ok(replayed.every((event) => event.runId === run.id));
+
+    chatRunRegistry.completeRun('app-run-4', { exitCode: 0 });
+    const resumed = chatRunRegistry.startRun({
+      appSessionId: 'app-run-4',
+      provider: 'claude',
+      providerSessionId: null,
+      connection,
+      userId: null,
+    });
+    assert.ok(resumed);
+    resumed.writer.send({ kind: 'text', role: 'user', content: 'follow-up' });
+
+    assert.notEqual(resumed.id, run.id);
+    assert.deepEqual(chatRunRegistry.replayEvents('app-run-4', 3, run.id).map((event) => event.content), ['follow-up']);
+    assert.deepEqual(chatRunRegistry.replayEvents('app-run-4', 1, resumed.id), []);
   });
 });
 

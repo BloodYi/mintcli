@@ -5,7 +5,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
-import type { PermissionMode, Project, ProjectSession } from '@/shared/types';
+import type { ChatMessage, LLMProvider, PermissionMode, Project, ProjectSession } from '@/shared/types';
 
 /**
  * The first message of a brand-new chat allocates its session id with
@@ -47,15 +47,20 @@ const releaseCreates = async (status = 201) => {
 const createRequests = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls
   .filter(([url, init]) => String(url) === '/api/providers/sessions' && (init as RequestInit | undefined)?.method === 'POST');
 
-const renderComposer = (initialSession: ProjectSession | null, fastMode?: boolean) => {
+const renderComposer = (initialSession: ProjectSession | null, fastMode?: boolean, transport?: {
+  provider?: LLMProvider;
+  accept?: () => boolean;
+}) => {
   const sent: Array<{ type: string; sessionId?: string; content?: string; options?: Record<string, unknown> }> = [];
+  const addedMessages = vi.fn<(message: ChatMessage) => void>();
+  const onSessionProcessing = vi.fn();
   const established: string[] = [];
   const view = renderHook(({ session }: { session: ProjectSession | null }) =>
     useChatComposerState({
       selectedProject: PROJECT,
       selectedSession: session,
       currentSessionId: session?.id ?? null,
-      provider: fastMode === undefined ? 'claude' : 'codex',
+      provider: transport?.provider ?? (fastMode === undefined ? 'claude' : 'codex'),
       fastMode,
       permissionMode: 'default',
       cyclePermissionMode: () => undefined,
@@ -65,15 +70,19 @@ const renderComposer = (initialSession: ProjectSession | null, fastMode?: boolea
       isLoading: false,
       canAbortSession: false,
       tokenBudget: null,
-      sendMessage: (message) => { sent.push(message as { type: string }); },
+      sendMessage: (message) => {
+        sent.push(message as { type: string });
+        return transport?.accept?.();
+      },
+      onSessionProcessing,
       onSessionEstablished: (sessionId) => { established.push(sessionId); },
       scrollToBottom: () => undefined,
-      addMessage: () => undefined,
+      addMessage: addedMessages,
       setIsUserScrolledUp: () => undefined,
       setPendingPermissionRequests: () => undefined,
     }),
   { initialProps: { session: initialSession } });
-  return { view, established, chatSends: () => sent.filter((message) => message.type === 'chat.send') };
+  return { view, established, addedMessages, onSessionProcessing, chatSends: () => sent.filter((message) => message.type === 'chat.send') };
 };
 
 const renderNewChat = () => renderComposer(null);
@@ -104,6 +113,29 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
+});
+
+test('Antigravity sends identify each user row and a refused send leaves only the draft', async () => {
+  const accept = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  const { view, chatSends, addedMessages, onSessionProcessing } = renderComposer(
+    { id: 'existing-agy-session' }, undefined, { provider: 'antigravity', accept },
+  );
+  const submit = async () => {
+    await act(async () => { view.result.current.setInput('Continue'); });
+    await act(async () => { await view.result.current.handleSubmit({ preventDefault: () => undefined } as never); });
+  };
+
+  await submit();
+  assert.equal(view.result.current.input, 'Continue');
+  assert.equal(addedMessages.mock.calls.length, 0);
+  assert.equal(onSessionProcessing.mock.calls.length, 0);
+
+  await submit();
+  await submit();
+  const acceptedIds = chatSends().slice(1).map((send) => send.options?.clientMessageId);
+  assert.ok(acceptedIds.every((id) => typeof id === 'string' && id.length === 36));
+  assert.equal(new Set(acceptedIds).size, 2);
+  assert.deepEqual(addedMessages.mock.calls.map(([message]) => message.clientMessageId), acceptedIds);
 });
 
 test('submitting again while the new chat\'s session is being created allocates one session and sends once', async () => {

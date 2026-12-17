@@ -33,6 +33,8 @@ async function runCliBootstrapFixture(isPlatform: boolean): Promise<BootstrapRes
   try {
     await mkdir(fixtureCliDirectory, { recursive: true });
     await Promise.all([
+      // The fixture runs outside the real package and needs the same ESM resolution.
+      writeFile(path.join(fixtureRoot, 'package.json'), JSON.stringify({ type: 'module' }), 'utf8'),
       copyFile(
         path.join(applicationRoot, 'server', 'load-env.ts'),
         path.join(fixtureServerDirectory, 'load-env.ts'),

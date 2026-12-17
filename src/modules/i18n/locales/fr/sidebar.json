@@ -125,7 +125,7 @@
     "deleteSessionsPartialFailure_other": "{{count}} sessions sur {{total}} n'ont pas pu être supprimées. Veuillez réessayer."
   },
   "version": {
-    "updateAvailable": "Mise à jour disponible",
+    "updateAvailable": "Nouveaux changements sur main",
     "restartRequired": "Mise à jour installée — redémarrez le serveur pour l'appliquer"
   },
   "search": {

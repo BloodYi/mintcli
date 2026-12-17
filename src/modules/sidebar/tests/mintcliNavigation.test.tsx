@@ -80,7 +80,20 @@ it('does not advertise an upgrade when a revision is missing or has diverged', a
   expect((await api.appVersion.check('a'.repeat(40), signal)).status).toBe('custom');
 });
 
+it('distinguishes a local-only revision from a failed GitHub request', async () => {
+  const fetcher = vi.fn(async (url: string) => url === headUrl
+    ? Response.json({ object: { sha: latest } }) : new Response(null, { status: 404 }));
+  vi.stubGlobal('fetch', fetcher);
+  const signal = new AbortController().signal;
+  expect(await api.appVersion.check('a'.repeat(40), signal)).toEqual({ latest, status: 'custom' });
+  fetcher
+    .mockResolvedValueOnce(Response.json({ object: { sha: latest } }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  await expect(api.appVersion.check('a'.repeat(40), signal)).rejects.toThrow('Version check failed');
+});
+
 it.each([
+  [[], 'current'],
   [['README.md', 'README.en.md', 'docs/setup.md'], 'current'],
   [['README.md', 'src/main.tsx'], 'available'],
 ])('checks changed files %j for deployable updates', async (paths, status) => {

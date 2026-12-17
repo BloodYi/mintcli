@@ -19,6 +19,7 @@ import { MonitorButton, TokenMonitorProvider } from '@/modules/token-monitor';
 import { writeSelectedProvider } from '@/shared/selectedProvider';
 import type {
   ChatMessage,
+  ChatReplayCursor,
   AgentConnectionChoice,
   LLMProvider,
   Project,
@@ -150,7 +151,7 @@ function ChatInterface({
   // Highest live `seq` observed per session. Written by the realtime handler
   // on every sequenced frame, read whenever a `chat.subscribe` is sent so the
   // server replays only the events this client actually missed.
-  const lastSeqRef = useRef(new Map<string, number>());
+  const lastSeqRef = useRef(new Map<string, ChatReplayCursor>());
 
   const resetStreamingState = useCallback(() => {
     if (streamTimerRef.current) {

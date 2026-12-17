@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { sessionsDb } from '@/modules/database/index.js';
 import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-writer.service.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/services/session-upsert-broadcast.service.js';
@@ -24,6 +26,7 @@ type ChatRunStatus = 'running' | 'completed';
  *   can replay exactly the events it missed via `chat.subscribe`.
  */
 type ChatRun = {
+  id: string;
   appSessionId: string;
   provider: LLMProvider;
   providerSessionId: string | null;
@@ -186,6 +189,7 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
   const outbound: NormalizedMessage = {
     ...message,
     sessionId: run.appSessionId,
+    runId: run.id,
     seq: run.lastSeq,
   };
 
@@ -340,6 +344,7 @@ export const chatRunRegistry = {
     }
 
     const run: ChatRun = {
+      id: randomUUID(),
       appSessionId: input.appSessionId,
       provider: input.provider,
       providerSessionId: input.providerSessionId,
@@ -415,18 +420,19 @@ export const chatRunRegistry = {
   },
 
   /**
-   * Returns buffered events with `seq` greater than `afterSeq` for replay.
+   * Returns buffered events after the cursor, or the whole buffer if it names a previous run.
    *
    * An empty array with `run.lastSeq > afterSeq` not covered by the buffer
    * means the buffer was truncated; the client should refresh over REST.
    */
-  replayEvents(appSessionId: string, afterSeq: number): NormalizedMessage[] {
+  replayEvents(appSessionId: string, afterSeq: number, runId?: string): NormalizedMessage[] {
     const run = runs.get(appSessionId);
     if (!run) {
       return [];
     }
 
-    return run.events.filter((event) => typeof event.seq === 'number' && event.seq > afterSeq);
+    const cursor = runId !== undefined && runId !== run.id ? 0 : afterSeq;
+    return run.events.filter((event) => typeof event.seq === 'number' && event.seq > cursor);
   },
 
   /**

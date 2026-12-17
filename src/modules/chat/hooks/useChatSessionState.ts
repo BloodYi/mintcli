@@ -3,7 +3,7 @@ import type { MutableRefObject } from 'react';
 
 import { api } from '@/shared/api';
 import { CHAT_TRANSPORT_RESUMED } from '@/shared/constants';
-import type { MarkSessionIdle, SessionActivityMap,Project,ProjectSession,LLMProvider,NormalizedMessage,ChatMessage,DiffCalculator } from '@/shared/types';
+import type { ChatReplayCursor,MarkSessionIdle,SessionActivityMap,Project,ProjectSession,LLMProvider,NormalizedMessage,ChatMessage,DiffCalculator } from '@/shared/types';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
 import { createMessageHistoryRefreshCoordinator } from '@/modules/chat/utils/messageHistoryRefreshCoordinator';
@@ -104,7 +104,7 @@ type UseChatSessionStateArgs = {
   /** When each session's `chat.subscribe` was last sent; guards stale idle acks. */
   statusCheckSentAtRef: MutableRefObject<Map<string, number>>;
   /** Highest live seq observed per session; sent as `lastSeq` on subscribe. */
-  lastSeqRef: MutableRefObject<Map<string, number>>;
+  lastSeqRef: MutableRefObject<Map<string, ChatReplayCursor>>;
   sessionStore: SessionStore;
 };
 
@@ -140,7 +140,8 @@ function chatMessageToNormalized(
   sessionId: string,
   provider: LLMProvider,
 ): NormalizedMessage | null {
-  const id = `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const localId = msg.clientMessageId ?? `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const id = `local_${localId}`;
   const ts = msg.timestamp instanceof Date
     ? msg.timestamp.toISOString()
     : typeof msg.timestamp === 'number'
@@ -724,11 +725,13 @@ export function useChatSessionState({
     if (!selectedSessionId || projectId === undefined || !ws) return;
 
     statusCheckSentAtRef.current.set(selectedSessionId, Date.now());
+    const cursor = lastSeqRef.current.get(selectedSessionId);
     sendMessage({
       type: 'chat.subscribe',
       sessions: [{
         sessionId: selectedSessionId,
-        lastSeq: lastSeqRef.current.get(selectedSessionId) ?? 0,
+        lastSeq: cursor?.seq ?? 0,
+        ...(cursor?.runId ? { runId: cursor.runId } : {}),
       }],
     });
   }, [lastSeqRef, projectId, selectedSessionId, sendMessage, statusCheckSentAtRef, ws]);

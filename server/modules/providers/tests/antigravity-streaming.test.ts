@@ -103,6 +103,8 @@ test('AntigravityProvider.runtime.run streams thinking, tools, and text inline w
   const originalCreateSession = sessionsDb.createSession;
 
   const sent: NormalizedMessage[] = [];
+  const promptId = 'c0d0e0f0-1234-4321-8765-123456789abc';
+  let persistedPrompt: AnyRecord | undefined;
   const events: AnyRecord[] = [
     {
       cursor: 1,
@@ -136,15 +138,17 @@ test('AntigravityProvider.runtime.run streams thinking, tools, and text inline w
   ];
 
   connectionService.apiForAgent = () => null;
-  antigravityBridge.startChatForAccount = async () =>
-    new Response(sseStream(events), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  antigravityBridge.startChatForAccount = async (_account, payload) => {
+    persistedPrompt = (payload as AnyRecord).message_snapshot.at(-1);
+    return new Response(sseStream(events), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  };
   sessionsDb.getSessionById = () => null;
   sessionsDb.createSession = (() => 'app-session-1') as typeof sessionsDb.createSession;
 
   try {
     await provider.runtime.run(
       'check files',
-      { sessionId: 'app-session-1', model: 'gemini-4-neon-high', useClaudeAgy: true, cwd: '/tmp' },
+      { sessionId: 'app-session-1', model: 'gemini-4-neon-high', useClaudeAgy: true, cwd: '/tmp', clientMessageId: promptId },
       { send: (msg) => sent.push(msg as NormalizedMessage), setSessionId: () => undefined },
       {
         resolveProviderSessionId: () => null,
@@ -179,7 +183,13 @@ test('AntigravityProvider.runtime.run streams thinking, tools, and text inline w
     assert.deepEqual(toolRows[1].toolResult, { content: 'README.md\nsrc/', isError: false });
 
     // Assistant text streamed incrementally, then finalized on done
-    const textRows = sent.filter((m) => m.kind === 'text');
+    const userRow = sent[0];
+    assert.equal(userRow.role, 'user');
+    assert.equal(userRow.id, promptId);
+    assert.equal(userRow.transcriptAnchorId, promptId);
+    assert.equal(persistedPrompt?.id, promptId);
+    assert.equal(persistedPrompt?.timestamp, userRow.timestamp);
+    const textRows = sent.filter((m) => m.kind === 'text' && m.role === 'assistant');
     assert.equal(textRows.length, 3);
     assert.equal(textRows[0].content, 'Found ');
     assert.equal(textRows[0].isStreaming, true);
@@ -219,13 +229,15 @@ test('AntigravityProvider.runtime.injectMessage injects mid-turn and transitions
   });
 
   const injectedRequests: Array<{ target: string; body: AnyRecord }> = [];
+  const followUpId = 'f0e0d0c0-1234-4321-8765-123456789abc';
+  const followUpTimestamp = '2026-01-01T10:01:00.000Z';
   connectionService.apiForAgent = () => null;
   antigravityBridge.startChatForAccount = async () =>
     new Response(liveStream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
   antigravityBridge.request = async (method, target, body) => {
     if (method === 'POST' && target.endsWith('/messages')) {
       injectedRequests.push({ target, body: body as AnyRecord });
-      return Response.json({ ok: true, message_id: (body as AnyRecord).message_id });
+      return Response.json({ ok: true, message_id: (body as AnyRecord).message_id, timestamp: followUpTimestamp });
     }
     return Response.json({ messages: [], revision: null });
   };
@@ -264,10 +276,15 @@ test('AntigravityProvider.runtime.injectMessage injects mid-turn and transitions
       status: 'running',
     });
 
-    const accepted = await provider.runtime.injectMessage!('app-session-inject', 'also check tests', {});
+    const accepted = await provider.runtime.injectMessage!('app-session-inject', 'also check tests', { clientMessageId: followUpId });
     assert.equal(accepted, true);
     assert.equal(injectedRequests.length, 1);
     assert.equal(injectedRequests[0].body.content, 'also check tests');
+    assert.equal(injectedRequests[0].body.message_id, followUpId);
+    assert.ok(!sent.some((row) => row.role === 'user' && row.content === 'first prompt'));
+    const followUp = sent.find((row) => row.id === followUpId);
+    assert.equal(followUp?.timestamp, followUpTimestamp);
+    assert.equal(followUp?.content, 'also check tests');
 
     // Bridge announces segment switch, then tool from asst-1 completes, then new thinking streams on asst-2.
     pushEvent({

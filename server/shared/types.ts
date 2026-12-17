@@ -338,6 +338,8 @@ export type NormalizedMessage = {
   timestamp: string;
   provider: LLMProvider;
   kind: MessageKind;
+  /** Identifies the run whose sequence numbers the client should use for reconnect replay. */
+  runId?: string;
   /**
    * Monotonic per-run sequence number assigned by the chat run registry when a
    * live event is forwarded to the websocket. History messages loaded over

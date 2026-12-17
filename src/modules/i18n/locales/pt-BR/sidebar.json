@@ -128,7 +128,7 @@
     "deleteSessionsPartialFailure_many": "{{count}} de {{total}} sessões não puderam ser excluídas. Tente novamente."
   },
   "version": {
-    "updateAvailable": "Atualização disponível",
+    "updateAvailable": "Novas alterações em main",
     "restartRequired": "Atualização instalada — reinicie o servidor para aplicar"
   },
   "search": {

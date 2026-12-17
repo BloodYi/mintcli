@@ -10,7 +10,7 @@ import { connectionService, validateConnectionEndpoint, startApiRelay } from '@/
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
 import type { IProvider, IProviderRuntime } from '@/shared/interfaces.js';
 import type { AnyRecord, CliVersionProbe, FetchHistoryOptions, NormalizedMessage, ProviderAuthStatus } from '@/shared/types.js';
-import { AppError, createNormalizedMessage, createCompleteMessage, sliceTailPage } from '@/shared/utils.js';
+import { AppError, createNormalizedMessage, createCompleteMessage, readObjectRecord, sliceTailPage } from '@/shared/utils.js';
 
 const provider = 'antigravity';
 const endpoint = (id: string) => '/api/conversations/' + encodeURIComponent(id) + '/messages';
@@ -396,7 +396,16 @@ type RunningAgyTurn = {
   turnId: string;
   controller: AbortController;
   ready: Promise<boolean>;
+  sendUser: (message: AnyRecord) => void;
 };
+
+function userMessageId(clientMessageId: unknown): string {
+  // The Claude bridge also uses the ID as an SDK UUID for live injections.
+  return typeof clientMessageId === 'string'
+    && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(clientMessageId)
+    ? clientMessageId
+    : randomUUID();
+}
 
 async function uploadNativeAttachments(attachments: AnyRecord[]): Promise<AnyRecord[]> {
   if (!attachments.length) return [];
@@ -423,7 +432,12 @@ const runtime: IProviderRuntime = {
     const controller = new AbortController();
     let resolveReady!: (ok: boolean) => void;
     const ready = new Promise<boolean>((resolve) => { resolveReady = resolve; });
-    const runEntry: RunningAgyTurn = { turnId, controller, ready };
+    const runEntry: RunningAgyTurn = {
+      turnId, controller, ready,
+      sendUser: (user) => {
+        for (const row of normalizeAgy(user, appId)) writer.send(row);
+      },
+    };
     running.set(appId, runEntry);
     sessionHistoryCache.invalidate(appId);
     let cid = context.resolveProviderSessionId(appId);
@@ -485,7 +499,13 @@ const runtime: IProviderRuntime = {
       if (history.active_turn?.status === 'running') throw new AppError('这段聊天仍在生成，请等待完成后再发送', { code: 'AGY_BUSY', statusCode: 409 });
       const attachments: AnyRecord[] = options.attachments || [];
       const nativeAttachments = await uploadNativeAttachments(attachments);
-      const user = { id: randomUUID(), role: 'user', content: command, attachments };
+      const user = {
+        id: userMessageId(options.clientMessageId),
+        role: 'user',
+        content: command,
+        attachments,
+        timestamp: new Date().toISOString(),
+      };
       if (api?.protocol === 'chat_completions') relay = await startApiRelay('antigravity', { ...api, model: options.model || api.model });
       const extraMcpPayload = (() => {
         const raw = options.extraMcpServers;
@@ -536,6 +556,8 @@ const runtime: IProviderRuntime = {
         : await antigravityBridge.startChatForAccount(options.connectionId, payload, controller.signal);
       if (!response.ok) { resolveReady(false); await json(response); return; }
       if (!response.body) { resolveReady(false); throw new Error('agy 回复流为空'); }
+      // Older clients show an uncorrelated local echo until they refresh history.
+      if (user.id === options.clientMessageId) runEntry.sendUser(user);
       resolveReady(true);
       let pending = '', cursor = 0;
       const decoder = new TextDecoder();
@@ -677,22 +699,35 @@ const runtime: IProviderRuntime = {
     if (turn.controller.signal.aborted || running.get(sessionId) !== turn) {
       return false;
     }
-    try {
-      const response = await antigravityBridge.request(
-        'POST',
-        '/api/turns/' + turn.turnId + '/messages',
-        {
-          content: command,
-          attachments: nativeAttachments,
-          client_attachments: attachments,
-          message_id: randomUUID(),
-        },
-        turn.controller.signal,
-      );
-      return response.ok;
-    } catch {
-      return false;
+    const user = {
+      id: userMessageId(options.clientMessageId),
+      role: 'user',
+      content: command,
+      attachments,
+      timestamp: new Date().toISOString(),
+    };
+    const response = await antigravityBridge.request(
+      'POST',
+      '/api/turns/' + turn.turnId + '/messages',
+      {
+        content: command,
+        attachments: nativeAttachments,
+        client_attachments: attachments,
+        message_id: user.id,
+      },
+      turn.controller.signal,
+    ).catch(() => null);
+    if (!response?.ok) return false;
+
+    if (user.id === options.clientMessageId) {
+      const result = readObjectRecord(await response.json().catch(() => null));
+      const timestamp = result?.timestamp;
+      turn.sendUser({
+        ...user,
+        timestamp: typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp)) ? timestamp : user.timestamp,
+      });
     }
+    return true;
   },
   async abort(sessionId) {
     const turn = running.get(sessionId); if (!turn) return false;

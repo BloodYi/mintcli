@@ -130,16 +130,16 @@
   },
   "version": {
     "title": "MintCLI version",
-    "installed": "Installed",
-    "check": "Check for updates",
+    "installed": "Deployed build",
+    "check": "Check GitHub main",
     "checking": "Checking GitHub…",
-    "current": "You are up to date.",
-    "available": "An update is available. Review the changes on GitHub.",
-    "custom": "This build has its own changes and cannot be updated directly from main.",
+    "current": "GitHub main has no application changes to deploy.",
+    "available": "GitHub main has source changes ahead of this build. Deploy a new build to apply them.",
+    "custom": "GitHub cannot find a direct update path from this build to main.",
     "unknown": "Build revision unavailable. Check the commit history on GitHub.",
     "failed": "Unable to check GitHub. Try again later.",
     "changes": "View changes",
-    "updateAvailable": "Update available",
+    "updateAvailable": "New changes on main",
     "restartRequired": "Update installed — restart the server to apply"
   },
   "search": {

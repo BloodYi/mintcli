@@ -174,7 +174,7 @@ class WebTurn:
                 'role': 'user',
                 'content': content,
                 'created_at': now_ts,
-                'timestamp': self._iso_now(),
+                'timestamp': self._iso_now(now_ts),
                 'turnId': self.id,
             }
             if attachments:
@@ -191,6 +191,7 @@ class WebTurn:
                 'status': self.status,
                 'message_id': msg_id,
                 'assistant_id': next_assistant['id'],
+                'timestamp': user_msg['timestamp'],
             }
 
     @staticmethod
@@ -272,8 +273,9 @@ class WebTurn:
         self._text_for(self.assistant)
 
     @staticmethod
-    def _iso_now():
-        now = time.time()
+    def _iso_now(now=None):
+        if now is None:
+            now = time.time()
         return time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(now)) + f'.{int(now * 1000) % 1000:03d}Z'
 
     @staticmethod

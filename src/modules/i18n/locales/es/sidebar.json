@@ -135,7 +135,7 @@
     "deleteSessionsPartialFailure_many": "No se pudieron eliminar {{count}} de {{total}} sesiones. Inténtalo de nuevo."
   },
   "version": {
-    "updateAvailable": "Actualización disponible",
+    "updateAvailable": "Cambios nuevos en main",
     "restartRequired": "Actualización instalada — reinicia el servidor para aplicarla"
   },
   "search": {
