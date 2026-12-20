@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { mkdtemp, writeFile, rm, mkdir, appendFile } from 'node:fs/promises';
+import { zstdCompressSync } from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 import { createTokenMonitorService } from '../token-monitor.service.js';
@@ -297,4 +298,78 @@ test('Codex v0.109.0 parser skips repeated cumulative usage checkpoints while ke
     assert.equal(snapshot.usage.length, 3);
     assert.equal(snapshot.totals?.total, 320);
   } finally { await dispose(); }
+});
+
+test('v0.110.0 compressed multi-frame .jsonl.zst Codex and Claude transcripts recover history, titles and cache share', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'monitor-zst-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const codexHome = path.join(directory, 'codex-home');
+  const archiveDir = path.join(codexHome, 'archived_sessions');
+  await mkdir(archiveDir, { recursive: true });
+  await writeFile(
+    path.join(codexHome, 'session_index.jsonl'),
+    JSON.stringify({ id: 'thread-zst', thread_name: 'Compressed Codex Archive' }) + '\n',
+  );
+  const codexFile = path.join(archiveDir, 'rollout-2026-12-19T10-00-00-thread-zst.jsonl.zst');
+  const frame1 = zstdCompressSync(Buffer.from(
+    [
+      { type: 'turn_context', timestamp: '2026-12-19T10:00:00.000Z', payload: { model: 'gpt-6.3-astra' } },
+      { type: 'response_item', timestamp: '2026-12-19T10:00:01.000Z', payload: { id: 'msg-z1', role: 'assistant', model: 'gpt-6.3-astra', content: [{ type: 'output_text', text: 'Compressed reply' }] } },
+    ].map(row => JSON.stringify(row)).join('\n') + '\n',
+  ));
+  const frame2 = zstdCompressSync(Buffer.from(
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-19T10:00:02.000Z',
+      payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 100, cached_input_tokens: 75, output_tokens: 20 }, total_token_usage: { input_tokens: 100, cached_input_tokens: 75, output_tokens: 20 } } },
+    }) + '\n',
+  ));
+  await writeFile(codexFile, Buffer.concat([frame1, frame2]));
+
+  const claudeFile = path.join(directory, 'claude.jsonl.zst');
+  const claudeRow = {
+    uuid: 'cz-1',
+    type: 'assistant',
+    timestamp: '2026-12-19T10:01:00.000Z',
+    message: { id: 'cm-1', model: 'claude-opus-5-5', usage: { input_tokens: 20, output_tokens: 10, cache_read_input_tokens: 80 }, content: [{ type: 'text', text: 'Claude compressed' }] },
+  };
+  await writeFile(claudeFile, zstdCompressSync(Buffer.from([claudeRow, claudeRow].map(row => JSON.stringify(row)).join('\n') + '\n')));
+
+  const noCacheFile = path.join(directory, 'plain.jsonl');
+  await writeFile(noCacheFile, JSON.stringify({
+    type: 'event_msg',
+    timestamp: '2026-12-19T10:02:00.000Z',
+    payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 50, output_tokens: 10 }, total_token_usage: { input_tokens: 50, output_tokens: 10 } } },
+  }) + '\n');
+
+  const sessions = [
+    { session_id: 'z-codex', provider_session_id: 'thread-zst', provider: 'codex', model: 'gpt-6.3-astra', isArchived: 1, jsonl_path: codexFile },
+    { session_id: 'z-claude', provider: 'claude', model: 'claude-opus-5-5', jsonl_path: claudeFile },
+    { session_id: 'no-cache', provider: 'codex', model: 'gpt-6.3-astra', jsonl_path: noCacheFile },
+  ];
+  const service = createTokenMonitorService({
+    getSession: id => sessions.find(row => row.session_id === id) || null,
+    listSessions: () => sessions,
+  });
+
+  const history = await service.sessions();
+  assert.equal(history.sessions[0].title, 'Compressed Codex Archive');
+  assert.equal(history.sessions[0].totals?.total, 120);
+  assert.deepEqual(history.sessions[0].reportedModels, ['gpt-6.3-astra']);
+  assert.equal(history.sessions[1].totals?.total, 110);
+
+  const codexSnap = await service.snapshot('z-codex');
+  assert.equal(codexSnap.status, 'ok');
+  assert.equal(codexSnap.replies[0].content, 'Compressed reply');
+  assert.equal(codexSnap.totals?.total, 120);
+  assert.equal(codexSnap.cacheReadShare, 0.75);
+
+  const claudeSnap = await service.snapshot('z-claude');
+  assert.equal(claudeSnap.status, 'ok');
+  assert.equal(claudeSnap.replies[0].content, 'Claude compressed');
+  assert.equal(claudeSnap.totals?.total, 110);
+  assert.equal(claudeSnap.cacheReadShare, 0.8);
+
+  const noCacheSnap = await service.snapshot('no-cache');
+  assert.equal(noCacheSnap.cacheReadShare, null);
 });

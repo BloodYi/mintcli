@@ -83,5 +83,10 @@ describe('monitor cost helpers', () => {
     expect(text).toContain('输出 $2.00');
     expect(text).toContain('缓存写 $5（1 小时 $8）');
     expect(text).toContain('claude-opus-5-5');
+    const grouped = describeMonitorCost(
+      { input: 1250, output: 0, cacheRead: 0, cacheWrite: 0, total: 1250 },
+      { ...opus, input: 1.25e-3 },
+    );
+    expect(grouped).toContain('输入 $1,250');
   });
 });

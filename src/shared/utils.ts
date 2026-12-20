@@ -392,7 +392,7 @@ export const describeMonitorCost = (cost: MonitorCostBreakdown, price?: MonitorM
     `输入 ${formatMonitorUsd(cost.input)} · 输出 ${formatMonitorUsd(cost.output)} · 缓存读 ${formatMonitorUsd(cost.cacheRead)} · 缓存写 ${formatMonitorUsd(cost.cacheWrite)}`,
   ];
   if (price) {
-    const perMillion = (value: number) => `$${Number((value * 1e6).toPrecision(4))}`;
+    const perMillion = (value: number) => `$${Number((value * 1e6).toPrecision(4)).toLocaleString('en-US')}`;
     const write = price.cacheWrite1h !== price.cacheWrite
       ? `${perMillion(price.cacheWrite)}（1 小时 ${perMillion(price.cacheWrite1h)}）`
       : perMillion(price.cacheWrite);

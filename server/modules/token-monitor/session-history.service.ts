@@ -1,6 +1,7 @@
-import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { constants as fsConstants, createReadStream } from 'node:fs';
+import { lstat, open, stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
+import { constants as zlibConstants, zstdDecompressSync } from 'node:zlib';
 import {
   computeTokensPerSec,
   createCodexTimingTracker,
@@ -24,6 +25,104 @@ type CachedHistoryValue = {
 };
 
 const cache = new Map<string, { key: string; value: CachedHistoryValue }>();
+const ZSTD_MAGIC = 0xfd2fb528;
+const MAX_COMPRESSED_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
+const MAX_DECODED_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
+const MAX_ZSTD_FRAMES = 4096;
+
+/** Used by token-monitor.service.ts and session-history.service.ts to identify Zstandard-compressed transcripts. */
+export function isCompressedTranscript(filePath: string): boolean {
+  return String(filePath).endsWith('.jsonl.zst');
+}
+
+function scanZstdFrames(buffer: Buffer, maxFrames = MAX_ZSTD_FRAMES): Array<{ start: number; end: number }> {
+  const frames: Array<{ start: number; end: number }> = [];
+  let offset = 0;
+  while (offset < buffer.length) {
+    if (frames.length >= maxFrames) return frames;
+    const start = offset;
+    if (buffer.length - offset < 4 || buffer.readUInt32LE(offset) !== ZSTD_MAGIC) return frames;
+    offset += 4;
+    if (offset === buffer.length) return frames;
+    const descriptor = buffer.readUInt8(offset);
+    offset += 1;
+    if ((descriptor & 0x18) !== 0) return frames;
+    const contentSizeFlag = descriptor >>> 6;
+    const singleSegment = (descriptor & 0x20) !== 0;
+    const checksum = (descriptor & 0x04) !== 0;
+    const dictionaryFlag = descriptor & 0x03;
+    const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag;
+    const contentSizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << contentSizeFlag;
+    const headerTail = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes;
+    if (buffer.length - offset < headerTail) return frames;
+    offset += headerTail;
+    for (;;) {
+      if (buffer.length - offset < 3) return frames;
+      const blockHeader = buffer.readUIntLE(offset, 3);
+      offset += 3;
+      const lastBlock = (blockHeader & 1) !== 0;
+      const blockType = (blockHeader >>> 1) & 0x03;
+      const blockSize = blockHeader >>> 3;
+      if (blockType === 0x03) return frames;
+      const payloadBytes = blockType === 0x01 ? 1 : blockSize;
+      if (buffer.length - offset < payloadBytes) return frames;
+      offset += payloadBytes;
+      if (lastBlock) break;
+    }
+    if (checksum) {
+      if (buffer.length - offset < 4) return frames;
+      offset += 4;
+    }
+    frames.push({ start, end: offset });
+  }
+  return frames;
+}
+
+/**
+ * Used by token-monitor.service.ts and session-history.service.ts to decode bounded multi-frame `.jsonl.zst`
+ * transcripts (adapted from upstream token-monitor v0.110.0 `providers/codex/transcript.js`).
+ */
+export async function readCompressedTranscript(filePath: string): Promise<Buffer> {
+  if (typeof zstdDecompressSync !== 'function') {
+    throw new Error('This Node.js runtime does not support Zstandard decompression');
+  }
+  const handle = await open(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0));
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size <= 0 || info.size > MAX_COMPRESSED_TRANSCRIPT_BYTES) {
+      throw new Error('Compressed transcript exceeds input budget or is empty');
+    }
+    const input = Buffer.alloc(info.size);
+    let offset = 0;
+    while (offset < input.length) {
+      const { bytesRead } = await handle.read(input, offset, input.length - offset, offset);
+      if (bytesRead <= 0) throw new Error('Incomplete compressed transcript read');
+      offset += bytesRead;
+    }
+    const frames = scanZstdFrames(input, MAX_ZSTD_FRAMES);
+    if (!frames.length || frames.at(-1)!.end !== input.length) {
+      throw new Error('Incomplete, corrupt or excessive Zstandard frames');
+    }
+    const chunks: Buffer[] = [];
+    let decodedBytes = 0;
+    const windowLogMax = (zlibConstants as Record<string, number>).ZSTD_d_windowLogMax;
+    const params = typeof windowLogMax === 'number' ? { [windowLogMax]: 26 } : undefined;
+    for (const frame of frames) {
+      if (decodedBytes >= MAX_DECODED_TRANSCRIPT_BYTES) {
+        throw new Error('Compressed transcript exceeds decode budget');
+      }
+      const chunk = zstdDecompressSync(input.subarray(frame.start, frame.end), {
+        maxOutputLength: MAX_DECODED_TRANSCRIPT_BYTES - decodedBytes,
+        ...(params ? { params } : {}),
+      });
+      chunks.push(chunk);
+      decodedBytes += chunk.length;
+    }
+    return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, decodedBytes);
+  } finally {
+    await handle.close();
+  }
+}
 
 function safeCount(value: unknown): number {
   const num = Number(value);
@@ -54,7 +153,8 @@ function makeDisjointTokens(fields: {
 
 /** Used by the monitor service to summarize entire indexed transcripts without loading reply/tool bodies. */
 export async function readSessionHistory(sessionId: string, filePath: string, provider = 'codex') {
-  const info = await stat(filePath);
+  const compressed = isCompressedTranscript(filePath);
+  const info = compressed ? await lstat(filePath) : await stat(filePath);
   const allCaptures = await readResponseCapture(sessionId);
   const captures = provider === 'codex' ? allCaptures : [];
   const key = `${provider}:${info.size}:${info.mtimeMs}:${allCaptures.length}:${allCaptures.at(-1)?.timestamp}`;
@@ -96,10 +196,13 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
   >();
   let pendingClaudeStartMs: number | null = null;
 
-  const stream = createReadStream(filePath, { encoding: 'utf8' });
-  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  const stream = compressed ? null : createReadStream(filePath, { encoding: 'utf8' });
+  const lines = stream ? createInterface({ input: stream, crlfDelay: Infinity }) : null;
+  const lineSource: AsyncIterable<string> | Iterable<string> = compressed
+    ? (await readCompressedTranscript(filePath)).toString('utf8').split(/\r?\n/)
+    : lines!;
   try {
-    for await (const line of lines) {
+    for await (const line of lineSource) {
       let row: Row;
       try {
         row = JSON.parse(line);
@@ -352,8 +455,8 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
       }
     }
   } finally {
-    lines.close();
-    stream.destroy();
+    lines?.close();
+    stream?.destroy();
   }
 
   const joined = new Set(replyModels.flatMap(record => record.messageIds));

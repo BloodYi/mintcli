@@ -16,7 +16,7 @@ import type {
   ReplyModelEvidence,
 } from '@/shared/index.js';
 
-import { readSessionHistory } from './session-history.service.js';
+import { isCompressedTranscript, readCompressedTranscript, readSessionHistory } from './session-history.service.js';
 import { readAntigravityMonitor } from './antigravity-monitor.service.js';
 import {
   aggregateGlobalModelUsage,
@@ -85,7 +85,7 @@ async function changedParserInputs(tag: string): Promise<{ files: string[] | nul
 }
 
 function codexTitleIndexPath(transcript: string): string | null {
-  if (!path.isAbsolute(transcript) || !transcript.endsWith('.jsonl')) return null;
+  if (!path.isAbsolute(transcript) || !/\.(?:jsonl|jsonl\.zst)$/.test(transcript)) return null;
   let directory = path.dirname(transcript);
   while (path.dirname(directory) !== directory) {
     const storage = path.basename(directory);
@@ -501,15 +501,22 @@ export function createTokenMonitorService(
       }
       let content: string, limited: boolean;
       try {
-        const file = await open(session.jsonl_path, 'r');
-        try {
-          const { size } = await file.stat();
-          limited = size > MAX_BYTES;
-          const buffer = Buffer.alloc(Math.min(size, MAX_BYTES));
-          const { bytesRead } = await file.read(buffer, 0, buffer.length, Math.max(0, size - MAX_BYTES));
-          content = buffer.subarray(0, bytesRead).toString('utf8');
+        if (isCompressedTranscript(session.jsonl_path)) {
+          const decoded = await readCompressedTranscript(session.jsonl_path);
+          limited = decoded.length > MAX_BYTES;
+          content = (limited ? decoded.subarray(decoded.length - MAX_BYTES) : decoded).toString('utf8');
           if (limited) content = content.slice(content.indexOf('\n') + 1);
-        } finally { await file.close(); }
+        } else {
+          const file = await open(session.jsonl_path, 'r');
+          try {
+            const { size } = await file.stat();
+            limited = size > MAX_BYTES;
+            const buffer = Buffer.alloc(Math.min(size, MAX_BYTES));
+            const { bytesRead } = await file.read(buffer, 0, buffer.length, Math.max(0, size - MAX_BYTES));
+            content = buffer.subarray(0, bytesRead).toString('utf8');
+            if (limited) content = content.slice(content.indexOf('\n') + 1);
+          } finally { await file.close(); }
+        }
       } catch {
         return { ...base, status: 'unavailable', reason: '原始记录尚未生成或暂不可读，稍后自动重试', replies: [], usage: [], totals: null, speed: null, latestSpeed: null, timedOutputTokens: 0, timedDurationMs: 0, modelUsage: [], limited: false, alerts: [] };
       }
@@ -582,12 +589,16 @@ export function createTokenMonitorService(
       });
       const reasoningTokens = session.provider === 'claude' && timedTurns.length && timedTurns.every(turn => turn.reasoningTokens != null)
         ? timedTurns.reduce((sum, turn) => sum + (turn.reasoningTokens ?? 0), 0) : null;
+      const cachePromptBasis = totals ? totals.input + totals.cacheRead + totals.cacheWrite : 0;
+      const cacheReadShare = totals && (totals.cacheRead > 0 || totals.cacheWrite > 0) && cachePromptBasis > 0
+        ? totals.cacheRead / cachePromptBasis : null;
       const alerts = lastError ? [lastError] : [];
       if (replies.size && !usage.length && !cumulative) alerts.push('回复记录未包含 token 用量；接口或 CLI 可能需要更新，请检查协议与版本');
       return {
         ...base,
         status: 'ok',
         replies: [...replies.values()].slice(-30).reverse(),
+        cacheReadShare,
         reasoningTokens,
         usage: timedTurns.slice(-60).reverse(),
         totals,
