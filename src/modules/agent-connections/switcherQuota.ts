@@ -10,16 +10,22 @@ export type SwitcherQuotaWindow = {
   minutes?: number | null;
   remainingPercent: number | null;
   resetsAt?: number | null;
+  note?: string;
+  description?: string;
+  included?: boolean;
+  payg?: boolean;
 };
 
 export type SwitcherQuotaSnapshot = {
   connectionId: string;
   status?: string;
+  quotaMode?: string;
   planType?: string;
   checkedAt?: number;
   cached?: boolean;
   stale?: boolean;
   reason?: string;
+  dashboardUrl?: string;
   windows: SwitcherQuotaWindow[];
 };
 
@@ -54,6 +60,12 @@ const QUOTA_SUPPORTED_KINDS = new Set(['antigravity', 'chatgpt', 'claude']);
 
 export function isQuotaSupportedKind(kind: string): boolean {
   return QUOTA_SUPPORTED_KINDS.has(kind);
+}
+
+export function isManagedQuotaSnapshot(snapshot?: SwitcherQuotaSnapshot | null): boolean {
+  if (!snapshot) return false;
+  if (snapshot.status === 'managed' || snapshot.quotaMode === 'managed') return true;
+  return Array.isArray(snapshot.windows) && snapshot.windows.length > 0 && snapshot.windows.every(w => w.type === 'managed');
 }
 
 export function readShowSwitcherQuota(): boolean {
@@ -423,8 +435,15 @@ export function summarizeGroupQuota(
   let soonestReset: number | null = null;
 
   for (const account of accounts) {
-    const items = extractSwitcherQuotaItems(kind, quotas[account.id]);
-    if (!items.length) continue;
+    const snapshot = quotas[account.id];
+    const items = extractSwitcherQuotaItems(kind, snapshot);
+    if (!items.length) {
+      if (isManagedQuotaSnapshot(snapshot)) {
+        measured += 1;
+        available += 1;
+      }
+      continue;
+    }
     measured += 1;
 
     const weekly = items.find(item => item.kind === 'weekly') ?? items[items.length - 1];

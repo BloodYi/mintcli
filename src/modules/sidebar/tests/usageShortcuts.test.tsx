@@ -262,3 +262,44 @@ test('collapsed navigation shows combined usage and identifies unpriced tokens',
   expect(screen.getAllByText('$1.25')).toHaveLength(2);
   expect(screen.getByText(/30 Token 暂无可靠价格/)).toBeTruthy();
 });
+
+test('managed Gemini Teams / Enterprise accounts show a dedicated organization card instead of unavailable', async () => {
+  const connections = [
+    { id: 'antigravity:p1', authorized: true, kind: 'antigravity', name: 'Personal', subscriptionTier: 'PaidPro' },
+    { id: 'antigravity:team', authorized: true, kind: 'antigravity', name: 'admin@team.example.com', subscriptionTier: 'Gemini Teams Premium' },
+  ];
+  vi.spyOn(api.agentConnections, 'quotas').mockResolvedValue(json({
+    connections,
+    quotas: {
+      'antigravity:p1': {
+        connectionId: 'antigravity:p1',
+        status: 'available',
+        checkedAt: Date.now(),
+        windows: [{ model: 'Gemini Models', type: 'weekly', bucket: 'Weekly Limit Remaining', remainingPercent: 80 }],
+      },
+      'antigravity:team': {
+        connectionId: 'antigravity:team',
+        status: 'managed',
+        quotaMode: 'managed',
+        planType: 'Gemini Teams Premium',
+        dashboardUrl: 'https://gemini.admin.google.com',
+        checkedAt: Date.now(),
+        windows: [
+          { model: 'Gemini Models', type: 'managed', bucket: '企业/团队共享配额', note: '使用企业/团队配额，按量超额由管理员统一管理', remainingPercent: null },
+        ],
+      },
+    },
+    refreshing: false,
+    progress: { done: 2, total: 2 },
+    checkedAt: Date.now(),
+  }));
+
+  render(<UsageShortcuts />);
+  fireEvent.click(screen.getByRole('button', { name: '总额度' }));
+
+  expect(await screen.findByText(/已读取 2 \/ 2/)).toBeTruthy();
+  const teamSection = screen.getByRole('region', { name: 'Antigravity · Gemini Teams Premium' });
+  expect(within(teamSection).getByText(/组织托管 · 1 个账号/)).toBeTruthy();
+  expect(within(teamSection).getByRole('link', { name: /Gemini 管理后台/ })).toBeTruthy();
+  expect(screen.queryByText(/暂无额度数据，未计入合计/)).toBeNull();
+});

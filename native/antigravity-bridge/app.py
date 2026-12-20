@@ -1708,7 +1708,7 @@ def _classify_translate_free_pool_kind(tier: str | None) -> str | None:
         return None
     if normalized in ("freepro", "free pro"):
         return "freepro"
-    if any(tok in normalized for tok in ("ultra", "paid", "plus", "enterprise", "business", "premium", "edu pro")):
+    if any(tok in normalized for tok in ("ultra", "paid", "plus", "enterprise", "business", "premium", "edu pro", "team", "workspace", "payg", "pay as you go")):
         return None
     if normalized in (
         "free",
@@ -4827,12 +4827,94 @@ def _delete_stored_account(account_id: str) -> dict:
     return {"ok": True, "message": "账号已删除"}
 
 
+GEMINI_ADMIN_CONSOLE_URL = "https://gemini.admin.google.com"
+
+
+def _is_managed_workspace_tier(tier_entry: Any) -> bool:
+    if not isinstance(tier_entry, dict):
+        return False
+    paid_id = str(tier_entry.get("paid_tier_id") or "").strip().lower().replace("_", "-")
+    cur_id = str(tier_entry.get("current_tier_id") or "").strip().lower().replace("_", "-")
+    tier_name = str(tier_entry.get("tier") or "").strip().lower()
+    if paid_id.startswith("ws-") or any(tok in paid_id for tok in ("teams", "team-", "enterprise", "business", "workspace", "payg")):
+        return True
+    if any(tok in cur_id for tok in ("enterprise", "business", "gcp-ge-plus", "gcp-ge-ultra")):
+        return True
+    if any(tok in tier_name for tok in ("teams", "team standard", "team premium", "enterprise", "business", "workspace", "pay as you go", "payg")):
+        return True
+    return False
+
+
+def _summarize_usage_group_description(model: str, description: str) -> dict[str, Any]:
+    lower = description.lower()
+    not_included = "not included" in lower
+    payg = any(tok in lower for tok in ("pay-as-you-go", "pay as you go", "prepaid", "ai credits", "billed"))
+    included = not not_included and any(tok in lower for tok in ("draws from your quota", "included", "shared quota", "quota pool", "base quota", "your quota"))
+
+    if not_included and payg:
+        summary = "不含在基础配额内，按量计费（需管理员开通）"
+    elif not_included:
+        summary = "不含在基础配额内，请联系管理员开通"
+    elif included and payg:
+        summary = "使用企业/团队配额，按量超额由管理员统一管理"
+    elif included:
+        summary = "使用企业/团队配额，由管理员统一管理"
+    elif payg:
+        summary = "按量计费（组织预付额度），由管理员统一管理"
+    else:
+        summary = description
+
+    return {
+        "model": model,
+        "description": description,
+        "summary": summary,
+        "included": included,
+        "payg": payg,
+    }
+
+
 def _parse_usage_output(usage_text: str) -> list[dict]:
+    stripped = (usage_text or "").lstrip()
+    if stripped.startswith("{"):
+        try:
+            payload = json.loads(stripped)
+            groups = ((payload.get("command") or {}).get("data") or {}).get("groups")
+            if isinstance(groups, list):
+                items: list[dict] = []
+                for group in groups:
+                    if not isinstance(group, dict):
+                        continue
+                    m_name = str(group.get("name") or "").strip()
+                    for bucket in group.get("buckets") or []:
+                        if not isinstance(bucket, dict):
+                            continue
+                        frac = bucket.get("remaining_fraction")
+                        if not isinstance(frac, (int, float)):
+                            continue
+                        pct = max(0, min(100, int(round(float(frac) * 100))))
+                        l_type = str(bucket.get("name") or bucket.get("window") or "").strip()
+                        win = str(bucket.get("window") or "").strip().lower()
+                        is_5h = win in ("5h", "five_hour") or "Five Hour" in l_type
+                        is_weekly = win == "weekly" or "Weekly" in l_type
+                        type_code = "five_hour" if is_5h else ("weekly" if is_weekly else "daily")
+                        type_label = "5小时滑动额度 (消失额度)" if is_5h else ("周额度" if is_weekly else "每日额度")
+                        items.append({
+                            "model": m_name,
+                            "type": type_code,
+                            "type_name": l_type or type_code,
+                            "label": type_label,
+                            "percentage": pct,
+                            "resets_at": str(bucket.get("reset_time") or "").strip(),
+                        })
+                return items
+        except Exception:
+            pass
+
     pattern = re.compile(
         r"^[ \t]*(.+?)(?:\t+|[ ]{2,})((?:(?:Weekly|Five Hour|Daily)\s+Limit\s+Remaining|Gemini 4 Argon Weekly Limit))(?:\t+|[ ]+)(\d+)%(?:[ \t]+([^\r\n]*))?[ \t]*$",
         re.M,
     )
-    items: list[dict] = []
+    items = []
     for match in pattern.finditer(usage_text):
         m_name, l_type, pct_str, resets_raw = match.groups()
         m_name = m_name.strip()
@@ -4856,6 +4938,48 @@ def _parse_usage_output(usage_text: str) -> list[dict]:
             "resets_at": resets_at,
         })
     return items
+
+
+def _parse_usage_groups(usage_text: str) -> list[dict]:
+    """Parse informational quota group descriptions (e.g. Workspace Team / Enterprise / PAYG accounts)."""
+    stripped = (usage_text or "").lstrip()
+    if stripped.startswith("{"):
+        try:
+            payload = json.loads(stripped)
+            groups = ((payload.get("command") or {}).get("data") or {}).get("groups")
+            if isinstance(groups, list):
+                parsed: list[dict] = []
+                for group in groups:
+                    if not isinstance(group, dict):
+                        continue
+                    if group.get("buckets"):
+                        continue
+                    m_name = str(group.get("name") or "").strip()
+                    desc = str(group.get("description") or "").strip()
+                    if m_name and desc:
+                        parsed.append(_summarize_usage_group_description(m_name, desc))
+                return parsed
+        except Exception:
+            pass
+
+    pct_line = re.compile(
+        r"^[ \t]*(.+?)(?:\t+|[ ]{2,})((?:(?:Weekly|Five Hour|Daily)\s+Limit\s+Remaining|Gemini 4 Argon Weekly Limit))(?:\t+|[ ]+)(\d+)%(?:[ \t]+([^\r\n]*))?[ \t]*$"
+    )
+    groups: list[dict] = []
+    for raw_line in (usage_text or "").splitlines():
+        if not raw_line.strip() or "\t" not in raw_line:
+            continue
+        if pct_line.match(raw_line):
+            continue
+        parts = [p.strip() for p in raw_line.split("\t") if p.strip()]
+        if len(parts) < 2:
+            continue
+        model = parts[0]
+        description = " ".join(parts[1:]).strip()
+        if not model or not description or model.lower().startswith("error"):
+            continue
+        groups.append(_summarize_usage_group_description(model, description))
+    return groups
 
 
 def _parse_credits_output(credits_text: str) -> int:
@@ -4884,6 +5008,11 @@ async def _fetch_quota_from_agy(force: bool = False) -> dict:
                 headers={"Retry-After": str(max(1, int(retry_delay + 0.999)))},
             )
 
+        active_id = _active_account_id()
+        tier_entry = _load_tier_cache().get(active_id) if active_id else None
+        subscription_tier = _resolve_cached_tier(tier_entry)
+        skip_credits = _is_managed_workspace_tier(tier_entry)
+
         proc_usage = proc_credits = None
         try:
             proc_usage = await asyncio.create_subprocess_exec(
@@ -4895,20 +5024,26 @@ async def _fetch_quota_from_agy(force: bool = False) -> dict:
                 env=_agy_environment(),
                 start_new_session=os.name == "posix",
             )
-            proc_credits = await asyncio.create_subprocess_exec(
-                AGY_BIN, "-p=/credits",
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(SCRATCH),
-                env=_agy_environment(),
-                start_new_session=os.name == "posix",
-            )
-
-            (out_usage, _), (out_credits, _) = await asyncio.wait_for(
-                asyncio.gather(proc_usage.communicate(), proc_credits.communicate()),
-                timeout=QUOTA_TIMEOUT_SECONDS,
-            )
+            if not skip_credits:
+                proc_credits = await asyncio.create_subprocess_exec(
+                    AGY_BIN, "-p=/credits",
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=str(SCRATCH),
+                    env=_agy_environment(),
+                    start_new_session=os.name == "posix",
+                )
+                (out_usage, _), (out_credits, _) = await asyncio.wait_for(
+                    asyncio.gather(proc_usage.communicate(), proc_credits.communicate()),
+                    timeout=QUOTA_TIMEOUT_SECONDS,
+                )
+            else:
+                out_usage, _ = await asyncio.wait_for(
+                    proc_usage.communicate(),
+                    timeout=QUOTA_TIMEOUT_SECONDS,
+                )
+                out_credits = b""
         except asyncio.TimeoutError:
             logger.warning("agy usage/credits timed out")
             _quota_cache.update(retry_at=time.monotonic() + QUOTA_RETRY_SECONDS,
@@ -4926,7 +5061,9 @@ async def _fetch_quota_from_agy(force: bool = False) -> dict:
         credits_text = out_credits.decode("utf-8", errors="replace")
 
         quotas = _parse_usage_output(usage_text)
-        credits_val = _parse_credits_output(credits_text)
+        usage_groups = _parse_usage_groups(usage_text)
+        is_managed = (not quotas) and bool(usage_groups)
+        credits_val = 0 if skip_credits else _parse_credits_output(credits_text)
 
         current_email = "未知账号"
         try:
@@ -4940,7 +5077,11 @@ async def _fetch_quota_from_agy(force: bool = False) -> dict:
         data = {
             "ok": True,
             "email": current_email,
+            "subscription_tier": subscription_tier,
+            "quota_mode": "percentage" if quotas else ("managed" if is_managed else "unknown"),
             "quotas": quotas,
+            "usage_groups": usage_groups,
+            "dashboard_url": GEMINI_ADMIN_CONSOLE_URL if is_managed else None,
             "credits": credits_val,
             "timestamp": now,
         }
@@ -4948,8 +5089,7 @@ async def _fetch_quota_from_agy(force: bool = False) -> dict:
         _quota_cache["data"] = data
         _quota_cache["timestamp"] = now
         _quota_cache["retry_at"] = 0.0
-        active_id = _active_account_id()
-        if active_id and quotas:
+        if active_id and (quotas or usage_groups):
             entry = {**data, "account_id": active_id}
             _account_quota_cache[active_id] = {"data": entry, "timestamp": now, "retry_at": 0.0}
             _save_quota_disk_entry(active_id, entry)
@@ -4977,7 +5117,11 @@ async def _fetch_quota_for_account(account_id: str, force: bool = False, include
         slot = _account_quota_cache.get(canonical_id)
         if slot is None:
             disk_entry = _load_quota_disk_cache().get(canonical_id)
-            if isinstance(disk_entry, dict) and isinstance(disk_entry.get("quotas"), list) and disk_entry.get("timestamp"):
+            has_disk_quota = isinstance(disk_entry, dict) and (
+                (isinstance(disk_entry.get("quotas"), list) and bool(disk_entry.get("quotas")))
+                or (isinstance(disk_entry.get("usage_groups"), list) and bool(disk_entry.get("usage_groups")))
+            )
+            if has_disk_quota and disk_entry.get("timestamp"):
                 slot = {"data": disk_entry, "timestamp": float(disk_entry["timestamp"]), "retry_at": 0.0}
                 _account_quota_cache[canonical_id] = slot
             else:
@@ -5001,6 +5145,10 @@ async def _fetch_quota_for_account(account_id: str, force: bool = False, include
         if _account_quota_sem is None:
             _account_quota_sem = asyncio.Semaphore(3)
 
+        tier_entry = _load_tier_cache().get(canonical_id)
+        subscription_tier = _resolve_cached_tier(tier_entry)
+        run_credits = include_credits and not _is_managed_workspace_tier(tier_entry)
+
         async with _account_quota_sem:
             proc_usage = proc_credits = None
             try:
@@ -5014,7 +5162,7 @@ async def _fetch_quota_for_account(account_id: str, force: bool = False, include
                     env=env,
                     start_new_session=os.name == "posix",
                 )
-                if include_credits:
+                if run_credits:
                     proc_credits = await asyncio.create_subprocess_exec(
                         AGY_BIN, "-p=/credits",
                         stdin=asyncio.subprocess.DEVNULL,
@@ -5058,17 +5206,23 @@ async def _fetch_quota_for_account(account_id: str, force: bool = False, include
         usage_text = out_usage.decode("utf-8", errors="replace")
         credits_text = out_credits.decode("utf-8", errors="replace")
         quotas = _parse_usage_output(usage_text)
-        credits_val = _parse_credits_output(credits_text) if include_credits else int((slot.get("data") or {}).get("credits") or 0)
+        usage_groups = _parse_usage_groups(usage_text)
+        is_managed = (not quotas) and bool(usage_groups)
+        credits_val = _parse_credits_output(credits_text) if run_credits else (0 if is_managed else int((slot.get("data") or {}).get("credits") or 0))
         measured_at = time.time()
         data = {
             "ok": True,
             "account_id": canonical_id,
             "email": account_email,
+            "subscription_tier": subscription_tier,
+            "quota_mode": "percentage" if quotas else ("managed" if is_managed else "unknown"),
             "quotas": quotas,
+            "usage_groups": usage_groups,
+            "dashboard_url": GEMINI_ADMIN_CONSOLE_URL if is_managed else None,
             "credits": credits_val,
             "timestamp": measured_at,
         }
-        if quotas:
+        if quotas or usage_groups:
             slot["data"] = data
             slot["timestamp"] = measured_at
             slot["retry_at"] = 0.0

@@ -350,6 +350,92 @@ class AccountStorageTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.status_code, 400)
                 self.assertIn("授权码", ctx.exception.detail)
 
+    def test_workspace_enterprise_usage_groups_parsing_and_caching(self):
+        tsv_output = (
+            "Gemini Models\t\tYour Gemini usage draws from your quota, with optional pay-as-you-go overages "
+            "managed by your administrator. Contact your administrator for usage details.\t\n"
+            "Third-Party Models\t\tNot included in base quota. Usage is billed pay-as-you-go. "
+            "Contact your administrator for access.\t\n"
+        )
+        self.assertEqual(app._parse_usage_output(tsv_output), [])
+        groups = app._parse_usage_groups(tsv_output)
+        self.assertEqual(len(groups), 2)
+        self.assertEqual(groups[0]["model"], "Gemini Models")
+        self.assertTrue(groups[0]["included"])
+        self.assertTrue(groups[0]["payg"])
+        self.assertEqual(groups[1]["model"], "Third-Party Models")
+        self.assertFalse(groups[1]["included"])
+        self.assertTrue(groups[1]["payg"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli_dir = root / ".gemini" / "antigravity-cli"
+            accounts_dir = cli_dir / "accounts"
+            accounts_dir.mkdir(parents=True)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            (accounts_dir / "agy-team.json").write_text(
+                json.dumps({
+                    "id_token_email": "admin@example.com",
+                    "token": {"access_token": "tok", "refresh_token": "ref"},
+                })
+            )
+            calls: list[list[str]] = []
+
+            class FakeProc:
+                returncode = 0
+                stdin = None
+                pid = 12345
+
+                async def communicate(self):
+                    return (tsv_output.encode("utf-8"), b"")
+
+                async def wait(self):
+                    return 0
+
+            async def fake_exec(*args, **_kwargs):
+                calls.append(list(args))
+                return FakeProc()
+
+            with (
+                patch.object(app, "HOME", str(root)),
+                patch.object(app, "SCRATCH", scratch),
+                patch.object(app, "ACCOUNTS_DIR", accounts_dir),
+                patch.object(app, "ACTIVE_TOKEN_FILE", cli_dir / "antigravity-oauth-token"),
+                patch.object(app, "_account_quota_sem", None),
+                patch.dict(app._account_quota_cache, {}, clear=True),
+                patch.dict(app._account_quota_locks, {}, clear=True),
+                patch.object(asyncio, "create_subprocess_exec", side_effect=fake_exec),
+            ):
+                app._save_tier_cache_entry("agy-team", {
+                    "v": app.ACCOUNT_TIER_CACHE_VERSION,
+                    "tier": "Gemini Teams Premium",
+                    "paid_tier_id": "ws-gemini-teams-premium-tier",
+                    "current_tier_id": "free-tier",
+                    "checked_at": 1700000000,
+                })
+                first = asyncio.run(app._fetch_quota_for_account("agy-team", force=False, include_credits=True))
+                self.assertEqual(first["quota_mode"], "managed")
+                self.assertEqual(first["subscription_tier"], "Gemini Teams Premium")
+                self.assertEqual(first["dashboard_url"], app.GEMINI_ADMIN_CONSOLE_URL)
+                self.assertEqual(len(first["usage_groups"]), 2)
+                self.assertFalse(first["cached"])
+                # Must skip /credits for Workspace/Teams accounts.
+                self.assertEqual(len(calls), 1)
+                self.assertIn("-p=/usage", calls[0])
+
+                # Second call hits memory cache without spawning another CLI process.
+                second = asyncio.run(app._fetch_quota_for_account("agy-team", force=False, include_credits=True))
+                self.assertTrue(second["cached"])
+                self.assertEqual(len(calls), 1)
+
+                # Disk cache persists managed usage_groups across in-memory cache resets.
+                app._account_quota_cache.clear()
+                third = asyncio.run(app._fetch_quota_for_account("agy-team", force=False, include_credits=True))
+                self.assertTrue(third["cached"])
+                self.assertEqual(len(third["usage_groups"]), 2)
+                self.assertEqual(len(calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

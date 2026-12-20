@@ -134,7 +134,14 @@ export const agentConnectionsService = {
       else if (provider === 'claude') value = await claudeAccounts.quota(account, force);
       else {
         const quota = await nativeJson(await antigravityBridge.quotaForAccount(account, force, { includeCredits: options?.includeCredits }));
-        value = antigravityQuotaSnapshot({ timestamp: quota.timestamp, quotas: quota.quotas });
+        value = antigravityQuotaSnapshot({
+          timestamp: quota.timestamp,
+          quotas: quota.quotas,
+          usage_groups: quota.usage_groups,
+          subscription_tier: quota.subscription_tier,
+          quota_mode: quota.quota_mode,
+          dashboard_url: quota.dashboard_url,
+        });
       }
     } catch (error) {
       fetchErrorReason = error instanceof Error ? error.message : '暂时无法读取额度';
@@ -146,7 +153,8 @@ export const agentConnectionsService = {
       throw error;
     }
 
-    const hasValidWindows = value?.status === 'available' && Array.isArray(value.windows) && value.windows.length > 0;
+    const hasValidWindows = (value?.status === 'available' && Array.isArray(value.windows) && value.windows.length > 0)
+      || value?.status === 'managed';
     if (hasValidWindows) {
       if (!value.stale) {
         quotaStore.save(id, provider, value);

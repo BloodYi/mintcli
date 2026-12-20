@@ -72,7 +72,8 @@ type SnapshotRow = {
 function parseRow(row: SnapshotRow): PersistedQuotaSnapshot | null {
   try {
     const windows = JSON.parse(row.windows_json);
-    if (!Array.isArray(windows) || !windows.length) return null;
+    const isManaged = row.status === 'managed';
+    if (!Array.isArray(windows) || (!windows.length && !isManaged)) return null;
     const resetCredits = row.reset_credits_json ? JSON.parse(row.reset_credits_json) : undefined;
     return {
       connectionId: row.connection_id,
@@ -130,7 +131,9 @@ export const accountQuotasDb = {
   },
 
   save(connectionId: string, provider: string, snapshot: AnyRecord): void {
-    if (!connectionId || snapshot?.status !== 'available' || !Array.isArray(snapshot.windows) || !snapshot.windows.length) {
+    const isAvailable = snapshot?.status === 'available' && Array.isArray(snapshot.windows) && snapshot.windows.length > 0;
+    const isManaged = snapshot?.status === 'managed' && Array.isArray(snapshot.windows);
+    if (!connectionId || (!isAvailable && !isManaged)) {
       return;
     }
     const checkedAt = typeof snapshot.checkedAt === 'number' && Number.isFinite(snapshot.checkedAt) && snapshot.checkedAt > 0
@@ -140,10 +143,11 @@ export const accountQuotasDb = {
     const record: PersistedQuotaSnapshot = {
       connectionId,
       provider,
-      status: 'available',
+      status: isManaged ? 'managed' : 'available',
       ...(typeof snapshot.planType === 'string' && snapshot.planType.trim() ? { planType: snapshot.planType.trim() } : {}),
       windows: snapshot.windows as AnyRecord[],
       ...(typeof snapshot.source === 'string' && snapshot.source ? { source: snapshot.source } : {}),
+      ...(isManaged && typeof snapshot.reason === 'string' && snapshot.reason ? { reason: snapshot.reason } : {}),
       ...(snapshot.resetCredits !== undefined ? { resetCredits: snapshot.resetCredits as AnyRecord | null } : {}),
       ...(typeof snapshot.dashboardUrl === 'string' && snapshot.dashboardUrl ? { dashboardUrl: snapshot.dashboardUrl } : {}),
       checkedAt,
@@ -159,14 +163,14 @@ export const accountQuotasDb = {
       db.prepare(`
         INSERT INTO account_quota_snapshots (
           connection_id, provider, status, plan_type, windows_json, source, reason, reset_credits_json, dashboard_url, checked_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(connection_id) DO UPDATE SET
           provider = excluded.provider,
           status = excluded.status,
           plan_type = COALESCE(excluded.plan_type, account_quota_snapshots.plan_type),
           windows_json = excluded.windows_json,
           source = COALESCE(excluded.source, account_quota_snapshots.source),
-          reason = NULL,
+          reason = excluded.reason,
           reset_credits_json = COALESCE(excluded.reset_credits_json, account_quota_snapshots.reset_credits_json),
           dashboard_url = COALESCE(excluded.dashboard_url, account_quota_snapshots.dashboard_url),
           checked_at = excluded.checked_at,
@@ -178,6 +182,7 @@ export const accountQuotasDb = {
         record.planType ?? null,
         JSON.stringify(record.windows),
         record.source ?? null,
+        record.reason ?? null,
         record.resetCredits !== undefined ? JSON.stringify(record.resetCredits) : null,
         record.dashboardUrl ?? null,
         record.checkedAt,

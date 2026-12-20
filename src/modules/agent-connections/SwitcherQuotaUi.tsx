@@ -2,6 +2,7 @@ import { cn, quotaTone } from '@/shared/utils';
 import {
   extractSwitcherQuotaItems,
   formatResetCountdown,
+  isManagedQuotaSnapshot,
   isQuotaSupportedKind,
   type SwitcherQuotaSnapshot,
 } from '@/modules/agent-connections/switcherQuota';
@@ -81,6 +82,36 @@ export function AccountQuotaInline({
   const items = extractSwitcherQuotaItems(kind, snapshot);
 
   if (!items.length) {
+    if (isManagedQuotaSnapshot(snapshot)) {
+      const plan = snapshot?.planType || '';
+      const label = /team/i.test(plan) ? '团队配额' : /pay\s*as\s*you\s*go|payg/i.test(plan) ? '按量计费' : '企业配额';
+      const detailNotes = (snapshot?.windows || [])
+        .map(w => [w.model, w.note || w.description || w.bucket].filter(Boolean).join(': '))
+        .filter(Boolean);
+      const tooltip = [
+        plan || label,
+        ...detailNotes,
+        snapshot?.reason || '由管理员在 Gemini 管理后台统一管理（无个人百分比窗口）',
+      ].filter(Boolean).join(' · ');
+      return (
+        <span
+          data-testid="switcher-account-quota"
+          className={cn('mt-1.5 flex flex-wrap items-center gap-1', className)}
+        >
+          {showProviderHint && kind === 'antigravity' && (
+            <span className="text-[10px] font-medium text-muted-foreground/80">Gemini</span>
+          )}
+          <span
+            title={tooltip}
+            className="inline-flex items-center gap-1 rounded-md border border-emerald-500/25 bg-emerald-500/5 px-1.5 py-0.5 text-[10.5px] leading-4 text-emerald-700 dark:text-emerald-400"
+          >
+            <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+            <span className="font-medium">{label}</span>
+            <span className="text-[10px] text-muted-foreground">管理员托管</span>
+          </span>
+        </span>
+      );
+    }
     if (loading && !snapshot) {
       return (
         <span className={cn('mt-1.5 flex items-center text-[10.5px] leading-4 text-muted-foreground/75', className)}>

@@ -26,7 +26,7 @@ type Run = {
 };
 type Queue = { scope: string; queuedMessage?: { content?: string } };
 type Checkpoint = { id: string; time: string; hash: string };
-type WindowInfo = { bucket: string; remainingPercent: number | null; resetsAt?: number };
+type WindowInfo = { bucket: string; model?: string; type?: string; note?: string; remainingPercent: number | null; resetsAt?: number };
 const TABS = ['任务', '账号', '用量', '并排对比', '模板', '检查点', '诊断'] as const;
 const LABELS = { pending: '定时', processing: '执行中', failed: '失败', sent: '已完成', cancelled: '已取消' };
 const BUTTON =
@@ -437,8 +437,9 @@ export default function WorkspaceCenter({
                       key={index}
                       className={w.remainingPercent !== null && w.remainingPercent <= 15 ? 'text-amber-600' : ''}
                     >
-                      {w.bucket} · {w.remainingPercent === null ? '未知' : w.remainingPercent + '%'}{' '}
-                      {w.resetsAt ? ' · ' + new Date(w.resetsAt * 1000).toLocaleString() + ' 恢复' : ''}
+                      {w.type === 'managed'
+                        ? `${w.model || w.bucket} · ${w.note || w.bucket}`
+                        : `${w.bucket} · ${w.remainingPercent === null ? '未知' : w.remainingPercent + '%'}${w.resetsAt ? ' · ' + new Date(w.resetsAt * 1000).toLocaleString() + ' 恢复' : ''}`}
                     </div>
                   ))}
                   <button

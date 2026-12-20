@@ -12,15 +12,21 @@ type QuotaWindow = {
   type?: string;
   minutes?: number;
   remainingPercent: number | null;
+  note?: string;
+  description?: string;
+  included?: boolean;
+  payg?: boolean;
 };
 type Quota = {
   connectionId: string;
   status?: string;
+  quotaMode?: string;
   planType?: string;
   checkedAt?: number;
   cached?: boolean;
   stale?: boolean;
   reason?: string;
+  dashboardUrl?: string;
   windows: QuotaWindow[];
 };
 type QuotasSummaryPayload = {
@@ -276,8 +282,34 @@ function WindowMeter({ win }: { win: WindowAggregate }) {
   </div>;
 }
 
+type ManagedGroup = {
+  key: string;
+  providerKey: string;
+  title: string;
+  plan: string;
+  accountNames: string[];
+  notes: { model: string; bucket: string; note: string; included?: boolean }[];
+  dashboardUrl?: string;
+  reason?: string;
+};
+
+function isManagedSnapshot(quota?: Quota): boolean {
+  if (!quota) return false;
+  if (quota.status === 'managed' || quota.quotaMode === 'managed') return true;
+  return Boolean(quota.windows?.length) && quota.windows.every(w => w.type === 'managed');
+}
+
+function localizedModelGroupName(name?: string): string {
+  const raw = (name || '').trim();
+  if (/^gemini models$/i.test(raw)) return 'Gemini 模型';
+  if (/^claude and gpt models$/i.test(raw)) return 'Claude 与 GPT 模型';
+  if (/^third-party models$/i.test(raw)) return '第三方模型';
+  return raw;
+}
+
 function QuotaSummary({ balances }: { balances: Balance[] }) {
   const subscribedGroups = new Map<string, CardGroup>();
+  const managedGroups = new Map<string, ManagedGroup>();
   let unsubscribedGroup: CardGroup | null = null;
   const unavailable: { name: string; reason?: string }[] = [];
   let latestCheckedAt = 0;
@@ -337,6 +369,34 @@ function QuotaSummary({ balances }: { balances: Balance[] }) {
     if (measured) {
       if (quota?.checkedAt && quota.checkedAt > latestCheckedAt) latestCheckedAt = quota.checkedAt;
       if (quota?.stale) staleCount += 1;
+    } else if (isManagedSnapshot(quota)) {
+      const plan = resolved.plan || '组织配额';
+      const key = JSON.stringify([resolved.providerKey, plan.toLowerCase()]);
+      const title = [resolved.providerLabel, plan].filter(Boolean).join(' · ');
+      const existing = managedGroups.get(key);
+      if (existing) {
+        existing.accountNames.push(account.name);
+      } else {
+        managedGroups.set(key, {
+          key,
+          providerKey: resolved.providerKey,
+          title,
+          plan,
+          accountNames: [account.name],
+          notes: (quota?.windows ?? [])
+            .filter(w => w.type === 'managed')
+            .map(w => ({
+              model: localizedModelGroupName(w.model || w.bucket),
+              bucket: w.bucket,
+              note: w.note || w.description || '',
+              included: w.included,
+            })),
+          dashboardUrl: quota?.dashboardUrl,
+          reason: quota?.reason,
+        });
+      }
+      if (quota?.checkedAt && quota.checkedAt > latestCheckedAt) latestCheckedAt = quota.checkedAt;
+      if (quota?.stale) staleCount += 1;
     } else {
       unavailable.push({ name: account.name, reason: quota?.reason });
     }
@@ -347,6 +407,7 @@ function QuotaSummary({ balances }: { balances: Balance[] }) {
     if (rankDiff !== 0) return rankDiff;
     return a.plan.localeCompare(b.plan);
   });
+  const orderedManagedGroups = [...managedGroups.values()].sort((a, b) => a.title.localeCompare(b.title));
 
   return <>
     <p className="text-xs leading-5 text-muted-foreground">
@@ -368,6 +429,36 @@ function QuotaSummary({ balances }: { balances: Balance[] }) {
         </div>
       </section>;
     })}
+    {orderedManagedGroups.map(group => (
+      <section key={group.key} aria-label={group.title} className="space-y-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.03] p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="break-words text-sm font-semibold text-foreground">{group.title}</h3>
+          <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+            组织托管 · {group.accountNames.length} 个账号
+          </span>
+        </div>
+        {group.notes.length > 0 ? (
+          <div className="space-y-1.5 text-xs">
+            {group.notes.map((item, idx) => (
+              <div key={idx} className="rounded-lg border border-border/60 bg-background/80 px-2.5 py-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-foreground/90">{item.model}</span>
+                  <span className="text-[10.5px] text-muted-foreground">{item.bucket}</span>
+                </div>
+                {item.note && <p className="mt-0.5 text-[11px] text-muted-foreground">{item.note}</p>}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">{group.reason || '企业/团队共享配额由管理员统一管理，无个人百分比窗口。'}</p>
+        )}
+        {group.dashboardUrl === 'https://gemini.admin.google.com' && (
+          <a href={group.dashboardUrl} target="_blank" rel="noopener noreferrer" className="inline-block text-[11px] font-medium text-primary underline underline-offset-2">
+            前往 Gemini 管理后台查看 ↗
+          </a>
+        )}
+      </section>
+    ))}
     {unsubscribedGroup && (
       <div className={orderedGroups.length > 0 ? 'border-t border-border/70 pt-3' : undefined}>
         <section aria-label="无订阅" className="space-y-3 rounded-xl border border-dashed border-border bg-muted/15 p-3">
@@ -422,6 +513,17 @@ function QuotaSummary({ balances }: { balances: Balance[] }) {
                     <strong className={tone.text}>{Number((w.remainingPercent ?? 0).toFixed(1))}%</strong>
                   </span>;
                 })}
+              </div>
+            ) : isManagedSnapshot(quota) ? (
+              <div className="flex flex-wrap gap-1.5">
+                {(quota?.windows ?? []).filter(w => w.type === 'managed').map((w, idx) => (
+                  <span key={idx} title={w.description || w.note} className="rounded-md border border-emerald-500/25 bg-emerald-500/5 px-2 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-400">
+                    {localizedModelGroupName(w.model)}：{w.note || w.bucket}
+                  </span>
+                ))}
+                {!(quota?.windows ?? []).some(w => w.type === 'managed') && (
+                  <p className="text-[11px] text-muted-foreground">{quota?.reason || '企业/团队共享配额（管理员托管）'}</p>
+                )}
               </div>
             ) : (
               <p className="text-[11px] text-muted-foreground">{quota?.reason || '暂无额度数据'}</p>

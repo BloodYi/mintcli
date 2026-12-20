@@ -1947,7 +1947,11 @@ export type AntigravityModel = { id: string; name: string };
 /** Native allowance windows for the identified account; absent windows mean unavailable, not zero. */
 export type AntigravityQuota = {
   email: string; timestamp: number; cached?: boolean;
+  subscription_tier?: string | null;
+  quota_mode?: string;
+  dashboard_url?: string | null;
   quotas: { model: string; type: string; label: string; percentage: number; resets_at: string }[];
+  usage_groups?: { model: string; description?: string; summary?: string; included?: boolean; payg?: boolean }[];
 };
 /** An original agy conversation, used by the history sidebar without copying it into Codex storage. */
 export type AntigravityConversation = { conversation_id: string; title?: string; updated_at?: number; pinned?: boolean };

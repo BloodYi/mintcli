@@ -332,7 +332,26 @@ export function AntigravityWorkspace() {
             label={`${item.model} · ${item.type === 'five_hour' ? '5 小时' : item.type === 'weekly' ? '每周' : '每日'}`}
             remainingPercent={item.percentage} resetsAt={item.resets_at ? Date.parse(item.resets_at) / 1000 : null} /></div>)}
         </div>}
-        {!visibleQuota?.quotas.length && <span className="text-muted-foreground">{agent.quotaLoading ? '正在读取原生 agy 额度…' : '尚未取得额度，请刷新或检查账号登录。'}</span>}
+        {!visibleQuota?.quotas.length && Boolean(visibleQuota?.usage_groups?.length) && (
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 pb-0.5">
+            {visibleQuota?.usage_groups?.map((group, index) => (
+              <span
+                key={`${group.model}-${index}`}
+                title={group.description || group.summary}
+                className="rounded-md border border-emerald-500/25 bg-emerald-500/5 px-2 py-1 text-[11px] text-foreground/90"
+              >
+                <strong className="mr-1 font-medium">{/^Gemini Models$/i.test(group.model) ? 'Gemini 模型' : /^Third-Party Models$/i.test(group.model) ? '第三方模型' : group.model}</strong>
+                <span className="text-muted-foreground">{group.summary || group.description}</span>
+              </span>
+            ))}
+            {visibleQuota?.dashboard_url === 'https://gemini.admin.google.com' && (
+              <a href={visibleQuota.dashboard_url} target="_blank" rel="noopener noreferrer" className="text-[11px] font-medium text-primary underline underline-offset-2">
+                Gemini 管理后台 ↗
+              </a>
+            )}
+          </div>
+        )}
+        {!visibleQuota?.quotas.length && !visibleQuota?.usage_groups?.length && <span className="text-muted-foreground">{agent.quotaLoading ? '正在读取原生 agy 额度…' : '尚未取得额度，请刷新或检查账号登录。'}</span>}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <button type="button" className="min-h-9 shrink-0 rounded border border-border px-2 disabled:opacity-50" disabled={agent.quotaLoading || pending || agent.busy} onClick={() => void agent.refreshQuota(true)}>刷新额度</button>
           <MonitorButton />

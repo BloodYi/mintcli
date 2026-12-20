@@ -270,3 +270,48 @@ it('auto-folds floating desktop quota while a side drawer opens without overwrit
   view.rerender(<AccountQuota id="codex:pc" floating compactOnOverlay={false} reserveRightSlot />);
   expect(screen.getByRole('region', { name: '当前账号额度' })).toBeTruthy();
 });
+
+it('renders Workspace/Enterprise managed quota summaries and Gemini Admin Console link without error fallback', async () => {
+  vi.mocked(api.agentConnections.quota).mockResolvedValue(Response.json({
+    connectionId: 'antigravity:agy-7ee7d4e8',
+    status: 'managed',
+    quotaMode: 'managed',
+    planType: 'Gemini Teams Premium',
+    dashboardUrl: 'https://gemini.admin.google.com',
+    checkedAt: Date.parse('2030-02-01T03:47:27Z'),
+    windows: [
+      {
+        model: 'Gemini Models',
+        type: 'managed',
+        bucket: '企业/团队共享配额',
+        note: '使用企业/团队配额，按量超额由管理员统一管理',
+        included: true,
+        payg: true,
+        remainingPercent: null,
+        resetsAt: null,
+      },
+      {
+        model: 'Third-Party Models',
+        type: 'managed',
+        bucket: '未包含在基础配额',
+        note: '不含在基础配额内，按量计费（需管理员开通）',
+        included: false,
+        payg: true,
+        remainingPercent: null,
+        resetsAt: null,
+      },
+    ],
+  }));
+
+  render(<AccountQuota id="antigravity:agy-7ee7d4e8" floating />);
+  const card = await screen.findByRole('region', { name: '当前账号额度' });
+  expect(within(card).getByText('Gemini Teams Premium')).toBeTruthy();
+  expect(within(card).getByText('Gemini 模型')).toBeTruthy();
+  expect(within(card).getByText('第三方模型')).toBeTruthy();
+  expect(within(card).getByText(/使用企业\/团队配额/)).toBeTruthy();
+  expect(within(card).getByRole('link', { name: 'Gemini 管理后台 ↗' }).getAttribute('href')).toBe('https://gemini.admin.google.com');
+
+  fireEvent.click(within(card).getByRole('button', { name: '收起账号额度' }));
+  const pill = screen.getByRole('button', { name: '展开账号额度' });
+  expect(pill.textContent).toContain('团队配额');
+});

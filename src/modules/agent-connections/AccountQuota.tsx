@@ -9,9 +9,38 @@ import { QuotaWindow } from '@/shared/ui/QuotaWindow';
 import { quotaTone } from '@/shared/utils';
 import { useUiAppearance } from '@/shared/hooks/useUiAppearance';
 import { ClaudeResetButton } from '@/modules/agent-connections/ClaudeResetButton';
-type QuotaWindowData = { bucket: string; model?: string; type?: string; minutes?: number | null; remainingPercent: number | null; resetsAt: number | null };
-type Quota = { resetCredits?: CodexResetCredits | null; connectionId: string; status: string; planType?: string; checkedAt?: number; reason?: string; source?: string; dashboardUrl?: string; windows: QuotaWindowData[] };
+type QuotaWindowData = {
+  bucket: string;
+  model?: string;
+  type?: string;
+  minutes?: number | null;
+  remainingPercent: number | null;
+  resetsAt: number | null;
+  note?: string;
+  description?: string;
+  included?: boolean;
+  payg?: boolean;
+};
+type Quota = { resetCredits?: CodexResetCredits | null; connectionId: string; status: string; quotaMode?: string; planType?: string; checkedAt?: number; reason?: string; source?: string; dashboardUrl?: string; windows: QuotaWindowData[] };
 const TYPE_MINUTES: Record<string, number> = { five_hour: 300, daily: 1440, weekly: 10080 };
+const ALLOWED_DASHBOARD_URLS = new Set([
+  'https://cursor.com/dashboard?tab=usage',
+  'https://opencode.ai/console',
+  'https://gemini.admin.google.com',
+]);
+function dashboardLinkLabel(url?: string): string {
+  return url === 'https://gemini.admin.google.com' ? 'Gemini 管理后台 ↗' : '查看官方额度 ↗';
+}
+function isManagedQuota(quota: Quota | null): boolean {
+  if (!quota) return false;
+  if (quota.status === 'managed' || quota.quotaMode === 'managed') return true;
+  return Boolean(quota.windows.length) && quota.windows.every(w => w.type === 'managed');
+}
+function managedBadgeLabel(planType?: string): string {
+  if (planType && /team/i.test(planType)) return '团队配额';
+  if (planType && /pay\s*as\s*you\s*go|payg/i.test(planType)) return '按量计费';
+  return '企业配额';
+}
 /** "5h" / "7d" for the collapsed pill; model-scoped Claude weeks keep their model name. */
 function shortWindowLabel(window: QuotaWindowData): string {
   const minutes = window.minutes || (window.type ? TYPE_MINUTES[window.type] : undefined);
@@ -97,15 +126,48 @@ export function AccountQuota({
     return () => { cancelled = true; clearInterval(timer); };
   }, [id, revision]);
   const current = quota?.connectionId === id ? quota : null;
+  const managed = isManagedQuota(current);
   // Group only windows returned for this account; Argon entitlement is never inferred.
   const groups = new Map<string, NonNullable<typeof current>['windows']>();
-  if (id?.startsWith('antigravity:')) for (const window of current?.windows || []) {
+  if (id?.startsWith('antigravity:') && !managed) for (const window of current?.windows || []) {
     const name = window.model || window.bucket;
     groups.set(name, [...(groups.get(name) || []), window]);
   }
-  const groupName = (name: string) => /^Gemini Models$/i.test(name) ? 'Gemini 模型' : /^Claude and GPT models$/i.test(name) ? 'Claude 与 GPT 模型' : name;
+  const groupName = (name: string) => /^Gemini Models$/i.test(name)
+    ? 'Gemini 模型'
+    : /^Claude and GPT models$/i.test(name)
+      ? 'Claude 与 GPT 模型'
+      : /^Third-Party Models$/i.test(name)
+        ? '第三方模型'
+        : name;
   const order = (type?: string) => type === 'weekly' ? 0 : type === 'five_hour' ? 1 : 2;
   const windowLabel = (window: QuotaWindowData) => window.bucket + (window.minutes ? ` · ${window.minutes >= 1440 ? window.minutes / 1440 + ' 天' : window.minutes / 60 + ' 小时'}` : '');
+  const renderManagedList = (compactList: boolean) => (
+    <div aria-label="组织管理配额说明" className={compactList ? 'mt-1.5 space-y-1.5 border-t border-border/60 pt-2' : 'space-y-2'}>
+      {(current?.windows || []).map((window, index) => (
+        <div
+          key={`${window.model || window.bucket}-${index}`}
+          title={window.description || window.note || window.bucket}
+          className={compactList ? 'rounded-lg bg-muted/45 px-2.5 py-1.5' : 'rounded-xl border border-border/70 bg-background px-3 py-2'}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-foreground/90">{groupName(window.model || window.bucket)}</span>
+            <span className={window.included === false
+              ? 'shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground'
+              : 'shrink-0 rounded-full bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400'}>
+              {window.bucket}
+            </span>
+          </div>
+          {window.note && <p className="mt-1 text-[11px] leading-4 text-muted-foreground">{window.note}</p>}
+        </div>
+      ))}
+      {!current?.windows.length && (
+        <p role="status" className="rounded-lg bg-muted/45 px-2.5 py-2 text-[11px] leading-4 text-muted-foreground">
+          {current?.reason || '企业/团队共享配额由管理员统一管理，无个人百分比重置窗口。'}
+        </p>
+      )}
+    </div>
+  );
   if (floating) {
     if (uiAppearance.quotaWidgetMode === 'hidden') return null;
     const refresh = () => setRevision(value => value + 1);
@@ -131,7 +193,13 @@ export function AccountQuota({
         className={`${shell} flex h-8 items-center gap-2 overflow-hidden rounded-full pl-3 pr-1.5 font-semibold transition-colors hover:bg-background`}
       >
         <span className="scrollbar-hide flex min-w-0 items-center gap-2.5 overflow-x-auto whitespace-nowrap">
-          {pills.length ? pills.map(pill => {
+          {managed ? (
+            <span className="flex shrink-0 items-center gap-1.5">
+              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+              <span className="text-[10.5px] font-medium text-muted-foreground">Gemini</span>
+              <span className="text-emerald-700 dark:text-emerald-400">{managedBadgeLabel(current?.planType)}</span>
+            </span>
+          ) : pills.length ? pills.map(pill => {
             const tone = quotaTone(pill.percent);
             return <span key={pill.key} className="flex shrink-0 items-center gap-1.5">
               <span className="text-[10.5px] font-medium text-muted-foreground">{pill.label}</span>
@@ -158,7 +226,8 @@ export function AccountQuota({
           <ChevronUp aria-hidden="true" className="h-4 w-4" />
         </button>
       </div>
-      {groups.size > 0 && <div className="mt-1.5 divide-y divide-border/60 border-t border-border/60" aria-label="agy 模型额度分组">
+      {managed && renderManagedList(true)}
+      {!managed && groups.size > 0 && <div className="mt-1.5 divide-y divide-border/60 border-t border-border/60" aria-label="agy 模型额度分组">
         {[...groups].map(([name, windows]) => <section key={name} className="pt-2">
           <h3 className="text-[10.5px] font-medium text-muted-foreground">{groupName(name)}</h3>
           {[...windows].sort((a, b) => order(a.type) - order(b.type)).map((window, index) => <QuotaWindow key={index} compact
@@ -166,10 +235,10 @@ export function AccountQuota({
             remainingPercent={window.remainingPercent} resetsAt={window.resetsAt} />)}
         </section>)}
       </div>}
-      {!groups.size && Boolean(current?.windows.length) && <div className="mt-1.5 divide-y divide-border/60 border-t border-border/60">
+      {!managed && !groups.size && Boolean(current?.windows.length) && <div className="mt-1.5 divide-y divide-border/60 border-t border-border/60">
         {current?.windows.map((window, index) => <QuotaWindow key={`${window.bucket}-${index}`} compact label={windowLabel(window)} remainingPercent={window.remainingPercent} resetsAt={window.resetsAt} />)}
       </div>}
-      {!current?.windows.length && <p role="status" className="mt-2 rounded-lg bg-muted/50 px-2.5 py-2 text-muted-foreground">{current?.reason || (busy ? '正在读取原生额度…' : '请选择账号')}</p>}
+      {!managed && !current?.windows.length && <p role="status" className="mt-2 rounded-lg bg-muted/50 px-2.5 py-2 text-muted-foreground">{current?.reason || (busy ? '正在读取原生额度…' : '请选择账号')}</p>}
       {/* Normalizes the shared buttons to one chip size; flex-auto (content basis) lets a long reset label wrap to its own full-width row. */}
       {hasActions && <div
         data-testid="floating-quota-actions"
@@ -181,8 +250,8 @@ export function AccountQuota({
         {id?.startsWith('claude:') && <ClaudeResetButton accountId={id.slice(7)} revision={revision} onReset={refresh} />}
       </div>}
       {(current?.checkedAt || current?.dashboardUrl) && <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
-        {current?.dashboardUrl && ['https://cursor.com/dashboard?tab=usage', 'https://opencode.ai/console'].includes(current.dashboardUrl)
-          ? <a href={current.dashboardUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline underline-offset-2">查看官方额度 ↗</a>
+        {current?.dashboardUrl && ALLOWED_DASHBOARD_URLS.has(current.dashboardUrl)
+          ? <a href={current.dashboardUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline underline-offset-2">{dashboardLinkLabel(current.dashboardUrl)}</a>
           : <span />}
         {current?.checkedAt && <time dateTime={new Date(current.checkedAt).toISOString()} title={current.source}>更新于 {new Date(current.checkedAt).toLocaleTimeString()}</time>}
       </div>}
@@ -263,7 +332,8 @@ export function AccountQuota({
 
         {!collapsed && (
           <div className="space-y-2.5">
-            {groups.size > 0 && (
+            {managed && renderManagedList(false)}
+            {!managed && groups.size > 0 && (
               <div className="space-y-2.5" aria-label="agy 模型额度分组">
                 {[...groups].map(([name, windows]) => (
                   <section key={name} className="space-y-1.5">
@@ -293,7 +363,7 @@ export function AccountQuota({
               </div>
             )}
 
-            {!groups.size && Boolean(current?.windows.length) && (
+            {!managed && !groups.size && Boolean(current?.windows.length) && (
               <div className={current && current.windows.length > 1 ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-1 gap-2'}>
                 {current?.windows.map((window, index) => (
                   <QuotaWindow
@@ -311,7 +381,7 @@ export function AccountQuota({
               </div>
             )}
 
-            {!current?.windows.length && (
+            {!managed && !current?.windows.length && (
               <p className="rounded-xl bg-muted/40 px-3 py-2 text-xs text-muted-foreground" role="status">
                 {current?.reason || (busy ? '正在读取原生额度…' : '请选择账号')}
               </p>
@@ -325,14 +395,14 @@ export function AccountQuota({
                   </time>
                 ) : <span />}
                 {current?.dashboardUrl &&
-                  ['https://cursor.com/dashboard?tab=usage', 'https://opencode.ai/console'].includes(current.dashboardUrl) && (
+                  ALLOWED_DASHBOARD_URLS.has(current.dashboardUrl) && (
                     <a
                       href={current.dashboardUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="font-medium text-primary underline"
                     >
-                      查看官方额度 ↗
+                      {dashboardLinkLabel(current.dashboardUrl)}
                     </a>
                   )}
               </div>
@@ -357,7 +427,8 @@ export function AccountQuota({
       </div>
     </div>
     {!collapsed && <>
-    {groups.size > 0 && <div className="flex w-full min-w-0 max-w-full snap-x gap-2 overflow-x-auto pb-0.5 sm:gap-3" aria-label="agy 模型额度分组">
+    {managed && <div className="w-full">{renderManagedList(false)}</div>}
+    {!managed && groups.size > 0 && <div className="flex w-full min-w-0 max-w-full snap-x gap-2 overflow-x-auto pb-0.5 sm:gap-3" aria-label="agy 模型额度分组">
       {[...groups].map(([name, windows]) => <section key={name} className="min-w-[17.5rem] flex-1 snap-start space-y-1 sm:min-w-[14rem] sm:space-y-1.5">
         <h3 className="px-0.5 text-[11px] font-medium text-muted-foreground sm:text-xs">{groupName(name)}</h3>
         <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-1">
@@ -367,13 +438,13 @@ export function AccountQuota({
         </div>
       </section>)}
     </div>}
-    {!groups.size && Boolean(current?.windows.length) && <div className="grid w-full min-w-0 grid-cols-2 gap-1.5 sm:gap-2">
+    {!managed && !groups.size && Boolean(current?.windows.length) && <div className="grid w-full min-w-0 grid-cols-2 gap-1.5 sm:gap-2">
       {current?.windows.map((window, index) => <QuotaWindow key={`${window.bucket}-${index}`}
         label={window.bucket + (window.minutes ? ` · ${window.minutes >= 1440 ? window.minutes / 1440 + ' 天' : window.minutes / 60 + ' 小时'}` : '')}
         remainingPercent={window.remainingPercent} resetsAt={window.resetsAt} />)}
     </div>}
-    {!current?.windows.length && <span className="text-muted-foreground" role="status">{current?.reason || (busy ? '正在读取原生额度…' : '请选择账号')}</span>}
-    {current?.dashboardUrl && ['https://cursor.com/dashboard?tab=usage', 'https://opencode.ai/console'].includes(current.dashboardUrl) && <a href={current.dashboardUrl} target="_blank" rel="noopener noreferrer" className="text-primary underline">查看官方额度</a>}
+    {!managed && !current?.windows.length && <span className="text-muted-foreground" role="status">{current?.reason || (busy ? '正在读取原生额度…' : '请选择账号')}</span>}
+    {current?.dashboardUrl && ALLOWED_DASHBOARD_URLS.has(current.dashboardUrl) && <a href={current.dashboardUrl} target="_blank" rel="noopener noreferrer" className="text-primary underline">{dashboardLinkLabel(current.dashboardUrl)}</a>}
     {current?.checkedAt && <time className="text-[10.5px] text-muted-foreground sm:hidden" dateTime={new Date(current.checkedAt).toISOString()} title={current.source}>更新于 {new Date(current.checkedAt).toLocaleTimeString()}</time>}
     </>}
   </div>;
