@@ -374,13 +374,17 @@ export const summarizeMonitorSessionCost = (
   return summarizeMonitorCost([{ model, tokens: session.totals }], pricing);
 };
 
-/** Formats a USD amount for monitor displays: sub-cent amounts stay visible, large ones drop decimals. */
+// Keep the monitor's compact precision while rounding decimal ties consistently.
+const [wholeDollars, dollarsWithCents, fractionalDollars] = [0, 2, 3].map(digits => new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', minimumFractionDigits: digits, maximumFractionDigits: digits,
+}));
+
+/** Format USD amounts for monitor displays, keeping sub-cent usage visible. */
 export const formatMonitorUsd = (value: number | null | undefined): string => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '$0.00';
   if (value < 0.01) return '<$0.01';
-  if (value < 10) return `$${value.toFixed(value < 1 ? 3 : 2)}`;
-  if (value < 1000) return `$${value.toFixed(2)}`;
-  return `$${Math.round(value).toLocaleString('en-US')}`;
+  const formatter = value < 1 ? fractionalDollars : value < 1000 ? dollarsWithCents : wholeDollars;
+  return formatter.format(value);
 };
 
 /**

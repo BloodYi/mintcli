@@ -179,3 +179,11 @@ To regenerate the offline price snapshot, download the catalog and run from the 
 ```sh
 npx tsx --tsconfig server/tsconfig.json scripts/token-monitor-pricing-snapshot.ts /path/to/model_prices_and_context_window.json <40-char litellm commit>
 ```
+
+### Adapter 1.30.0 · upstream 0.111.0
+
+Regenerated the session-detail bundle from tag `v0.111.0` (`b260a6546c6abc75343c4a231e85f17b01216620`). Five bundled inputs changed, covering source registration, scan paths, Antigravity ACP and Orca directories, and OpenCode metadata caching. MintCLI continues to read indexed Codex and Claude history and native AGY sessions. The bundled path and cache helpers do not enable new indexed providers.
+
+Monitor USD amounts now use cached decimal formatters for consistent rounding across chat, history and model totals. The existing sub-cent indicator, three decimals below one dollar and compact whole dollars from $1,000 are preserved. Pricing, per-turn model evidence, token rates, archive handling, AGY snapshots and separate translation monitoring are unchanged.
+
+Desktop tray, quota presentation and updater changes, native Tokscale 4.26.1 scanning and watcher optimizations, and CLI/Hub pairing and synchronization changes remain outside the web adapter.

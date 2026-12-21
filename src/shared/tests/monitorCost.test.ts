@@ -77,6 +77,8 @@ describe('monitor cost helpers', () => {
     expect(formatMonitorUsd(0)).toBe('$0.00');
     expect(formatMonitorUsd(0.004)).toBe('<$0.01');
     expect(formatMonitorUsd(0.1234)).toBe('$0.123');
+    expect(formatMonitorUsd(1.005)).toBe('$1.01');
+    expect(formatMonitorUsd(0.1235)).toBe('$0.124');
     expect(formatMonitorUsd(12.345)).toBe('$12.35');
     expect(formatMonitorUsd(12345.6)).toBe('$12,346');
     const text = describeMonitorCost({ input: 1, output: 2, cacheRead: 0.5, cacheWrite: 0.25, total: 3.75 }, opus);

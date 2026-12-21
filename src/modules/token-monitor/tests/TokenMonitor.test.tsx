@@ -145,7 +145,7 @@ it('shows the reminder dot only for releases that change or may change the bundl
 
 it('shows prompt cache-hit ratio for Codex and Claude sessions only when cache activity is reported', async () => {
   vi.mocked(api.tokenMonitor.updates).mockResolvedValue(Response.json({
-    status: 'ok', updateAvailable: false, installedVersion: '0.110.0', latestVersion: '0.110.0',
+    status: 'ok', updateAvailable: false, installedVersion: '0.111.0', latestVersion: '0.111.0',
     url: 'https://github.com/Javis603/token-monitor/releases/latest',
   }));
   vi.mocked(api.tokenMonitor.snapshot).mockImplementation(async id => Response.json({
@@ -156,7 +156,7 @@ it('shows prompt cache-hit ratio for Codex and Claude sessions only when cache a
   render(<TokenMonitorProvider sessionId="cached"><MonitorButton /></TokenMonitorProvider>);
   fireEvent.click(screen.getByRole('button', { name: '开关监控窗口' }));
   expect(await screen.findByText(/输入中缓存读取占比：75%/)).toBeTruthy();
-  expect(screen.getByText(/mintcli 适配版 v1\.29\.0/)).toBeTruthy();
+  expect(screen.getByText(/mintcli 适配版 v1\.30\.0/)).toBeTruthy();
   cleanup();
 
   render(<TokenMonitorProvider sessionId="uncached"><MonitorButton /></TokenMonitorProvider>);

@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/Javis603/token-monitor",
-  "version": "0.110.0",
-  "commit": "3a328036ffe32c01ca8d09579b058ad5d0acc9b6",
+  "version": "0.111.0",
+  "commit": "b260a6546c6abc75343c4a231e85f17b01216620",
   "entry": "src/shared/sessionDetail.js",
   "license": "MIT",
   "build": "esbuild --bundle --platform=node --format=cjs --packages=external --minify",
