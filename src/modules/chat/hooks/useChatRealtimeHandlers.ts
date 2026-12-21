@@ -25,8 +25,6 @@ type UseChatRealtimeHandlersArgs = {
   setTokenBudget: (budget: Record<string, unknown> | null) => void;
   pendingPermissionRequests: PendingPermissionRequest[];
   setPendingPermissionRequests: Dispatch<SetStateAction<PendingPermissionRequest[]>>;
-  streamTimerRef: MutableRefObject<number | null>;
-  accumulatedStreamRef: MutableRefObject<string>;
   /**
    * Highest live `seq` observed per session. Essential for reconnect catch-up:
    * `chat.subscribe` sends this value as `lastSeq` so the server replays only
@@ -68,8 +66,6 @@ export function useChatRealtimeHandlers({
   setTokenBudget,
   pendingPermissionRequests,
   setPendingPermissionRequests,
-  streamTimerRef,
-  accumulatedStreamRef,
   lastSeqRef,
   statusCheckSentAtRef,
   onSessionProcessing,
@@ -118,6 +114,13 @@ export function useChatRealtimeHandlers({
       // Record replay progress for every sequenced live event.
       if (sid && typeof msg.seq === 'number') {
         const known = lastSeqRef.current.get(sid);
+        // Overlapping subscriptions can replay deltas already rendered locally.
+        if (msg.runId && known?.runId === msg.runId && msg.seq <= known.seq) return;
+        // A disconnect can hide the previous stream_end and complete frames.
+        // Close only this session's partial row before accepting the next run.
+        if (known?.runId && msg.runId && known.runId !== msg.runId) {
+          sessionStore.finalizeStreaming(sid);
+        }
         if (!known || known.runId !== msg.runId || msg.seq > known.seq) {
           lastSeqRef.current.set(sid, { runId: msg.runId, seq: msg.seq });
         }
@@ -133,6 +136,7 @@ export function useChatRealtimeHandlers({
           // session drops the superseded turns before the replacement streams
           // in, so a second tab does not end up showing the question twice.
           if (sid && typeof msg.anchorId === 'string') {
+            sessionStore.flushStreams();
             sessionStore.truncateAt(sid, msg.anchorId);
           }
           return;
@@ -246,36 +250,14 @@ export function useChatRealtimeHandlers({
 
       // --- Streaming: buffer for performance ---
       if (msg.kind === 'stream_delta') {
-        const text = (msg.content as string) || '';
-        if (!text) return;
-        accumulatedStreamRef.current += text;
-        if (!streamTimerRef.current) {
-          streamTimerRef.current = window.setTimeout(() => {
-            streamTimerRef.current = null;
-            if (sid) {
-              sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
-            }
-          }, 100);
-        }
-        // Also route to store for non-active sessions
-        if (sid && sid !== activeViewSessionId) {
-          sessionStore.appendRealtime(sid, msg as unknown as NormalizedMessage);
+        if (sid && typeof msg.content === 'string' && msg.content) {
+          sessionStore.queueStreamDelta(sid, msg.content, (msg.provider as LLMProvider) || provider);
         }
         return;
       }
 
       if (msg.kind === 'stream_end') {
-        if (streamTimerRef.current) {
-          clearTimeout(streamTimerRef.current);
-          streamTimerRef.current = null;
-        }
-        if (sid) {
-          if (accumulatedStreamRef.current) {
-            sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
-          }
-          sessionStore.finalizeStreaming(sid);
-        }
-        accumulatedStreamRef.current = '';
+        if (sid) sessionStore.finalizeStreaming(sid);
         return;
       }
 
@@ -296,16 +278,7 @@ export function useChatRealtimeHandlers({
         case 'complete': {
           // Older servers restart their sequence at the next turn without naming the run.
           if (sid && !msg.runId) lastSeqRef.current.delete(sid);
-          // Flush any remaining streaming state
-          if (streamTimerRef.current) {
-            clearTimeout(streamTimerRef.current);
-            streamTimerRef.current = null;
-          }
-          if (sid && accumulatedStreamRef.current) {
-            sessionStore.updateStreaming(sid, accumulatedStreamRef.current, provider);
-            sessionStore.finalizeStreaming(sid);
-          }
-          accumulatedStreamRef.current = '';
+          if (sid) sessionStore.finalizeStreaming(sid);
 
           // When a turn-based provider hands off straight into a queued follow-up,
           // keep the session in its active thinking state without flashing idle or
@@ -462,8 +435,6 @@ export function useChatRealtimeHandlers({
     setTokenBudget,
     pendingPermissionRequests,
     setPendingPermissionRequests,
-    streamTimerRef,
-    accumulatedStreamRef,
     lastSeqRef,
     statusCheckSentAtRef,
     onSessionProcessing,

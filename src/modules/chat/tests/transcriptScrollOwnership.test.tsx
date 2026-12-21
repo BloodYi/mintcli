@@ -173,6 +173,22 @@ describe('deferred scroll-to-bottom', () => {
     );
   });
 
+  it('pins a replaced tail before paint even when the message count stays fixed', async () => {
+    const messages = new Map([[SESSION_A, [buildMessage(0, '2026-01-01T00:00:00.000Z')]]]);
+    const session = { id: SESSION_A } as ProjectSession;
+    const { result, rerender } = await renderChatSessionState({ session, store: createStore(messages) });
+    const container = createContainer(5000, 500);
+    (result.current.scrollContainerRef as { current: HTMLDivElement | null }).current = container.element;
+    messages.set(SESSION_A, [buildMessage(1, '2026-01-01T00:00:01.000Z')]);
+    rerender({ session });
+    expect(container.writes).toContain(container.scrollHeight);
+    act(() => result.current.setIsUserScrolledUp(true));
+    container.writes.length = 0;
+    messages.set(SESSION_A, [buildMessage(2, '2026-01-01T00:00:02.000Z')]);
+    rerender({ session });
+    expect(container.writes).toEqual([]);
+  });
+
   it('still sticks to the bottom when the user has not scrolled away', async () => {
     const messages = new Map<string, NormalizedMessage[]>([
       [SESSION_A, [buildMessage(0, '2026-01-01T00:00:00.000Z')]],

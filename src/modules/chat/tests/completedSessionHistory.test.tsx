@@ -29,13 +29,14 @@ const page = (count: number) => Response.json({
   },
 });
 
-function openSession() {
+function openSession(running = new Map<string, { startedAt: number; statusText: null; canInterrupt: boolean }>()) {
   const resetStreamingState = vi.fn();
   return renderHook(({ id, update }) => useChatSessionState({
     isActive: true,
     selectedProject: project,
     selectedSession: { id } as ProjectSession,
     sessionStore: useSessionStore(),
+    processingSessions: running,
     externalMessageUpdate: update,
     ws: null,
     sendMessage: vi.fn(),
@@ -236,4 +237,22 @@ it('reopens expanded history and reveals cached rows before fetching older pages
   await act(async () => { await result.current.handleScroll(); });
   expect(result.current.visibleMessages).toHaveLength(120);
   expect(history).toHaveBeenCalledTimes(2);
+});
+
+it('rechecks the visible conversation once after the run becomes idle without a completion frame', async () => {
+  vi.useFakeTimers();
+  try {
+    const running = new Map([['a', { startedAt: Date.now(), statusText: null, canInterrupt: true }]]);
+    history.mockImplementation(async () => page(100));
+    const { rerender } = openSession(running);
+    await act(async () => {});
+    const before = history.mock.calls.length;
+    running.clear();
+    await act(async () => rerender({ id: 'a', update: 7 }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(history.mock.calls.length).toBe(before + 1);
+    expect(history.mock.calls[before][0]).toBe('a');
+  } finally {
+    vi.useRealTimers();
+  }
 });

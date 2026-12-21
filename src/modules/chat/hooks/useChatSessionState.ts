@@ -927,6 +927,19 @@ export function useChatSessionState({
     void refreshCoordinatorRef.current?.flushPending(activeSessionId);
   }, [activeSessionId, isActive, sessionStore]);
 
+  // A completion can race the history index or arrive only as an idle status.
+  // Remember the running session so navigation never schedules a different chat.
+  const runningSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    const finished = activeSessionId && runningSessionRef.current === activeSessionId && !isProcessing;
+    runningSessionRef.current = isProcessing && isActive ? activeSessionId : null;
+    if (!finished || !isActive) return;
+    const timer = window.setTimeout(() => {
+      void requestLatestMessages(activeSessionId);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [activeSessionId, isActive, isProcessing, requestLatestMessages]);
+
   // The sidebar counter survives navigation. A previously handled update
   // must not queue another tail refresh on every session object replacement.
   const handledExternalUpdateRef = useRef(externalMessageUpdate);
@@ -1147,6 +1160,14 @@ export function useChatSessionState({
   const streamingTailLength = lastChatMessage?.isStreaming
     ? String(lastChatMessage.content || '').length
     : 0;
+
+  // Follow a replaced tail before the browser can turn layout changes into
+  // a scroll event. The row count can stay constant during history sync.
+  useLayoutEffect(() => {
+    if (!isActive || !lastChatMessage || isUserScrolledUp || isLoadingMoreMessages) return;
+    if (paginationRef.current || pendingScrollRestoreRef.current || searchScrollActiveRef.current) return;
+    scrollToBottom();
+  }, [isActive, lastChatMessage, isUserScrolledUp, isLoadingMoreMessages, scrollToBottom]);
 
   useEffect(() => {
     if (!isActive) return;

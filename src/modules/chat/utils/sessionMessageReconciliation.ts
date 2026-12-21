@@ -119,26 +119,37 @@ export function removeOptimisticUserEchoes(
   if (localIds.size === 0) return realtimeMessages;
   // Reserve exact acknowledgements before matching legacy rows by fingerprint,
   // so earlier echoes with identical content cannot claim another send's row.
-  const acknowledgedIds = new Set<string>();
+  const acknowledgements = new Map<string, NormalizedMessage>();
   for (const message of serverMessages) {
     if (message.kind === 'text' && message.role === 'user' && localIds.has(`local_${message.id}`)) {
-      acknowledgedIds.add(message.id);
+      acknowledgements.set(`local_${message.id}`, message);
       claimedServerIds.add(message.id);
     }
   }
 
-  return realtimeMessages.filter((message) => {
-    if (!message.id.startsWith('local_')) {
-      return true;
+  // History may contain the saved prompt before its reply. A local stream
+  // on a slow clock still belongs after that prompt, even on a partial read.
+  let savedPrompt: NormalizedMessage | undefined;
+  const retained: NormalizedMessage[] = [];
+  for (const message of realtimeMessages) {
+    if (message.kind === 'text' && message.role === 'user') {
+      savedPrompt = undefined;
+      if (message.id.startsWith('local_')) {
+        savedPrompt = acknowledgements.get(message.id)
+          ?? findServerEchoForLocalUser(message, serverMessages, claimedServerIds) ?? undefined;
+        if (savedPrompt) {
+          claimedServerIds.add(savedPrompt.id);
+          continue;
+        }
+      }
     }
-    if (acknowledgedIds.has(message.id.slice('local_'.length))) return false;
-
-    const serverEcho = findServerEchoForLocalUser(message, serverMessages, claimedServerIds);
-    if (!serverEcho) {
-      return true;
+    const localStream = message.kind === 'stream_delta'
+      || (message.kind === 'text' && message.role === 'assistant' && message.id.startsWith('text_'));
+    if (savedPrompt && localStream && Date.parse(message.timestamp) < Date.parse(savedPrompt.timestamp)) {
+      retained.push({ ...message, timestamp: savedPrompt.timestamp });
+    } else {
+      retained.push(message);
     }
-
-    claimedServerIds.add(serverEcho.id);
-    return false;
-  });
+  }
+  return retained;
 }

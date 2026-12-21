@@ -18,6 +18,7 @@ import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 const renderHandlers = () => {
   let listener: ((event: ServerEvent) => void) | null = null;
   const budgets: Array<Record<string, unknown> | null> = [];
+  const finalized: string[] = [];
   const lastSeqRef = { current: new Map<string, ChatReplayCursor>() };
 
   renderHook(() => useChatRealtimeHandlers({
@@ -32,16 +33,16 @@ const renderHandlers = () => {
     setTokenBudget: (budget) => budgets.push(budget),
     pendingPermissionRequests: [],
     setPendingPermissionRequests: () => {},
-    streamTimerRef: { current: null },
-    accumulatedStreamRef: { current: '' },
     lastSeqRef,
     statusCheckSentAtRef: { current: new Map() },
     requestLatestMessages: async () => {},
-    sessionStore: {} as SessionStore,
+    sessionStore: {
+      finalizeStreaming: (id: string) => { finalized.push(id); },
+    } as SessionStore,
   }));
 
   const dispatch = (event: ServerEvent) => listener?.(event);
-  return { budgets, dispatch, lastSeqRef };
+  return { budgets, dispatch, lastSeqRef, finalized };
 };
 
 const budgetEvent = (sessionId: string): ServerEvent => ({
@@ -69,8 +70,18 @@ test('ignores token budgets from other running sessions', () => {
 });
 
 test('a new run starts its own replay cursor in the same conversation', () => {
-  const { dispatch, lastSeqRef } = renderHandlers();
+  const { dispatch, lastSeqRef, finalized } = renderHandlers();
   dispatch({ ...budgetEvent('viewed-session'), runId: 'first-run', seq: 20 });
   dispatch({ ...budgetEvent('viewed-session'), runId: 'second-run', seq: 1 });
+  assert.deepEqual(finalized, ['viewed-session']);
   assert.deepEqual(lastSeqRef.current.get('viewed-session'), { runId: 'second-run', seq: 1 });
+});
+
+test('overlapping replay delivers a sequenced event once per run', () => {
+  const { dispatch, budgets } = renderHandlers();
+  const message = { ...budgetEvent('viewed-session'), runId: 'run', seq: 1 };
+  dispatch(message);
+  dispatch(message);
+  dispatch({ ...message, runId: 'next' });
+  assert.equal(budgets.length, 2);
 });

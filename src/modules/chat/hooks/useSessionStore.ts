@@ -7,7 +7,7 @@
  * No localStorage for messages. Backend JSONL is the source of truth.
  */
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
 import { CHAT_TRANSPORT_RESUMED } from '@/shared/constants';
@@ -162,6 +162,13 @@ function readMessageTime(m: NormalizedMessage): number | null {
   return Number.isFinite(time) ? time : null;
 }
 
+// A browser-generated row follows the rows already on screen even if the
+// device clock trails the provider. Keep provider timestamps untouched.
+function afterVisibleTail(timestamp: string, previous?: NormalizedMessage): string {
+  if (!previous) return timestamp;
+  return Date.parse(timestamp) < Date.parse(previous.timestamp) ? previous.timestamp : timestamp;
+}
+
 function compareMessagesChronologically(a: NormalizedMessage, b: NormalizedMessage): number {
   const timeA = readMessageTime(a) ?? 0;
   const timeB = readMessageTime(b) ?? 0;
@@ -310,6 +317,16 @@ function dedupeAdjacentAssistantEchoes(merged: NormalizedMessage[]): NormalizedM
   return out ?? merged;
 }
 
+// History can capture a step mid-stream. Keep newer live text in that
+// same position until persistence catches up, even across a tail refresh.
+function preferLiveSnapshot(saved: NormalizedMessage, live: NormalizedMessage): boolean {
+  if (!saved.isStreaming || saved.kind !== live.kind) return false;
+  if (live.kind !== 'thinking' && !(live.kind === 'text' && live.role === 'assistant')) return false;
+  const previous = saved.content ?? '';
+  const next = live.content ?? '';
+  return !live.isStreaming || (next.length > previous.length && next.startsWith(previous));
+}
+
 /**
  * After a server refresh, drop only the realtime rows the persisted transcript
  * already owns. Anything not yet on disk (common right after `complete`, while
@@ -324,19 +341,18 @@ function pruneRealtimeSupersededByServer(
     return realtimeMessages;
   }
 
-  const serverIds = new Set(serverMessages.map((message) => message.id));
+  const savedById = new Map(serverMessages.map(message => [message.id, message]));
   const reconciledRealtimeMessages = removeOptimisticUserEchoes(serverMessages, realtimeMessages);
 
   // All assistant rows in this reconciliation share the same turn order.
   let chronologicalMessages: NormalizedMessage[] | undefined;
   return reconciledRealtimeMessages.filter((message) => {
-    if (serverIds.has(message.id)) {
-      return false;
-    }
+    const saved = savedById.get(message.id);
+    if (saved) return preferLiveSnapshot(saved, message);
 
     if (message.kind === 'stream_delta' || message.id === `__streaming_${message.sessionId}`
       || (message.kind === 'text' && message.role === 'assistant')) {
-      chronologicalMessages ??= [...serverMessages, ...realtimeMessages].sort(compareMessagesChronologically);
+      chronologicalMessages ??= [...serverMessages, ...reconciledRealtimeMessages].sort(compareMessagesChronologically);
       return !isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, chronologicalMessages);
     }
 
@@ -362,18 +378,19 @@ function computeMerged(server: NormalizedMessage[], realtime: NormalizedMessage[
     return dedupeAdjacentAssistantEchoes(realtime);
   }
 
-  const serverIds = new Set(server.map((message) => message.id));
-  const reconciledRealtime = removeOptimisticUserEchoes(server, realtime);
-  const extra = reconciledRealtime.filter((message) => {
-    if (serverIds.has(message.id)) {
-      return false;
+  const savedIndex = new Map(server.map((message, index) => [message.id, index]));
+  let visible = server;
+  const extra = removeOptimisticUserEchoes(server, realtime).filter(message => {
+    const index = savedIndex.get(message.id);
+    if (index === undefined) return true;
+    if (preferLiveSnapshot(server[index], message)) {
+      if (visible === server) visible = server.slice();
+      visible[index] = message;
     }
-    return true;
+    return false;
   });
 
-  if (extra.length === 0) {
-    return dedupeAdjacentAssistantEchoes(server);
-  }
+  if (extra.length === 0) return dedupeAdjacentAssistantEchoes(visible);
 
   // Interleave by timestamp so live rows stay with their turn instead of
   // piling up at the bottom after every refresh. Sorting is stable and the
@@ -384,7 +401,7 @@ function computeMerged(server: NormalizedMessage[], realtime: NormalizedMessage[
     0,
   );
   return dedupeAdjacentAssistantEchoes(
-    [...server, ...extra].sort(
+    [...visible, ...extra].sort(
       (a, b) => readSortTime(a, newestServerTime) - readSortTime(b, newestServerTime),
     ),
   );
@@ -796,6 +813,10 @@ export function useSessionStore() {
     const existingIndex = slot.realtimeMessages.findIndex((message) => message.id === normalizedMessage.id
       || (isConfirmedAgyUser && message.id === `local_${normalizedMessage.id}`));
     if (isOptimisticUser) {
+      normalizedMessage = {
+        ...normalizedMessage,
+        timestamp: afterVisibleTail(normalizedMessage.timestamp, slot.merged[slot.merged.length - 1]),
+      };
       const confirmedId = normalizedMessage.id.slice('local_'.length);
       // A new chat can defer the optimistic insert until after the live or saved acknowledgement.
       if (slot.realtimeMessages.some((message) => message.id === confirmedId)
@@ -887,7 +908,7 @@ export function useSessionStore() {
     const msg: NormalizedMessage = {
       id: streamId,
       sessionId,
-      timestamp: idx >= 0 ? slot.realtimeMessages[idx].timestamp : new Date().toISOString(),
+      timestamp: idx >= 0 ? slot.realtimeMessages[idx].timestamp : afterVisibleTail(new Date().toISOString(), slot.merged[slot.merged.length - 1]),
       provider: msgProvider,
       kind: 'stream_delta',
       content: accumulatedText,
@@ -902,11 +923,46 @@ export function useSessionStore() {
     notify(sessionId);
   }, [getSlot, notify]);
 
+  // Buffer only unpainted deltas. Navigation flushes them without ending a run.
+  const pendingStreams = useRef(new Map<string, { text: string; provider: LLMProvider; timer: number }>());
+  useEffect(() => {
+    const pending = pendingStreams.current;
+    return () => {
+      for (const stream of pending.values()) window.clearTimeout(stream.timer);
+      pending.clear();
+    };
+  }, []);
+
+  const flushStream = useCallback((sessionId: string) => {
+    const stream = pendingStreams.current.get(sessionId);
+    if (!stream) return;
+    window.clearTimeout(stream.timer);
+    pendingStreams.current.delete(sessionId);
+    const previous = getSlot(sessionId).realtimeMessages.find(row => row.id === `__streaming_${sessionId}`);
+    updateStreaming(sessionId, (previous?.content ?? '') + stream.text, stream.provider);
+  }, [getSlot, updateStreaming]);
+
+  const flushStreams = useCallback(() => {
+    for (const sessionId of pendingStreams.current.keys()) flushStream(sessionId);
+  }, [flushStream]);
+
+  const queueStreamDelta = useCallback((sessionId: string, text: string, provider: LLMProvider) => {
+    const pending = pendingStreams.current.get(sessionId);
+    if (pending) {
+      pending.text += text;
+      return;
+    }
+    pendingStreams.current.set(sessionId, {
+      text, provider, timer: window.setTimeout(() => flushStream(sessionId), 100),
+    });
+  }, [flushStream]);
+
   /**
    * Finalize streaming: convert the streaming message to a regular text message.
    * The well-known streaming ID is replaced with a unique text message ID.
    */
   const finalizeStreaming = useCallback((sessionId: string) => {
+    flushStream(sessionId);
     const slot = storeRef.current.get(sessionId);
     if (!slot) return;
     const streamId = `__streaming_${sessionId}`;
@@ -923,7 +979,7 @@ export function useSessionStore() {
       recomputeMergedIfNeeded(slot);
       notify(sessionId);
     }
-  }, [notify]);
+  }, [flushStream, notify]);
 
   /**
    * Get merged messages for a session (for rendering).
@@ -994,12 +1050,14 @@ export function useSessionStore() {
     setActiveSession,
     isStale,
     updateStreaming,
+    queueStreamDelta,
+    flushStreams,
     finalizeStreaming,
     getMessages,
     getSessionSlot,
   }), [
     fetchFromServer, resetAndFetchFromServer, fetchMore, appendRealtime, truncateAt, refreshLatestFromServer,
-    setActiveSession, isStale, updateStreaming, finalizeStreaming,
+    setActiveSession, isStale, updateStreaming, queueStreamDelta, flushStreams, finalizeStreaming,
     getMessages, getSessionSlot,
   ]);
 }

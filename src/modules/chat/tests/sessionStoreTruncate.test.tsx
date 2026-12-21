@@ -340,3 +340,74 @@ it('retires the Codex echo on session re-entry when the client clock runs ahead'
   assert.deepEqual(result.current.getMessages('session-1').map(m => m.id), messages.map(m => m.id));
   assert.deepEqual(result.current.getSessionSlot('session-1')?.realtimeMessages, []);
 });
+
+it('keeps partial replies separate through navigation and background completion', async () => {
+  const { result } = await loadedStore();
+  const store = result.current;
+  act(() => {
+    store.queueStreamDelta('a', 'first', 'claude');
+    store.queueStreamDelta('b', 'other', 'codex');
+    store.flushStreams();
+    store.queueStreamDelta('a', ' reply', 'claude');
+    store.finalizeStreaming('b');
+    store.finalizeStreaming('a');
+  });
+  assert.deepEqual(store.getMessages('a').map(row => row.content), ['first reply']);
+  assert.deepEqual(store.getMessages('b').map(row => row.content), ['other']);
+  assert.equal(store.getMessages('b')[0].provider, 'codex');
+  assert.equal(store.getMessages('a')[0].kind, 'text');
+});
+
+it('keeps new text visible when history contains an older snapshot of the same step', async () => {
+  const { result } = await loadedStore();
+  const store = result.current;
+  const partial = { ...row('5', 'Hel'), isStreaming: true, provider: 'antigravity' as const };
+  const loadSnapshot = async (message: NormalizedMessage) => {
+    sessionMessages.mockResolvedValueOnce({
+      ok: true, json: async () => ({ data: { messages: [...HISTORY, message], total: 5, hasMore: false } }),
+    });
+    await act(async () => { await store.fetchFromServer('session-1'); });
+  };
+  await loadSnapshot(partial);
+  act(() => store.appendRealtime('session-1', { ...partial, content: 'Hello' }));
+  assert.equal(store.getMessages('session-1').at(-1)?.content, 'Hello');
+  const final = { ...partial, content: 'Hello world', isStreaming: false };
+  act(() => store.appendRealtime('session-1', final));
+  await loadSnapshot(partial);
+  assert.deepEqual(store.getMessages('session-1'), [...HISTORY, final]);
+  await loadSnapshot(final);
+  assert.equal(store.getSessionSlot('session-1')?.realtimeMessages.length, 0);
+});
+
+it('keeps a slow-clock send and its stream after history through stale and fresh reads', async () => {
+  const { result } = await loadedStore();
+  const store = result.current;
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2025-12-31T23:59:00Z'));
+    act(() => {
+      store.appendRealtime('session-1', {
+        ...row('5', 'next', 'turn'), id: 'local_next', provider: 'codex',
+        transcriptAnchorId: undefined, timestamp: new Date().toISOString(),
+      });
+      store.queueStreamDelta('session-1', 'reply', 'codex');
+      store.flushStreams();
+    });
+    const tail = () => store.getMessages('session-1').slice(-2).map(m => m.content);
+    assert.deepEqual(tail(), ['next', 'reply']);
+    act(() => store.finalizeStreaming('session-1'));
+    await act(async () => { await store.refreshLatestFromServer('session-1'); });
+    assert.deepEqual(tail(), ['next', 'reply']);
+    const messages = [...HISTORY, row('5', 'next', 'turn'), row('6', 'reply')];
+    for (const page of [messages.slice(0, -1), messages]) {
+      sessionMessages.mockResolvedValueOnce(Response.json({
+        data: { messages: page, total: page.length, hasMore: false },
+      }));
+      await act(async () => { await store.refreshLatestFromServer('session-1'); });
+      assert.deepEqual(tail(), ['next', 'reply']);
+    }
+    assert.deepEqual(store.getMessages('session-1'), messages);
+  } finally {
+    vi.useRealTimers();
+  }
+});
