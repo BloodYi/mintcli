@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -43,6 +44,17 @@ import type {
  * Environment variables must be loaded before this module is evaluated.
  */
 export const IS_PLATFORM = process.env.VITE_IS_PLATFORM === 'true';
+
+// ---------------------------
+//----------------- PROVIDER TURN SETTINGS ------------
+/**
+ * How old the model list may be that a turn checks its model and effort with.
+ *
+ * The turn's CLI cannot start before that check, and a current list takes a
+ * request to the account's server or a second CLI. Pickers still ask for a
+ * current one. Used by the provider runtime service and the Codex runtime.
+ */
+export const TURN_MODEL_LIST_AGE_MS = 60 * 60_000;
 
 // ---------------------------
 //----------------- NORMALIZED MESSAGE HELPER INPUT TYPES ------------
@@ -1326,6 +1338,32 @@ export async function findFilesRecursivelyCreatedAfter(
 }
 
 /**
+ * Finds one file by the end of its name, at most `depth` folders below
+ * `directory`. Folders are searched newest name first, because Codex files its
+ * transcripts by date. Returns null when nothing matches or can be read.
+ *
+ * Used by the Codex history reader for the transcripts of sub-agents and forks,
+ * and by the sessions watcher for a conversation that has only just begun.
+ */
+export async function findFileWithSuffix(directory: string, suffix: string, depth: number): Promise<string | null> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  const file = entries.find((entry) => !entry.isDirectory() && entry.name.endsWith(suffix));
+  if (file || depth <= 0) {
+    return file ? path.join(directory, file.name) : null;
+  }
+
+  const folders = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort().reverse();
+  for (const folder of folders) {
+    const match = await findFileWithSuffix(path.join(directory, folder), suffix, depth - 1);
+    if (match) {
+      return match;
+    }
+  }
+
+  return null;
+}
+
+/**
  * Reads file creation/update timestamps and maps them to DB-friendly ISO strings.
  *
  * Session indexers use this to persist `created_at` and `updated_at` metadata
@@ -1565,37 +1603,46 @@ function parseCliVersion(output: string): string | null {
 
 /**
  * Runs `<command> --version` and reports whether the CLI is there and which
- * version it is.
+ * version it is. Never rejects.
  *
- * cross-spawn's sync form does not throw for a command it cannot start; it
- * returns `{ error }` (ENOENT, EACCES, ...). Checks that only caught
- * exceptions therefore reported a missing CLI as installed. Any such error now
- * means "not installed", except ETIMEDOUT: that `--version` did start and was
- * only slow, so the CLI counts as installed with an unknown version.
+ * A command that cannot be started (ENOENT, EACCES, ...) means "not
+ * installed". One that started but has not answered after 5 s is stopped and
+ * counts as installed with an unknown version.
  *
- * Synchronous on purpose: provider status checks already ran `--version` this
- * way, and the 5 s timeout bounds the wait. Used by every provider's auth
- * status (`installed` and `installedVersion`) and by the providers module's
- * CLI update service (the version before and after an update).
+ * Asynchronous because OpenCode and cursor-agent need up to a second to print
+ * their version, and a synchronous wait stops every chat stream meanwhile.
+ * Used by every provider's auth status (`installed` and `installedVersion`)
+ * and by the providers module's CLI update service (the version before and
+ * after an update).
  */
-export function probeCliVersion(command: string, args: string[] = ['--version']): CliVersionProbe {
-  const result = spawn.sync(command, args, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: 5000,
-    windowsHide: true,
+export function probeCliVersion(command: string, args: string[] = ['--version']): Promise<CliVersionProbe> {
+  return new Promise((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    } catch {
+      // Most start errors arrive as an `error` event; a few (out of memory) are thrown.
+      resolve({ installed: false, exitCode: null, version: null });
+      return;
+    }
+
+    let output = '';
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => { output += chunk; });
+
+    const timeout = setTimeout(() => {
+      resolve({ installed: true, exitCode: null, version: null });
+      child.kill();
+      child.stdout?.destroy();
+    }, 5000);
+    child.once('error', () => {
+      clearTimeout(timeout);
+      resolve({ installed: false, exitCode: null, version: null });
+    });
+    child.once('close', (exitCode) => {
+      clearTimeout(timeout);
+      resolve({ installed: true, exitCode, version: exitCode === 0 ? parseCliVersion(output) : null });
+    });
   });
-
-  if (result.error) {
-    const timedOut = (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
-    return { installed: timedOut, exitCode: null, version: null };
-  }
-
-  return {
-    installed: true,
-    exitCode: result.status,
-    version: result.status === 0 ? parseCliVersion(String(result.stdout ?? '')) : null,
-  };
 }
 
 // ---------------------------

@@ -183,6 +183,8 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
   // Codex timing & turn-scoped response attribution state.
   const codexTiming = createCodexTimingTracker();
   let currentCodexReportedModel: string | null = null;
+  // Set only by the HTTP capture of a response in the current request.
+  let currentCodexServiceTier: string | null = null;
   let currentCodexReplyEvidence: ReplyModelEvidence | null = null;
   let pendingUnlabeledCodexTurn: MonitorTimedUsageEvent | null = null;
   let pendingCodexTools: string[] = [];
@@ -214,6 +216,9 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
 
       if (provider === 'codex') {
         codexTiming.observe(String(row.type || ''), row.timestamp, payload, name);
+        if (row.type === 'response_item' && typeof payload.id === 'string') {
+          currentCodexServiceTier = byItem.get(payload.id)?.serviceTier ?? currentCodexServiceTier;
+        }
         if (row.type === 'response_item' && ['function_call', 'custom_tool_call', 'tool_search_call'].includes(String(payload.type || ''))) {
           const toolName = String(payload.name || payload.tool_name || payload.tool || '');
           if (toolName) pendingCodexTools.push(toolName);
@@ -339,6 +344,7 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
               durationMs: finished.durationMs,
               tokensPerSec,
               tools: [...new Set(pendingCodexTools)],
+              ...(currentCodexServiceTier ? { serviceTier: currentCodexServiceTier } : {}),
             };
             timedTurns.push(turnEvent);
             if (currentCodexReplyEvidence && finished.durationMs !== null && tokensPerSec !== null) {
@@ -349,6 +355,7 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
             currentCodexReportedModel = null;
             currentCodexReplyEvidence = null;
           }
+          currentCodexServiceTier = null;
           pendingCodexTools = [];
         }
       }
@@ -423,6 +430,7 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
                 durationMs,
                 tokensPerSec,
                 tools: [...new Set(tools)],
+                ...(u.speed === 'fast' ? { serviceTier: 'fast' } : {}),
               };
               timedTurns.push(turnEvent);
               if (latestEvidence && durationMs !== null && tokensPerSec !== null) {

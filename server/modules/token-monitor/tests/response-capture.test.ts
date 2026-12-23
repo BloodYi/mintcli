@@ -213,3 +213,38 @@ test('output item events retain exact model association when completed payload i
     await rm(path.join(os.homedir(), '.mintcli/token-monitor', sessionId + '.jsonl'), { force: true });
   }
 });
+
+test('the service tier a response reports prices its turn, and a later turn without one stays standard', async () => {
+  const { createTokenMonitorService } = await import('../token-monitor.service.js');
+  const { mkdtemp, writeFile } = await import('node:fs/promises');
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'monitor-tier-'));
+  const sessionId = randomUUID();
+  const upstream = createServer((_req, res) => { res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ object: 'response', id: 'resp', model: 'gpt-9', service_tier: 'priority', output: [{ id: 'msg' }] })); });
+  upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
+  const capture = await startResponseCapture(`http://127.0.0.1:${(upstream.address() as { port: number }).port}`, sessionId);
+  const file = path.join(directory, 'session.jsonl');
+  const usage = (total: number) => ({ input_tokens: total - 10, cached_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0, total_tokens: total });
+  try {
+    await (await fetch(capture.baseUrl + '/responses', { method: 'POST', body: '{}' })).text();
+    const at = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
+    await writeFile(file, [
+      { timestamp: at(0), type: 'turn_context', payload: { model: 'gpt-9' } },
+      { timestamp: at(1), type: 'response_item', payload: { type: 'message', role: 'assistant', id: 'msg', content: [] } },
+      { timestamp: at(1), type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: usage(100), total_token_usage: usage(100) } } },
+      { timestamp: at(2), type: 'response_item', payload: { type: 'message', role: 'assistant', id: 'other', content: [] } },
+      { timestamp: at(2), type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: usage(60), total_token_usage: { ...usage(160), input_tokens: 140, output_tokens: 20 } } } },
+    ].map(row => JSON.stringify(row)).join('\n'));
+    const service = createTokenMonitorService({
+      getSession: () => ({ session_id: sessionId, provider: 'codex', jsonl_path: file, model: 'gpt-9' }) as any,
+      billingTiers: async () => (_model, _prompt, serviceTier) => (serviceTier === 'priority' ? 'priority' : null),
+    });
+    const snapshot = await service.snapshot(sessionId);
+    assert.equal(snapshot.totals.total, 160);
+    assert.deepEqual(snapshot.modelUsage[0].tokens.billing, { priority: { input: 90, output: 10, cacheRead: 0, cacheWrite: 0 } });
+  } finally {
+    await capture.close(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+    await rm(path.join(os.homedir(), '.mintcli/token-monitor', sessionId + '.jsonl'), { force: true });
+  }
+});

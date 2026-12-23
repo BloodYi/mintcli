@@ -229,3 +229,22 @@ test('opsMonitorService validates log identifiers, checks remote HTTP projects, 
     opsMonitorService._resetForTests();
   }
 });
+
+test('a patrol that cannot ask about the nodes does not report them as recovered', async () => {
+  opsMonitorService._resetForTests();
+  opsMonitorService._setExecForTests(async () => ({ stdout: '', stderr: '' }));
+  let reachable = true;
+  opsMonitorService._setFetchForTests((async (input) => {
+    if (!reachable) return new Response('err', { status: 503 });
+    // One node that never reported, so it counts as offline.
+    return Response.json({ status: 'success', data: String(input).endsWith('/api/nodes') ? [{ uuid: 'u-1', name: 'node' }] : [] });
+  }) as typeof fetch);
+  try {
+    const nodeAlerts = async () => (await opsMonitorService.runPatrol()).alerts.filter((alert) => alert.source === 'vps').length;
+    assert.equal(await nodeAlerts(), 1);
+    reachable = false;
+    assert.equal(await nodeAlerts(), 1);
+  } finally {
+    opsMonitorService._resetForTests();
+  }
+});

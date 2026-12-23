@@ -115,7 +115,9 @@ export function useSessionProtection() {
       // Guard against stale `chat_subscribed` idle acks: if a new request
       // started after the subscribe was sent, the idle ack describes the
       // older request and must not clear the newer one.
-      if (opts?.ifStartedBefore !== undefined && existing.startedAt >= opts.ifStartedBefore) {
+      // New chats subscribe immediately after sending, before the run may be
+      // visible. Apply the same startup grace as polling to idle snapshots only.
+      if (opts?.ifStartedBefore !== undefined && existing.startedAt >= opts.ifStartedBefore - LOCAL_ACTIVITY_GRACE_MS) {
         return prev;
       }
 

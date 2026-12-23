@@ -1252,7 +1252,9 @@ export function useChatComposerState({
       submitOptions?: SubmitOptions,
     ) => {
       event.preventDefault();
-      let currentInput = queuedSubmission?.content ?? inputValueRef.current;
+      const submittedScope = draftScopeRef.current;
+      const submittedText = inputValueRef.current;
+      let currentInput = queuedSubmission?.content ?? submittedText;
       const currentAttachments = queuedSubmission?.attachments ?? attachedFiles;
       const previouslyUploadedAttachments = queuedSubmission?.uploadedAttachments ?? [];
       const activeReviewComments = queuedSubmission ? [] : reviewCommentsRef.current;
@@ -1374,8 +1376,9 @@ export function useChatComposerState({
       // via the session gateway. There is no client-visible session-id
       // handoff later — this id stays valid for the conversation's lifetime.
       let targetSessionId = selectedSession?.id || currentSessionId || null;
+      let createdSessionName: string | null | undefined;
       if (!targetSessionId) {
-        let createdSessionName = sessionSummary;
+        createdSessionName = sessionSummary;
         try {
           const response = await api.providers.createSession({
             provider,
@@ -1415,12 +1418,6 @@ export function useChatComposerState({
           });
           return;
         }
-
-        onSessionEstablished?.(targetSessionId, {
-          provider,
-          project: selectedProject,
-          summary: createdSessionName,
-        });
       }
 
       // A new turn replaces the CLI process a session's background work runs
@@ -1468,6 +1465,7 @@ export function useChatComposerState({
         ...(editingAnchorId ? { replacesAnchorId: editingAnchorId } : {}),
       };
 
+      if (composerGeneration.current !== draftGeneration()) return;
       // One message shape for every provider. The backend resolves the
       // provider, project path, and provider-native resume id from the
       // session row; `options` only carries composer-level preferences.
@@ -1487,15 +1485,40 @@ export function useChatComposerState({
       });
       if (accepted === false) return;
 
-      addMessage(userMessage);
-      // Keep the ongoing turn's status when this is a follow-up.
+      // Uploads and session creation can outlive the composer that submitted.
+      // Clear only the sent text, even when another session is now open.
+      const stillOpen = submittedScope === draftScopeRef.current;
+      if (!queuedSubmission && stillOpen && inputValueRef.current === submittedText) {
+        setInput('');
+        inputValueRef.current = '';
+        resetCommandMenuState();
+        setIsTextareaExpanded(false);
+        if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      }
+      if (!queuedSubmission && submittedScope && readDraftText(submittedScope) === submittedText) {
+        writeDraftText(submittedScope, '');
+      }
+      if (stillOpen) {
+        if (createdSessionName !== undefined) {
+          onSessionEstablished?.(targetSessionId, {
+            provider,
+            project: selectedProject,
+            summary: createdSessionName,
+          });
+        }
+        setEditingAnchorId(null);
+        if (attachedFilesRef.current === currentAttachments) clearAttachedFiles();
+        addMessage(userMessage);
+        setIsUserScrolledUp(false);
+        setTimeout(() => scrollToBottom(), 100);
+      }
+      // Mark this request as processing in the per-session activity map (the
+      // single source of truth the indicator derives from). When a turn is
+      // already in flight, keep its live status text intact while continuing.
       onSessionProcessing?.(
         targetSessionId,
         isLoading ? undefined : { statusText: null, canInterrupt: true },
       );
-      setIsUserScrolledUp(false);
-      setTimeout(() => scrollToBottom(), 100);
-      setEditingAnchorId(null);
 
       // Recorded under the (possibly just-allocated) session id, so the first
       // message of a new chat lands in the history of the session the user is
@@ -1504,19 +1527,6 @@ export function useChatComposerState({
       recordSentMessage(currentInput || messageContent, targetSessionId);
       if (activeReviewComments.length > 0 && selectedProject?.projectId) {
         clearReviewComments(selectedProject.projectId);
-      }
-      setInput('');
-      inputValueRef.current = '';
-      resetCommandMenuState();
-      clearAttachedFiles();
-      setIsTextareaExpanded(false);
-
-      if (textareaRef.current) {
-        textareaRef.current.style.height = 'auto';
-      }
-
-      if (draftScopeRef.current) {
-        writeDraftText(draftScopeRef.current, '');
       }
     },
     [
@@ -1529,6 +1539,8 @@ export function useChatComposerState({
       editingAnchorId,
       ensureAttachmentsUploaded,
       executeCommand,
+      fastMode,
+      setInput,
       isLoading,
       onSessionProcessing,
       onSessionEstablished,
@@ -1672,8 +1684,13 @@ export function useChatComposerState({
       return;
     }
 
+    // Save receipts and changes in other chats also notify subscribers. Replaying
+    // unchanged text can overwrite a send or keystroke React has yet to commit.
+    let lastDraft: string | undefined;
     const restoreDraft = () => {
       const savedInput = readDraftText(draftScope);
+      if (savedInput === lastDraft) return;
+      lastDraft = savedInput;
       setInputState((previous) => {
         if (previous.scope === draftScope && previous.value === savedInput) {
           return previous;

@@ -1,5 +1,5 @@
 import { ChevronRight } from 'lucide-react';
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api, readApiJson } from '@/shared/api';
 import type { ReplyModelEvidence, ReplyModelIndex } from '@/shared/types';
@@ -22,25 +22,45 @@ function buildLookup(index: ReplyModelIndex | null): Lookup {
   return { index, ids, times };
 }
 
-/** Used by TokenMonitorProvider to share one metadata poll across every visible reply. */
-export function ReplyModelProvider({ sessionId, children }: { sessionId?: string | null; children: ReactNode }) {
+/** Adds an answer to the index it continues, which is returned as it is when nothing in it changed. */
+function applyAnswer(previous: ReplyModelIndex | null, answer: ReplyModelIndex): ReplyModelIndex {
+  if (!previous) return answer;
+  const from = answer.from ?? 0;
+  if (previous.status === answer.status && previous.models.length === from + answer.models.length
+      && JSON.stringify(previous.models.slice(from)) === JSON.stringify(answer.models)) return previous;
+  return { ...answer, models: [...previous.models.slice(0, from), ...answer.models] };
+}
+
+/**
+ * Used by TokenMonitorProvider to share one metadata poll across every visible reply.
+ * New records only come from a running response, so an idle or hidden page asks less often.
+ */
+export function ReplyModelProvider({ sessionId, responding, children }: { sessionId?: string | null; responding?: boolean; children: ReactNode }) {
   // Keep the index tied to its session so late reads never label another conversation.
   const [index, setIndex] = useState<ReplyModelIndex | null>(null);
+  const latestRef = useRef<ReplyModelIndex | null>(null);
   useEffect(() => {
     if (!sessionId) return;
-    const controller = new AbortController(); let cancelled = false;
+    const controller = new AbortController(); let cancelled = false; let reading = false;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
+      if (reading) return;
+      reading = true; clearTimeout(timer);
+      const previous = latestRef.current?.sessionId === sessionId ? latestRef.current : null;
       try {
-        const result = await readApiJson<ReplyModelIndex>(await api.tokenMonitor.replyModels(sessionId, controller.signal));
-        if (!cancelled && result.sessionId === sessionId) setIndex(previous =>
-          previous?.sessionId === result.sessionId && previous.status === result.status && JSON.stringify(previous.models) === JSON.stringify(result.models) ? previous : result);
-      } catch { if (!cancelled) setIndex(previous => ({ sessionId, status: 'error', models: previous?.sessionId === sessionId ? previous.models : [] })); }
-      finally { if (!cancelled) timer = setTimeout(poll, 3000); }
+        const answer = await readApiJson<ReplyModelIndex>(await api.tokenMonitor.replyModels(sessionId, previous?.tag, controller.signal));
+        if (!cancelled && answer.sessionId === sessionId) latestRef.current = applyAnswer(previous, answer);
+      } catch { if (!cancelled) latestRef.current = { sessionId, status: 'error', models: previous?.models ?? [] }; }
+      reading = false;
+      if (cancelled) return;
+      setIndex(latestRef.current);
+      timer = setTimeout(poll, document.hidden ? 60000 : responding ? 3000 : 15000);
     };
+    const onVisible = () => { if (!document.hidden) void poll(); };
+    document.addEventListener('visibilitychange', onVisible);
     void poll();
-    return () => { cancelled = true; controller.abort(); clearTimeout(timer); };
-  }, [sessionId]);
+    return () => { cancelled = true; controller.abort(); clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
+  }, [responding, sessionId]);
   const lookup = useMemo(() => buildLookup(index?.sessionId === sessionId ? index : null), [index, sessionId]);
   return <ReplyModelsContext.Provider value={lookup}>{children}</ReplyModelsContext.Provider>;
 }

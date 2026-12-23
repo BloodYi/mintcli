@@ -14,6 +14,9 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify('0.0.0-test'),
   },
   test: {
+    minWorkers: 1,
+    maxWorkers: 2,
+    maxConcurrency: 2,
     environment: 'jsdom',
     // Pinned so the suite does not silently change shape with a developer's
     // local .env — this workspace has VITE_IS_PLATFORM=true, CI has no .env at

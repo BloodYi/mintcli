@@ -6,9 +6,10 @@ import path from 'node:path';
 import test, { mock } from 'node:test';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
-import { handleChatConnection } from '@/modules/websocket/services/chat-websocket.service.js';
+import { handleChatConnection, runDetachedChatTurn } from '@/modules/websocket/services/chat-websocket.service.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
+import type { ProviderRuntimeWriter } from '@/shared/types.js';
 
 /**
  * A session's turn ends while its agents, workflow or backgrounded command are
@@ -99,6 +100,16 @@ test('a tab that subscribes during background work receives the run\'s later eve
   });
 });
 
+test('a page that asks for a sign of life gets one', async () => {
+  await withIsolatedDatabase(async () => {
+    const tab = createFakeSocket();
+    handleChatConnection(tab as never, { user: { id: 1 } } as never, { runtime: {} as never });
+    tab.emit('message', JSON.stringify({ type: 'chat.ping' }));
+    await settle();
+    assert.deepEqual(tab.frames.map((frame) => frame.kind), ['chat.pong']);
+  });
+});
+
 test('a tab that subscribes to an idle session is not attached to its old run', async () => {
   await withIsolatedDatabase(async () => {
     const run = startAndCompleteRun(createFakeSocket());
@@ -164,4 +175,87 @@ test('a retained run\'s eviction timer cannot evict the session\'s next run earl
   } finally {
     mock.timers.reset();
   }
+});
+
+/** A runtime whose every turn gives one reply, for turns the server starts on its own. */
+const oneReplyRuntime = {
+  hasRuntime: () => true,
+  hasBackgroundWork: () => false,
+  getPendingApprovalsForSession: () => [],
+  run: async (_provider: string, _command: string, _options: unknown, writer: ProviderRuntimeWriter) => {
+    writer.send({ kind: 'text', provider: 'claude', sessionId: 'native-1', role: 'assistant', content: 'the reply' });
+    writer.send({ kind: 'complete', provider: 'claude', sessionId: 'native-1', exitCode: 0 });
+  },
+} as never;
+
+/** Opens a tab on the chat socket and returns it with a way to pick the session it shows. */
+function openTab() {
+  const tab = createFakeSocket();
+  handleChatConnection(tab as never, { user: { id: 1 } } as never, { runtime: oneReplyRuntime });
+  const show = async (sessionId: string) => {
+    tab.emit('message', JSON.stringify({ type: 'chat.subscribe', sessions: [{ sessionId, lastSeq: 0 }] }));
+    await settle();
+  };
+  return { tab, show };
+}
+
+const startScheduledTurn = () => runDetachedChatTurn(
+  { sessionId: SESSION_ID, userId: 1, content: 'scheduled question' },
+  { runtime: oneReplyRuntime },
+);
+
+test('a tab showing an idle session sees a turn the server starts, prompt included', async () => {
+  await withIsolatedDatabase(async () => {
+    const { tab, show } = openTab();
+    await show(SESSION_ID);
+    await startScheduledTurn();
+
+    const live = tab.frames.filter((frame) => typeof frame.seq === 'number');
+    assert.deepEqual(live.map((frame) => frame.kind), ['status', 'text', 'text', 'complete']);
+    assert.equal(live[0].canInterrupt, true);
+    // The `local_` prefix is what lets the client swap the row for the saved prompt later.
+    assert.match(String(live[1].id), /^local_/);
+    assert.deepEqual([live[1].role, live[1].content], ['user', 'scheduled question']);
+    assert.deepEqual([live[2].role, live[2].content], ['assistant', 'the reply']);
+  });
+});
+
+test('a message sent in one tab appears in the others showing the session, and only there', async () => {
+  await withIsolatedDatabase(async () => {
+    sessionsDb.createAppSession('other-session', 'claude', os.tmpdir());
+    const [sender, watcher, elsewhere] = [openTab(), openTab(), openTab()];
+    await sender.show(SESSION_ID);
+    await watcher.show(SESSION_ID);
+    await elsewhere.show('other-session');
+    for (const { tab } of [sender, watcher, elsewhere]) tab.frames.length = 0;
+
+    sender.tab.emit('message', JSON.stringify({ type: 'chat.send', sessionId: SESSION_ID, content: 'typed question', options: {} }));
+    await settle();
+
+    const rows = (tab: ReturnType<typeof createFakeSocket>) => tab.frames
+      .filter((frame) => ['status', 'text', 'complete'].includes(String(frame.kind)))
+      .map((frame) => [frame.kind, frame.role, frame.content].filter(Boolean).join(' '));
+    // The sender's composer drew the prompt and knows it is busy.
+    assert.deepEqual(rows(sender.tab), ['text assistant the reply', 'complete']);
+    assert.deepEqual(rows(watcher.tab), ['status', 'text user typed question', 'text assistant the reply', 'complete']);
+    assert.match(String(watcher.tab.frames.find((frame) => frame.role === 'user')?.id), /^local_/);
+    assert.deepEqual(rows(elsewhere.tab), []);
+  });
+});
+
+test('a tab is only sent server-started turns of the session it shows, while it is open', async () => {
+  await withIsolatedDatabase(async () => {
+    sessionsDb.createAppSession('other-session', 'claude', os.tmpdir());
+    const moved = openTab();
+    await moved.show(SESSION_ID);
+    await moved.show('other-session');
+    const closed = openTab();
+    await closed.show(SESSION_ID);
+    closed.tab.emit('close');
+
+    await startScheduledTurn();
+
+    assert.equal(moved.tab.frames.some((frame) => typeof frame.seq === 'number'), false);
+    assert.equal(closed.tab.frames.some((frame) => typeof frame.seq === 'number'), false);
+  });
 });

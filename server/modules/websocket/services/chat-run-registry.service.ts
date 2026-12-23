@@ -76,6 +76,16 @@ function forgetRun(sessionId: string): void {
 // Handoffs block sends without pretending to be an interruptible model run.
 const sessionLocks = new Set<string>();
 
+/**
+ * The sessions each open tab shows, as its last `chat.subscribe` named them.
+ *
+ * A run streams to the tab that asked for it. One that no open tab asked for —
+ * a scheduled message, a sub-agent's report, a follow-up sent after the page
+ * was reloaded — streams to the tabs listed here, which otherwise would show a
+ * busy session with nothing coming in until the turn ended.
+ */
+const shownSessions = new Map<RealtimeClientConnection, ReadonlySet<string>>();
+
 // Installed by the server, so standalone gateways need no monitoring database.
 let onCompleted: ((id: string) => Promise<void>) | undefined;
 
@@ -330,10 +340,10 @@ export const chatRunRegistry = {
     provider: LLMProvider;
     providerSessionId: string | null;
     /**
-     * The socket that asked for this run, or `null` for one nobody is watching
-     * — a scheduled message fires with no browser attached. The writer's event
-     * buffer still records everything, so a client that subscribes later
-     * replays the run from its start.
+     * The socket that asked for this run, or `null` for one the server started
+     * itself, such as a scheduled message. Tabs already showing the session are
+     * attached as well. The writer's event buffer records everything, so a
+     * client that subscribes later replays the run from its start.
      */
     connection: RealtimeClientConnection | null;
     userId: string | number | null;
@@ -367,9 +377,24 @@ export const chatRunRegistry = {
       decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
     });
 
+    for (const [connection, sessionIds] of shownSessions) {
+      if (sessionIds.has(input.appSessionId)) run.writer.updateWebSocket(connection);
+    }
+
     if (existing) forgetRun(input.appSessionId);
     runs.set(input.appSessionId, run);
     return run;
+  },
+
+  /** Records the sessions a tab shows, replacing its earlier ones. None forgets the tab. */
+  setShownSessions(connection: RealtimeClientConnection, sessionIds: string[]): void {
+    if (sessionIds.length > 0) shownSessions.set(connection, new Set(sessionIds));
+    else shownSessions.delete(connection);
+  },
+
+  /** The open tabs that show a session. Used by the chat gateway to pass a message sent in one of them on to the others. */
+  listTabsShowing(appSessionId: string): RealtimeClientConnection[] {
+    return [...shownSessions].flatMap(([connection, sessionIds]) => (sessionIds.has(appSessionId) ? [connection] : []));
   },
 
   getRun(appSessionId: string): ChatRun | undefined {
@@ -471,5 +496,6 @@ export const chatRunRegistry = {
   clearAll(): void {
     for (const id of runs.keys()) forgetRun(id);
     sessionLocks.clear();
+    shownSessions.clear();
   },
 };

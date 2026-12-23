@@ -473,7 +473,7 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
       killGraceMs: dependencies.updateKillGraceMs,
       env: dependencies.resolveUpdaterEnv(provider.id),
     });
-    let installedVersion = provider.auth.checkInstalled().version;
+    let { version: installedVersion } = await provider.auth.checkInstalled();
     if (provider.id === 'antigravity') {
       const refreshedAcp = await dependencies.probeAntigravityAcp(true).catch(() => null);
       if (!installedVersion && refreshedAcp?.serverVersion) {
@@ -500,12 +500,11 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
     async getCliStatus(providerName: LLMProvider, refresh = false): Promise<ProviderCliStatus> {
       const provider = dependencies.resolveProvider(providerName);
       // While an updater runs, the version from just before it is reported
-      // instead of probed. `--version` runs synchronously and holds up every
-      // other request for the CLI's start-up time (about a second for OpenCode
-      // and cursor-agent), a page that follows the run asks every few seconds,
+      // instead of probed: a page that follows the run asks every few seconds,
       // and the updater may be replacing that binary right then.
       const running = updatesInProgress.get(provider.id);
-      let { installed, version: installedVersion } = running?.before ?? provider.auth.checkInstalled();
+      const lastUpdateAtStart = lastUpdateResults.get(provider.id);
+      let { installed, version: installedVersion } = running?.before ?? await provider.auth.checkInstalled();
       const update = resolveUpdateCommand(provider.id);
       const updateUnavailableReason: CliUpdateUnavailableReason | null = dependencies.platformMode
         ? 'platform'
@@ -526,14 +525,14 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
         installedVersion = acp.serverVersion;
       }
 
-      // Read after the registry lookup, so a run that started meanwhile counts.
-      // A run that ended meanwhile replaced the binary: the version from before
-      // it would sit next to that run's result, so the CLI is probed once more,
-      // or, when another run has started since, that run's starting version is
-      // reported instead (still no probe while a run is going on).
+      // Read after the probe and the registry lookup. A run that ended meanwhile
+      // replaced the binary: the version from before it would sit next to that
+      // run's result, so the CLI is probed once more. A run that started
+      // meanwhile, and still goes on, reports its own starting version (still no
+      // probe while a run is going on).
       const runAfterLookup = updatesInProgress.get(provider.id);
-      if (running && runAfterLookup !== running) {
-        ({ installed, version: installedVersion } = runAfterLookup?.before ?? provider.auth.checkInstalled());
+      if (runAfterLookup !== running || lastUpdateResults.get(provider.id) !== lastUpdateAtStart) {
+        ({ installed, version: installedVersion } = runAfterLookup?.before ?? await provider.auth.checkInstalled());
       }
 
       return {
@@ -546,7 +545,7 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
           : isNewerVersion(latestVersion, installedVersion))),
         updateCommand: update && updateUnavailableReason === null ? formatCommand(update.command, update.args) : null,
         updateUnavailableReason,
-        updateInProgress: Boolean(runAfterLookup),
+        updateInProgress: updatesInProgress.has(provider.id),
         lastUpdate: lastUpdateResults.get(provider.id) ?? null,
         ...(acp ? { acp } : {}),
       };
@@ -579,10 +578,12 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
         return running.result;
       }
 
+      const before = await provider.auth.checkInstalled();
       // Replacing the binary under a live turn can break it mid-run, and some
       // updaters (Claude's native installer) refuse while the CLI is running.
+      // Asked last, so that no turn starts between this answer and the updater.
       const busyProviders = await dependencies.listBusyProviders();
-      // A request that came in during that lookup may have started a run.
+      // A request that came in during those lookups may have started a run.
       const startedMeanwhile = updatesInProgress.get(provider.id);
       if (startedMeanwhile) {
         return startedMeanwhile.result;
@@ -594,7 +595,6 @@ export function createProviderCliService(dependencyOverrides: Partial<ProviderCl
         );
       }
 
-      const before = provider.auth.checkInstalled();
       if (!before.installed) {
         throw new AppError(`${getProviderLabel(provider.id)} is not installed on the server, so there is nothing to update.`, {
           code: 'PROVIDER_CLI_NOT_INSTALLED',

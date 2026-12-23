@@ -4,7 +4,10 @@ import type { MonitorModelPrice, MonitorPricing } from '@/shared/types';
 import {
   computeMonitorTokenCost,
   describeMonitorCost,
+  describeMonitorSupplement,
+  formatMonitorLedgerUsd,
   formatMonitorUsd,
+  sumMonitorLedger,
   summarizeMonitorCost,
   summarizeMonitorSessionCost,
 } from '@/shared/utils';
@@ -35,6 +38,29 @@ describe('monitor cost helpers', () => {
     expect(cost?.cacheWrite).toBeCloseTo(400_000 * 5e-6 + 600_000 * 8e-6);
     expect(cost?.total).toBeCloseTo(4 + 2 + 2 + 6.8);
     expect(computeMonitorTokenCost({ input: 10, total: 10 }, null)).toBeNull();
+  });
+
+  it('bills tokens of a surcharge tier at that tier only, and ignores tiers without a price', () => {
+    const long = { input: 8e-6, output: 4e-5, cacheRead: 4e-7, cacheWrite: 1e-5, cacheWrite1h: 1.6e-5 };
+    const billed = { input: 400_000, output: 10_000, cacheRead: 0, cacheWrite: 100_000, cacheWrite1h: 100_000 };
+    const cost = computeMonitorTokenCost(
+      { input: 1_000_000, output: 100_000, cacheRead: 0, cacheWrite: 100_000, cacheWrite1h: 100_000, total: 1_200_000, billing: { long: billed, unknown: billed } },
+      { ...opus, longContextAbove: 200_000, tiers: { long } },
+    );
+    expect(cost?.input).toBeCloseTo(600_000 * 4e-6 + 400_000 * 8e-6);
+    expect(cost?.output).toBeCloseTo(90_000 * 2e-5 + 10_000 * 4e-5);
+    expect(cost?.cacheWrite).toBeCloseTo(1.6);
+    expect(cost?.total).toBeCloseTo(cost!.input + cost!.output + cost!.cacheWrite);
+    expect(describeMonitorCost(cost!, { ...opus, longContextAbove: 200_000, tiers: { long } })).toContain('单次提示词超过 200,000 Token：输入 $8 · 输出 $40');
+  });
+
+  it('sums ledger rows and labels supplemental sources', () => {
+    const row = { source: 'think-translate', provider: 'api', items: 1200, tokens: 50, usd: 0, unpriced: 50 };
+    expect(describeMonitorSupplement(row)).toEqual({ label: '思考翻译', items: '1,200 次调用' });
+    expect(describeMonitorSupplement({ ...row, source: 'agy-unlisted', items: 2 }).items).toBe('2 个对话');
+    expect(sumMonitorLedger([row, { tokens: 10, usd: 1.5, unpriced: 0 }])).toEqual({ tokens: 60, usd: 1.5, unpriced: 50 });
+    expect(formatMonitorLedgerUsd(row)).toBe('未计价');
+    expect(formatMonitorLedgerUsd({ tokens: 0, usd: 0, unpriced: 0 })).toBe('$0.00');
   });
 
   it('keeps unpriced models out of the total and lists them', () => {

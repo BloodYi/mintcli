@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { open, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -13,19 +14,24 @@ import type {
   MonitorThinkTranslateSummary,
   MonitorTimedUsageEvent,
   MonitorTokens as Tokens,
+  MonitorUsageLedger,
   ReplyModelEvidence,
 } from '@/shared/index.js';
 
 import { isCompressedTranscript, readCompressedTranscript, readSessionHistory } from './session-history.service.js';
 import { readAntigravityMonitor } from './antigravity-monitor.service.js';
 import {
+  addBilledTokens,
   aggregateGlobalModelUsage,
   parseMonitorTimestampMs,
   buildSessionModelUsage,
+  promptTokens,
 } from './model-usage.service.js';
+import type { BillingTierResolver } from './model-usage.service.js';
 import { readResponseCapture } from './response-capture.service.js';
 import { pricingService } from './pricing.service.js';
-import { recordUsage, usageSummary } from './lifetime.service.js';
+import { recordUsage, supplementModels, usageSummary } from './lifetime.service.js';
+import { scanSupplementalUsage, supplementalScanTime } from './supplemental-usage.service.js';
 
 type UsageEvent = { kind: string; timestamp: string; tokens?: Tokens; tools?: string[] };
 const appRoot = findApplicationRoot(getModuleDirectory(import.meta.url));
@@ -41,6 +47,24 @@ const UPSTREAM_API = 'https://api.github.com/repos/Javis603/token-monitor';
 const UPSTREAM_HEADERS = { Accept: 'application/vnd.github+json', 'User-Agent': 'mintcli-token-monitor' };
 const HOUR_MS = 3600000;
 const RETRY_MS = 300000;
+/** The first supplemental scan can take a while; the dashboard shows what is known and refreshes later. */
+const SCAN_WAIT_MS = 5000;
+/** How old the ledger may get while only the monitor dialog, which polls every 15 seconds, is open. */
+const LEDGER_REFRESH_MS = 60_000;
+/** The records of the newest replies still change while they are written, so every poll gets them again. */
+const UNSETTLED_REPLY_MODELS = 5;
+
+/**
+ * Cuts a reply index down to what a polling page does not have yet. The `tag`
+ * of an answer stands for its settled records; a page that sends it back as
+ * `known` gets only the records after those, unless they have changed since.
+ */
+function replyModelsAfter(models: ReplyModelEvidence[], known = ''): { from: number; models: ReplyModelEvidence[]; tag: string } {
+  const tagOf = (count: number) => `${count}-${createHash('sha1').update(JSON.stringify(models.slice(0, count))).digest('base64url')}`;
+  const knownCount = Number.parseInt(known, 10) || 0;
+  const from = knownCount <= models.length && tagOf(knownCount) === known ? knownCount : 0;
+  return { from, models: models.slice(from), tag: tagOf(Math.max(0, models.length - UNSETTLED_REPLY_MODELS)) };
+}
 
 /** Reads public upstream metadata; a direct connection is tried only after a configured proxy fails. */
 async function readUpstreamJson(url: string, timeoutMs = 5000): Promise<Row> {
@@ -148,12 +172,12 @@ function usageFields(value: Row): Row {
 }
 function sumTokens(events: UsageEvent[]): Tokens {
   const total: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 0 };
-  for (const event of events) if (event.tokens) for (const key of Object.keys(total) as Exclude<keyof Tokens, 'cacheWrite1h'>[]) total[key] += event.tokens[key];
+  for (const event of events) if (event.tokens) for (const key of Object.keys(total) as Exclude<keyof Tokens, 'cacheWrite1h' | 'billing'>[]) total[key] += event.tokens[key];
   return total;
 }
 
 // Account hints refer to the connection requested for a timed run. Never infer historical accounts.
-function dailyUsage(sessionId: string, turns: MonitorTimedUsageEvent[]) {
+function dailyUsage(sessionId: string, turns: MonitorTimedUsageEvent[], billingTier?: BillingTierResolver) {
   const windows = sessionsDb.accountWindows(sessionId);
   const buckets = new Map<string, { day: string; account: string; model: string; tokens: Tokens }>();
   let cursor = 0;
@@ -169,12 +193,23 @@ function dailyUsage(sessionId: string, turns: MonitorTimedUsageEvent[]) {
     const key = JSON.stringify([day,account,model]);
     const entry = buckets.get(key) ?? {day,account,model,tokens: sumTokens([])};
     for (const name of Object.keys(entry.tokens) as (keyof Tokens)[]) {
-      if (name !== 'cacheWrite1h') entry.tokens[name] = (entry.tokens[name] ?? 0) + (turn.tokens[name] ?? 0);
+      if (name !== 'cacheWrite1h' && name !== 'billing') entry.tokens[name] = (entry.tokens[name] ?? 0) + (turn.tokens[name] ?? 0);
     }
     entry.tokens.cacheWrite1h = (entry.tokens.cacheWrite1h ?? 0) + (turn.tokens.cacheWrite1h ?? 0);
+    const tier = billingTier?.(model, promptTokens(turn.tokens), turn.serviceTier);
+    if (tier) addBilledTokens(entry.tokens, tier, turn.tokens);
     buckets.set(key,entry);
   }
   return [...buckets.values()];
+}
+
+/** Copies a request with its surcharge tier, so the inspector prices single turns like the totals. */
+function withBillingTier(turn: MonitorTimedUsageEvent, billingTier?: BillingTierResolver): MonitorTimedUsageEvent {
+  const tier = billingTier?.(turn.model || turn.requestedModel || '', promptTokens(turn.tokens), turn.serviceTier);
+  if (!tier) return turn;
+  const tokens = { ...turn.tokens };
+  addBilledTokens(tokens, tier, turn.tokens);
+  return { ...turn, tokens };
 }
 
 function untimedFallbackTurns(events: UsageEvent[]): MonitorTimedUsageEvent[] {
@@ -264,6 +299,9 @@ const defaultMonitorDependencies = {
   listSessions: () => sessionsDb.getMonitorSessions(),
   readThinkTranslate: (): Promise<MonitorThinkTranslateSummary | undefined> => getThinkTranslateMonitorSummary(),
   readPricing: (models: string[]) => pricingService.pricing(models),
+  billingTiers: () => pricingService.billingTiers(),
+  scanSupplement: scanSupplementalUsage,
+  readLedger: usageSummary,
 };
 
 /** Used by monitoring routes and focused tests; reads only DB-indexed transcripts, never caller-supplied paths. */
@@ -273,6 +311,9 @@ export function createTokenMonitorService(
     listSessions?: () => Row[];
     readThinkTranslate?: () => Promise<MonitorThinkTranslateSummary | undefined>;
     readPricing?: (models: string[]) => Promise<MonitorPricing>;
+    billingTiers?: () => Promise<BillingTierResolver>;
+    scanSupplement?: (billingTier?: BillingTierResolver) => Promise<void>;
+    readLedger?: typeof usageSummary;
   } = defaultMonitorDependencies,
 ) {
   // Prices are optional decoration: a pricing failure must never hide token usage.
@@ -280,12 +321,20 @@ export function createTokenMonitorService(
     const pricing = await dependencies.readPricing?.(pricedModelNames(rows)).catch(() => undefined);
     return pricing ? { ...payload, pricing } : payload;
   };
+  const readBillingTier = async () => dependencies.billingTiers?.().catch(() => undefined);
+  // The ledger is priced from stored token counts, so later price-table updates also cover old usage.
+  async function ledger(translation?: MonitorThinkTranslateSummary): Promise<MonitorUsageLedger> {
+    if (!dependencies.readLedger) return { providers: [], supplement: [], scanning: false };
+    const pricing = await dependencies.readPricing?.(supplementModels(translation)).catch(() => undefined);
+    return { ...dependencies.readLedger(pricing, translation), scanning: supplementalScanTime() === 0 };
+  }
   // Coalesce release checks across tabs and users; network failure is cached briefly, not reported as up-to-date.
   let releaseCache: { expires: number; value: Row } | null = null;
   let releasePending: Promise<Row> | null = null;
   async function collect(sessions: Row[], projectPath?: string, accounting = false) {
     const results: Row[] = [];
     const titleIndexes = new Map<string, Promise<Map<string, string>>>();
+    const billingTier = await readBillingTier();
     // Bound disk/network concurrency; a broken or unreadable conversation must not hide the rest.
     for (let offset = 0; offset < sessions.length; offset += 3) {
       results.push(...await Promise.all(sessions.slice(offset, offset + 3).map(async session => {
@@ -350,6 +399,7 @@ export function createTokenMonitorService(
             recordedModels: history.recordedModels,
             reportedModels: history.reportedModels,
             configuredModel: base.configuredModel,
+            billingTier,
           });
           return {
             ...base,
@@ -358,7 +408,7 @@ export function createTokenMonitorService(
             reportedModels: history.reportedModels,
             totals,
             totalsScope: 'session',
-            ...(projectPath ? { daily: dailyUsage(session.session_id, turns) } : {}),
+            ...(projectPath ? { daily: dailyUsage(session.session_id, turns, billingTier) } : {}),
             speed: attribution.speed,
             timedOutputTokens: attribution.timedOutputTokens,
             timedDurationMs: attribution.timedDurationMs,
@@ -387,6 +437,20 @@ export function createTokenMonitorService(
 
   // Background backfill and simultaneous dashboard requests share one bounded scan.
   let pending: Promise<number> | undefined;
+  async function readReplyModels(sessionId: string): Promise<{ status: string; models: ReplyModelEvidence[] }> {
+    const session = dependencies.getSession(sessionId);
+    if (!session) throw new AppError('Session not found', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+    if (session.provider === 'antigravity') return { status: 'ok', models: (await readAntigravityMonitor(session)).replyModels };
+    const unavailable = { status: 'unavailable', models: [] };
+    if (!['codex', 'claude'].includes(session.provider)) return unavailable;
+    if (!session.jsonl_path) {
+      if (session.provider !== 'codex') return unavailable;
+      const { replyModels } = await readCodexCaptureFallback(sessionId, session.model || null);
+      return replyModels.length > 0 ? { status: 'ok', models: replyModels } : unavailable;
+    }
+    try { return { status: 'ok', models: (await readSessionHistory(sessionId, session.jsonl_path, session.provider)).replyModels }; }
+    catch { return unavailable; }
+  }
   const service = {
     checkpoint,
     async lifetime() {
@@ -394,20 +458,34 @@ export function createTokenMonitorService(
       pending ??= checkpoint(dependencies.listSessions?.() ?? []).finally(() => { pending = undefined; });
       const missing = await pending;
       if (!db.open) throw new Error('Usage database closed');
-      return { ...usageSummary(), missing, checkedAt: Date.now() };
+      const scan = dependencies.scanSupplement?.(await readBillingTier())
+        .catch(error => console.warn('[Usage] Supplemental scan failed', error instanceof Error ? error.message : error));
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([scan, new Promise(resolve => { timer = setTimeout(resolve, SCAN_WAIT_MS); })]);
+      clearTimeout(timer);
+      const thinkTranslate = await dependencies.readThinkTranslate?.().catch(() => undefined);
+      if (!db.open) throw new Error('Usage database closed');
+      return { ...await ledger(thinkTranslate), missing, checkedAt: Date.now() };
     },
     async sessions(projectPath?: string) {
       const sessions = (dependencies.listSessions?.() || []).filter(row => !projectPath || row.project_path === projectPath);
       const results = await collect(sessions, projectPath);
       const { models, summary } = aggregateGlobalModelUsage(results);
+      // The dialog may be opened without the usage dashboard, so it keeps the ledger current by itself.
+      // This runs after `collect`, whose cached transcripts it reuses, and never delays the list.
+      if (!projectPath && dependencies.readLedger && Date.now() - supplementalScanTime() > LEDGER_REFRESH_MS) {
+        void service.lifetime().catch(error => console.warn('[Usage] Ledger refresh failed', error instanceof Error ? error.message : error));
+      }
       const thinkTranslate = await dependencies.readThinkTranslate?.().catch(() => undefined);
+      const totals = projectPath || !dependencies.readLedger ? undefined : await ledger(thinkTranslate).catch(() => undefined);
       return withPricing({
         sessions: results,
         models,
         summary,
         ...(thinkTranslate ? { thinkTranslate } : {}),
+        ...(totals ? { ledger: totals } : {}),
         checkedAt: Date.now(),
-      }, results);
+      }, [...results, ...(thinkTranslate ? [{ modelUsage: thinkTranslate.models }] : [])]);
     },
     async updates() {
       if (releaseCache && releaseCache.expires > Date.now()) return releaseCache.value;
@@ -440,23 +518,10 @@ export function createTokenMonitorService(
       })().finally(() => { releasePending = null; });
       return releasePending;
     },
-    async replyModels(sessionId: string) {
-      const session = dependencies.getSession(sessionId);
-      if (!session) throw new AppError('Session not found', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
-      if (session.provider === 'antigravity') {
-        const native = await readAntigravityMonitor(session);
-        return { sessionId, status: 'ok', models: native.replyModels };
-      }
-      if (!['codex', 'claude'].includes(session.provider)) return { sessionId, status: 'unavailable', models: [] };
-      if (!session.jsonl_path) {
-        if (session.provider === 'codex') {
-          const fallback = await readCodexCaptureFallback(sessionId, session.model || null);
-          if (fallback.replyModels.length > 0) return { sessionId, status: 'ok', models: fallback.replyModels };
-        }
-        return { sessionId, status: 'unavailable', models: [] };
-      }
-      try { return { sessionId, status: 'ok', models: (await readSessionHistory(sessionId, session.jsonl_path, session.provider)).replyModels }; }
-      catch { return { sessionId, status: 'unavailable', models: [] }; }
+    /** Used by the chat page's poll; `known` is the `tag` of the answer the page already has. */
+    async replyModels(sessionId: string, known?: string) {
+      const { status, models } = await readReplyModels(sessionId);
+      return { sessionId, status, ...replyModelsAfter(models, known) };
     },
     async snapshot(sessionId: string) {
       const result = await service.sessionSnapshot(sessionId) as Row;
@@ -580,12 +645,14 @@ export function createTokenMonitorService(
       if (session.provider === 'claude' && totals) {
         totals.reasoning = timedTurns.reduce((sum, turn) => sum + (turn.reasoningTokens ?? 0), 0);
       }
+      const billingTier = await readBillingTier();
       const attribution = buildSessionModelUsage({
         totals,
         turns: timedTurns,
         recordedModels,
         reportedModels,
         configuredModel: base.configuredModel,
+        billingTier,
       });
       const reasoningTokens = session.provider === 'claude' && timedTurns.length && timedTurns.every(turn => turn.reasoningTokens != null)
         ? timedTurns.reduce((sum, turn) => sum + (turn.reasoningTokens ?? 0), 0) : null;
@@ -600,7 +667,7 @@ export function createTokenMonitorService(
         replies: [...replies.values()].slice(-30).reverse(),
         cacheReadShare,
         reasoningTokens,
-        usage: timedTurns.slice(-60).reverse(),
+        usage: timedTurns.slice(-60).reverse().map(turn => withBillingTier(turn, billingTier)),
         totals,
         speed: attribution.speed,
         latestSpeed: attribution.latestSpeed,

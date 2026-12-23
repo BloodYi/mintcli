@@ -188,16 +188,33 @@ test('a huge tool output is capped, and says how much it dropped', () => {
       kind: 'tool_use',
       toolName: 'Read',
       toolId: 'r1',
-      toolInput: { file_path: '/tmp/shot.png' },
-      toolResult: { content: body, toolUseResult: { file: { base64: body } } },
+      toolInput: { file_path: '/tmp/long.log' },
+      toolResult: { content: body, toolUseResult: { type: 'text', file: { content: body } } },
     }),
   ]);
 
   const content = String(unified.toolResult?.content);
   assert.ok(content.length < body.length / 2, 'the output must not survive at full size');
   assert.match(content, /… 80000 more characters$/);
-  const nested = (unified.toolResult?.toolUseResult as { file: { base64: string } }).file.base64;
-  assert.equal(nested, content, 'the structured copy is capped the same way');
+  assert.deepEqual(unified.toolResult?.toolUseResult, { type: 'text' }, 'the second copy is not sent');
+});
+
+test('a command keeps the details the chat reads but not a second copy of its output', () => {
+  const stdout = 'line of output\n'.repeat(1_000);
+  const bashEditDiff = {
+    files: [{ filePath: '/repo/a.ts', hunks: [{ oldStart: 1, newStart: 1, lines: Array.from({ length: 400 }, () => '+added') }] }],
+  };
+  const [command, short, app, failed] = prepareTranscriptMessages([
+    taskCall('Bash', 'b1', { command: 'make' }, { stdout, stderr: '', interrupted: false, backgroundTaskId: 'task-1', bashEditDiff }),
+    taskCall('Bash', 'b2', { command: 'pwd' }, { stdout: '/repo', stderr: '' }),
+    taskCall('mcp__app__open', 'm1', {}, { _meta: { ui: { html: `<p>${'x'.repeat(5_000)}</p>` } } }),
+    taskCall('Bash', 'b3', { command: 'false' }, `Error: ${stdout}`),
+  ]);
+
+  assert.deepEqual(command.toolResult?.toolUseResult, { stderr: '', interrupted: false, backgroundTaskId: 'task-1', bashEditDiff });
+  assert.deepEqual(short.toolResult?.toolUseResult, { stdout: '/repo', stderr: '' });
+  assert.equal((app.toolResult?.toolUseResult as { _meta: { ui: { html: string } } })._meta.ui.html.length, 5_007);
+  assert.equal(failed.toolResult?.toolUseResult, undefined);
 });
 
 test('a search result keeps every file it found', () => {

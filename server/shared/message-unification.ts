@@ -314,15 +314,8 @@ function truncateOutput(value: string): string {
   return `${value.slice(0, MAX_TOOL_RESULT_CONTENT)}\n… ${omitted} more characters`;
 }
 
-/**
- * Applies the same cap to every string inside a provider's structured result.
- *
- * The structure is preserved rather than dropped wholesale because the
- * transcript reads small fields out of it (a search's file list, for one), and
- * only a single oversized string — a file body or an encoded image — is ever
- * the thing making it large.
- */
-export function truncateNestedOutput(value: unknown): unknown {
+/** Applies the same cap to every string inside a structured value. */
+function truncateNestedOutput(value: unknown): unknown {
   if (typeof value === 'string') {
     return truncateOutput(value);
   }
@@ -343,6 +336,68 @@ export function truncateNestedOutput(value: unknown): unknown {
   return truncated;
 }
 
+/**
+ * Longest text one field of a structured result keeps.
+ *
+ * Providers store the output of a tool twice: as the plain text the chat draws,
+ * and again inside a structured copy — a command's `stdout`, the file a `Read`
+ * opened, a file before and after an edit. The chat reads only details out of
+ * that copy (ids, counts, flags), so a longer field is weight nobody sees, and
+ * it used to be more than half of what opening a tool-heavy session downloaded.
+ */
+const MAX_RESULT_DETAIL = 2_000;
+
+/**
+ * Fields of a structured result the chat draws, kept however long they are: a
+ * search's file list, the files a command changed, and the page of an MCP app.
+ */
+const DRAWN_RESULT_FIELDS = new Set(['filenames', 'bashEditDiff', '_meta', 'meta', 'mcpApp', 'uiHtml']);
+
+/** Whether the text inside a value is longer than `limit`; stops counting once it is. */
+function holdsMoreTextThan(value: unknown, limit: number): boolean {
+  let left = limit;
+  const count = (entry: unknown): void => {
+    if (typeof entry === 'string') {
+      left -= entry.length;
+    } else if (entry && typeof entry === 'object') {
+      for (const nested of Object.values(entry)) {
+        if (left < 0) {
+          return;
+        }
+        count(nested);
+      }
+    } else {
+      left -= 1;
+    }
+  };
+  count(value);
+  return left < 0;
+}
+
+/**
+ * Reduces a structured tool result to what the chat reads out of it.
+ *
+ * Used by the transcript pass below and by the Claude provider for live tool
+ * results, which are sent to every open tab and kept in the run's replay buffer
+ * and so must not carry the second copy of the output either.
+ */
+export function readResultDetails(value: unknown): unknown {
+  const record = readObjectRecord(value);
+  if (!record) {
+    return holdsMoreTextThan(value, MAX_RESULT_DETAIL) ? undefined : value;
+  }
+
+  const details: AnyRecord = {};
+  for (const [key, entry] of Object.entries(record)) {
+    if (DRAWN_RESULT_FIELDS.has(key)) {
+      details[key] = truncateNestedOutput(entry);
+    } else if (!holdsMoreTextThan(entry, MAX_RESULT_DETAIL)) {
+      details[key] = entry;
+    }
+  }
+  return details;
+}
+
 function capToolResult(message: NormalizedMessage): void {
   const result = message.toolResult;
   if (!result) {
@@ -353,7 +408,7 @@ function capToolResult(message: NormalizedMessage): void {
     result.content = truncateOutput(result.content);
   }
   if (result.toolUseResult !== undefined) {
-    result.toolUseResult = truncateNestedOutput(result.toolUseResult);
+    result.toolUseResult = readResultDetails(result.toolUseResult);
   }
 }
 
@@ -377,8 +432,8 @@ function capToolResult(message: NormalizedMessage): void {
  *    attached each result to the call it belongs to and the chat draws it
  *    there. Shipping the row twice is half of everything a tool-heavy Claude
  *    session sends.
- * 4. Tool output is capped, so one `Read` of an image cannot cost the session
- *    a megabyte of memory for content nothing renders.
+ * 4. Tool output is capped and sent once, so one `Read` of a long file cannot
+ *    cost the session a megabyte of memory for content nothing renders.
  *
  * Mutates and returns the given array; callers own it.
  */

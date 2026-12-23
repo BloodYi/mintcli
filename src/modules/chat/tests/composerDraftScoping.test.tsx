@@ -43,7 +43,12 @@ vi.mock('@/shared/api', () => {
   };
 });
 
-const renderComposer = (selectedSession: ProjectSession | null) => renderHook(
+const renderComposer = (
+  selectedSession: ProjectSession | null,
+  sendMessage: () => void = () => undefined,
+  onSessionProcessing = vi.fn(),
+  addMessage = vi.fn(),
+) => renderHook(
   ({ session }: { session: ProjectSession | null }) => useChatComposerState({
     selectedProject: PROJECT,
     selectedSession: session,
@@ -57,9 +62,10 @@ const renderComposer = (selectedSession: ProjectSession | null) => renderHook(
     isLoading: false,
     canAbortSession: false,
     tokenBudget: null,
-    sendMessage: () => undefined,
+    sendMessage,
+    onSessionProcessing,
     scrollToBottom: () => undefined,
-    addMessage: () => undefined,
+    addMessage,
     setIsUserScrolledUp: () => undefined,
     setPendingPermissionRequests: () => undefined,
   }),
@@ -159,4 +165,30 @@ test('clearing the composer clears that session\'s stored draft', async () => {
   });
 
   assert.equal(readDraftText('session-a'), '');
+});
+
+test('another session syncing cannot restore an old draft over a pending input change', async () => {
+  const view = renderComposer({ id: 'session-a' });
+  await act(async () => { view.result.current.setInput('old text'); });
+  await act(async () => {
+    view.result.current.setInput('new text');
+    writeDraftText('session-b', 'unrelated');
+  });
+  assert.equal(view.result.current.input, 'new text');
+});
+
+test('a refused send leaves the draft ready to retry without a false activity indicator', async () => {
+  const processing = vi.fn();
+  const echo = vi.fn();
+  const send = vi.fn(() => false);
+  const view = renderComposer({ id: 'session-a' }, send, processing, echo);
+  await act(async () => { view.result.current.setInput('retry me'); });
+  await act(async () => {
+    await view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
+  });
+  assert.equal(send.mock.calls.length, 1);
+  assert.equal(processing.mock.calls.length, 0);
+  assert.equal(echo.mock.calls.length, 0);
+  assert.equal(view.result.current.input, 'retry me');
+  assert.equal(readDraftText('session-a'), 'retry me');
 });

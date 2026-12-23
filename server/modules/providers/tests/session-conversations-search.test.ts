@@ -178,10 +178,20 @@ test('overlapping adapter reads respect the session order and the global match l
     const started: string[] = [];
     let pending = 0;
     let peak = 0;
+    // Transcript path lookups can take more than one event-loop tick.
+    // Hold the first read until the other starts, with a bound for regressions.
+    let releaseFirst!: () => void;
+    const secondStarted = new Promise<void>(resolve => { releaseFirst = resolve; });
     adapter.fetchHistory = async id => {
       started.push(id);
       peak = Math.max(peak, ++pending);
-      if (started.length === 1) await new Promise(resolve => setImmediate(resolve));
+      if (started.length === 1) {
+        const deadline = setTimeout(releaseFirst, 2000);
+        await secondStarted;
+        clearTimeout(deadline);
+      } else {
+        releaseFirst();
+      }
       pending--;
       const messages = [message('antigravity', 'needle first'), message('antigravity', 'needle second')];
       return { messages, total: messages.length, hasMore: false, offset: 0, limit: null };

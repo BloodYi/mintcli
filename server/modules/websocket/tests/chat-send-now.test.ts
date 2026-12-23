@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
-import { handleChatConnection } from '@/modules/websocket/services/chat-websocket.service.js';
+import { abortChatRun, handleChatConnection, runDetachedChatTurn } from '@/modules/websocket/services/chat-websocket.service.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
 import type { AnyRecord, ProviderRuntimeWriter } from '@/shared/types.js';
@@ -16,6 +16,12 @@ type GatewayOptions = {
   deliveryId?: string;
   supportLiveInject?: boolean;
   cleanupDelayMs?: number;
+  /** Keeps a completed run's process open, as Claude does for background work, until it is released. */
+  holdAfterComplete?: boolean;
+  /** Makes every turn fail before it says anything, as a missing account or a stopped bridge does. */
+  failWith?: string;
+  /** How long an engine needs to start; it cannot be stopped before. */
+  startupMs?: number;
 };
 
 async function withGateway(
@@ -27,6 +33,8 @@ async function withGateway(
     aborts: number[];
     frames: AnyRecord[];
     finishes: Array<() => void>;
+    startDetached: (content: string) => Promise<unknown>;
+    abort: () => Promise<boolean | null>;
   }) => Promise<void>,
 ) {
   const oldPath = process.env.DATABASE_PATH;
@@ -42,14 +50,18 @@ async function withGateway(
   const aborts: number[] = [];
   const finishes: Array<() => void> = [];
   let stop: (() => void) | undefined;
+  let holding = options.holdAfterComplete === true;
+  let releaseHeld: (() => void) | undefined;
   const cleanupDelayMs = options.cleanupDelayMs ?? 20;
   try {
     sessionsDb.createAppSession('s1', 'claude', directory);
-    handleChatConnection(socket as never, { user: { id: 1 } } as never, {
+    const dependencies = {
       runtime: {
         hasRuntime: () => true,
         run: async (_provider: string, content: string, _options: AnyRecord, writer: ProviderRuntimeWriter) => {
           calls.push(content);
+          if (options.failWith) throw new Error(options.failWith);
+          if (options.startupMs) await delay(options.startupMs);
           const index = calls.length;
           await new Promise<void>((resolve) => {
             stop = () => {
@@ -61,10 +73,12 @@ async function withGateway(
             finishes.push(() => {
               writer.send({ kind: 'complete', provider: 'claude', sessionId: 's1', exitCode: 0 });
               // Cleanup can finish after `complete` has already been emitted.
-              setTimeout(() => {
+              const close = () => setTimeout(() => {
                 calls.push(`closed-${index}`);
                 resolve();
               }, cleanupDelayMs);
+              if (holding) releaseHeld = close;
+              else close();
             });
           });
         },
@@ -75,21 +89,33 @@ async function withGateway(
             }
           : async () => false,
         abort: async () => {
+          if (options.startupMs && !stop) return false;
           aborts.push(Date.now());
           stop?.();
           return true;
         },
-        hasBackgroundWork: () => false,
+        hasBackgroundWork: () => Boolean(releaseHeld),
+        releaseHeldSession: () => {
+          const release = releaseHeld;
+          releaseHeld = undefined;
+          release?.();
+          return Boolean(release);
+        },
       } as never,
-    });
+    };
+    handleChatConnection(socket as never, { user: { id: 1 } } as never, dependencies);
+    const startDetached = (content: string) => runDetachedChatTurn({ sessionId: 's1', userId: 1, content }, dependencies);
+    const abort = () => abortChatRun('s1', dependencies);
     const send = async (type: string, content?: string) => {
       const listener = socket.listeners('message')[0] as (raw: string) => Promise<void>;
       await listener(JSON.stringify(
         content === undefined ? { type, sessionId: 's1' } : { type, sessionId: 's1', content, deliveryId: options.deliveryId },
       ));
     };
-    await check({ send, calls, injected, aborts, frames, finishes });
+    await check({ send, calls, injected, aborts, frames, finishes, startDetached, abort });
   } finally {
+    holding = false;
+    releaseHeld?.();
     finishes.forEach((finish) => finish());
     await delay(50);
     connectedClients.clear();
@@ -221,5 +247,108 @@ test('replayed chat messages acknowledge each delivery but start one turn', asyn
     assert.equal(frames.filter(frame => frame.kind === 'chat.received').length,2);
     assert.deepEqual(injected,[]);
     assert.deepEqual(calls,['once']);
+  });
+});
+
+test('a message sent while the last turn is held open for background work starts the next turn', async () => {
+  await withGateway({ holdAfterComplete: true }, async ({ send, calls, frames, finishes }) => {
+    void send('chat.send', 'start a watcher');
+    await until(() => calls.length === 1);
+    finishes[0]();
+    assert.equal(chatRunRegistry.isProcessing('s1'), false);
+
+    // Nothing but the next turn lets the held process go, so waiting for it to
+    // close on its own would refuse every message until the work ends.
+    void send('chat.send', 'next question');
+    await until(() => calls.length === 3);
+
+    assert.deepEqual(calls, ['start a watcher', 'closed-1', 'next question']);
+    assert.equal(frames.some((frame) => frame.kind === 'protocol_error'), false);
+  });
+});
+
+test('queued follow-ups move to a run that took the session over before they were sent', async () => {
+  await withGateway({ cleanupDelayMs: 60 }, async ({ send, calls, finishes, startDetached }) => {
+    void send('chat.send', 'turn A');
+    await until(() => calls.length === 1);
+    await send('chat.send', 'follow-up B');
+
+    // A timer fires between turn A's `complete` and its process closing.
+    finishes[0]();
+    void startDetached('scheduled');
+    await until(() => calls.includes('scheduled') && calls.includes('closed-1'));
+    assert.equal(calls.includes('follow-up B'), false);
+
+    finishes[1]();
+    await until(() => calls.includes('follow-up B'));
+  });
+});
+
+test('stopping a run from the server ends it as the Stop button does', async () => {
+  await withGateway({}, async ({ send, abort, calls, aborts, frames }) => {
+    assert.equal(await abort(), null);
+
+    void send('chat.send', 'turn A');
+    await until(() => calls.length === 1);
+    await send('chat.send', 'follow-up B');
+    assert.equal(await abort(), true);
+    await delay(50);
+
+    assert.equal(aborts.length, 1);
+    assert.deepEqual(calls, ['turn A', 'aborted-close-1']);
+    assert.equal(frames.filter((frame) => frame.kind === 'complete' && frame.aborted).length, 1);
+  });
+});
+
+test('a turn stopped while its engine is starting is stopped as soon as it runs', async () => {
+  await withGateway({ startupMs: 250 }, async ({ send, calls, aborts, frames, abort }) => {
+    void send('chat.send', 'typo');
+    await until(() => calls.length === 1);
+
+    assert.equal(await abort(), false);
+    assert.equal(frames.filter((frame) => frame.kind === 'complete' && frame.aborted).length, 1);
+    await until(() => calls.includes('aborted-close-1'));
+    assert.equal(aborts.length, 1);
+
+    await send('chat.send', 'corrected');
+    await until(() => calls.at(-1) === 'corrected');
+    assert.equal(frames.some((frame) => frame.kind === 'protocol_error'), false);
+  });
+});
+
+test('a turn stopped during its preparations never reaches the engine', async () => {
+  await withGateway({}, async ({ send, calls, abort }) => {
+    const hooks = chatRunRegistry.getTurnHooks();
+    let finishPreparing!: () => void;
+    let isPreparing = false;
+    const ended: unknown[] = [];
+    chatRunRegistry.setTurnHooks({
+      onTurnStart: () => new Promise<void>((resolve) => { isPreparing = true; finishPreparing = resolve; }),
+      onTurnEnd: ({ aborted }) => { ended.push(aborted); },
+    });
+    try {
+      void send('chat.send', 'typo');
+      await until(() => isPreparing);
+      await abort();
+      finishPreparing();
+      await until(() => ended.length === 1);
+
+      assert.deepEqual(ended, [true]);
+      assert.deepEqual(calls, []);
+    } finally {
+      chatRunRegistry.setTurnHooks(hooks);
+    }
+  });
+});
+
+test('a turn that fails before it replies says why in the chat', async () => {
+  await withGateway({ failWith: 'No account is selected.' }, async ({ send, frames }) => {
+    await send('chat.send', 'hello');
+    await until(() => frames.some((frame) => frame.kind === 'complete'));
+
+    const live = frames.filter((frame) => typeof frame.seq === 'number');
+    assert.deepEqual(live.map((frame) => frame.kind), ['error', 'complete']);
+    assert.equal(live[0].content, 'No account is selected.');
+    assert.equal(live[1].exitCode, 1);
   });
 });

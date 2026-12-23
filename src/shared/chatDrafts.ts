@@ -185,10 +185,11 @@ function scheduleFlush(delay: number): void {
   serverWriteTimer = setTimeout(flushServerWrites, delay);
 }
 
-function flushServerWrites(): void {
-  serverWriteTimer = null;
+function flushServerWrites(onlyScope?: string): void {
+  if (onlyScope === undefined) serverWriteTimer = null;
   const epoch = generation;
   for (const scope of [...pendingScopes]) {
+    if (onlyScope !== undefined && scope !== onlyScope) continue;
     if (saving.has(scope) || conflicts.has(scope)) continue;
     saving.add(scope);
     pendingScopes.delete(scope);
@@ -214,7 +215,12 @@ function flushServerWrites(): void {
         if (epoch === generation) {
           saving.delete(scope);
           persistPending();
-          if (pendingScopes.has(scope) && serverWriteTimer === null) scheduleFlush(retrying.has(scope) ? 5000 : 100);
+          // A send may have cleared the draft while its previous save was in flight.
+          if (pendingScopes.has(scope) && !retrying.has(scope) && !readDraftText(scope)) {
+            flushServerWrites(scope);
+          } else if (pendingScopes.has(scope) && serverWriteTimer === null) {
+            scheduleFlush(retrying.has(scope) ? 5000 : 100);
+          }
           notifyListeners();
         }
       }
@@ -226,7 +232,9 @@ function queueServerWrite(scope: string): void {
   revisions.set(scope, (revisions.get(scope) ?? 0) + 1);
   pendingScopes.add(scope);
   persistPending();
-  scheduleFlush(SERVER_WRITE_DEBOUNCE_MS);
+  // Do not leave sent text on the server until the next typing debounce.
+  if (!readDraftText(scope)) flushServerWrites(scope);
+  else scheduleFlush(SERVER_WRITE_DEBOUNCE_MS);
 }
 
 /** Applies a change to this page's copy of a draft; returns whether anything changed. */

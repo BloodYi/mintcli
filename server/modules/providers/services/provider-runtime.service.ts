@@ -10,6 +10,7 @@ import type {
   ProviderRuntimeContext,
   ProviderRuntimeWriter,
 } from '@/shared/types.js';
+import { TURN_MODEL_LIST_AGE_MS } from '@/shared/utils.js';
 
 type ProviderRuntimeServiceDependencies = {
   listProviders(): IProvider[];
@@ -29,7 +30,7 @@ const defaultDependencies: ProviderRuntimeServiceDependencies = {
   resolveProviderSessionId: (sessionId) => sessionsService.resolveProviderSessionId(sessionId),
   resolveResumeModel: (provider, sessionId, requestedModel) =>
     providerModelsService.resolveResumeModel(provider, sessionId, requestedModel),
-  getProviderModels: (provider) => providerModelsService.getProviderModels(provider),
+  getProviderModels: (provider, maxAgeMs) => providerModelsService.getProviderModels(provider, maxAgeMs),
 };
 
 /**
@@ -50,7 +51,7 @@ export function createProviderRuntimeService(
     resolveProviderSessionId: dependencies.resolveProviderSessionId,
     resolveResumeModel: (sessionId, requestedModel) =>
       dependencies.resolveResumeModel(provider.id, sessionId, requestedModel),
-    getProviderModels: async () => dependencies.getProviderModels(provider.id),
+    getProviderModels: async () => dependencies.getProviderModels(provider.id, TURN_MODEL_LIST_AGE_MS),
     normalizeMessage: (raw, sessionId) => provider.sessions.normalizeMessage(raw, sessionId),
     async isProviderInstalled() {
       try {
@@ -108,6 +109,10 @@ export function createProviderRuntimeService(
       // A runtime that never holds background work has no task to stop.
       const { runtime } = dependencies.resolveProvider(providerName);
       return Boolean(await runtime.stopBackgroundTask?.(sessionId, taskId));
+    },
+
+    releaseHeldSession(providerName: LLMProvider, sessionId: string): boolean {
+      return Boolean(dependencies.resolveProvider(providerName).runtime.releaseHeldSession?.(sessionId));
     },
 
     hasBackgroundWork(sessionId: string): boolean {

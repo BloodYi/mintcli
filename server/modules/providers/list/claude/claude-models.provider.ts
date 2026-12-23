@@ -59,18 +59,18 @@ export const CLAUDE_PREDEFINED_MODELS: ProviderModelsDefinition = {
     {
       value: 'default',
       label: 'Default (recommended)',
-      description: 'Opus 5.5 · Best for everyday, complex tasks',
+      description: 'Opus 5.6 · Best for everyday, complex tasks',
       effort: FULL_EFFORT_WITH_ULTRACODE,
     },
     {
       value: 'opus',
-      label: 'Opus 5.5',
+      label: 'Opus 5.6',
       description: 'For complex work and everyday tasks',
       effort: FULL_EFFORT_WITH_ULTRACODE,
     },
     {
       value: 'sonnet',
-      label: 'Sonnet 5.5',
+      label: 'Sonnet 5.6',
       description: 'Most efficient for simpler tasks',
       effort: FULL_EFFORT_WITH_ULTRACODE,
     },
@@ -153,7 +153,7 @@ export type ClaudeSdkModelInfo = {
 
 const LIVE_MODELS_TTL_MS = 5 * 60 * 1000;
 const LIVE_MODELS_TIMEOUT_MS = 10_000;
-const liveModelsCache = new Map<string, { expiresAt: number; catalog: ProviderModelsDefinition }>();
+const liveModelsCache = new Map<string, { fetchedAt: number; catalog: ProviderModelsDefinition }>();
 const liveModelsJobs = new Map<string, Promise<ProviderModelsDefinition>>();
 
 export function buildClaudeModelsDefinition(
@@ -215,10 +215,17 @@ async function fetchLiveClaudeModels(accountId: string, env: Record<string, stri
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'claude-models-'));
   let queryInstance: ReturnType<typeof query> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // Only the CLI's own list is wanted. Even an empty string is a message, and
+  // the CLI sent it to the default model, with its whole system prompt and
+  // tools, every time the list was read. This input ends without a message.
+  let endInput = () => {};
+  const inputEnded = new Promise<IteratorResult<never>>((resolve) => {
+    endInput = () => resolve({ done: true, value: undefined });
+  });
   try {
     const cliPath = process.env.CLAUDE_CLI_PATH || resolveManagedCli('claude') || undefined;
     queryInstance = query({
-      prompt: '',
+      prompt: { [Symbol.asyncIterator]: () => ({ next: () => inputEnded }) },
       options: {
         cwd: tmpDir,
         persistSession: false,
@@ -236,6 +243,7 @@ async function fetchLiveClaudeModels(accountId: string, env: Record<string, stri
     return buildClaudeModelsDefinition(supportedModels as ClaudeSdkModelInfo[]);
   } finally {
     if (timer) clearTimeout(timer);
+    endInput();
     try { queryInstance?.close(); } catch { /* Already closed. */ }
     await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -355,9 +363,9 @@ const readClaudeSessionModelFromJsonl = async (
 };
 
 export class ClaudeProviderModels implements IProviderModels {
-  async getSupportedModels(): Promise<ProviderModelsDefinition> {
+  async getSupportedModels(maxAgeMs = 0): Promise<ProviderModelsDefinition> {
     const api = connectionService.apiForAgent('claude');
-    if (api) return connectionService.apiModelCatalog(api.id);
+    if (api) return connectionService.apiModelCatalog(api.id, maxAgeMs);
     if (process.env.NODE_ENV === 'test' || process.env.CLAUDE_DISABLE_LIVE_MODELS === '1') {
       return CLAUDE_PREDEFINED_MODELS;
     }
@@ -385,7 +393,7 @@ export class ClaudeProviderModels implements IProviderModels {
     } catch { /* Missing or unreadable credentials keep the default stamp. */ }
     const cacheKey = `${activeAccountId}:${credStamp}`;
     const cached = liveModelsCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (cached && Date.now() - cached.fetchedAt < Math.max(LIVE_MODELS_TTL_MS, maxAgeMs)) {
       return cached.catalog;
     }
     const inflight = liveModelsJobs.get(cacheKey);
@@ -394,7 +402,7 @@ export class ClaudeProviderModels implements IProviderModels {
     }
     const job = fetchLiveClaudeModels(activeAccountId, env)
       .then((catalog) => {
-        liveModelsCache.set(cacheKey, { expiresAt: Date.now() + LIVE_MODELS_TTL_MS, catalog });
+        liveModelsCache.set(cacheKey, { fetchedAt: Date.now(), catalog });
         return catalog;
       })
       .catch((error) => {

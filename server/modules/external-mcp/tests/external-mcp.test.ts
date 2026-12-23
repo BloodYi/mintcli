@@ -7,6 +7,7 @@ import express from 'express';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import { providerRuntimeService, sessionsService } from '@/modules/providers/index.js';
+import { chatRunRegistry } from '@/modules/websocket/index.js';
 import { AppError } from '@/shared/utils.js';
 
 import {
@@ -397,6 +398,16 @@ test('new control tools (messages, pending approvals, resolve approval, abort) w
   const abortRes = await externalMcpService.abortThread('sess-demo');
   assert.equal(abortRes.aborted, true);
   assert.deepEqual(abortCalls, [{ provider: 'claude', sessionId: 'sess-demo' }]);
+
+  // An active turn ends as a stopped one, not as a failure.
+  const run = chatRunRegistry.startRun({
+    appSessionId: 'sess-demo', provider: 'claude', providerSessionId: null, connection: null, userId: 1,
+  });
+  t.after(() => chatRunRegistry.clearAll());
+  const abortRunning = await externalMcpService.abortThread('sess-demo');
+  assert.deepEqual([abortRunning.aborted, abortRunning.wasRunning, abortRunning.isProcessing], [true, true, false]);
+  assert.equal(run?.events.at(-1)?.kind, 'complete');
+  assert.equal(run?.events.at(-1)?.aborted, true);
 });
 
 test('Dedicated /mcp/vps endpoint advertises RFC 9728 metadata, isolates VPS control tools, and exposes REST /vps/hosts', async () => {

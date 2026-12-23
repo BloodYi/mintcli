@@ -43,5 +43,5 @@ tokenMonitorRoutes.get('/sessions/:sessionId/models', asyncHandler(async (req, r
     throw new AppError('Invalid session id', { code: 'INVALID_SESSION_ID', statusCode: 400 });
   }
   res.setHeader('Cache-Control', 'no-store');
-  res.json(await tokenMonitorService.replyModels(sessionId));
+  res.json(await tokenMonitorService.replyModels(sessionId, typeof req.query.known === 'string' ? req.query.known : undefined));
 }));

@@ -8,8 +8,10 @@ import {
   sessionsService,
 } from '@/modules/providers/index.js';
 import {
+  abortChatRun,
   broadcastSessionUpserted,
   chatRunRegistry,
+  lastTurnSettings,
   queueOrRunDetachedChatTurn,
   runDetachedChatTurn,
 } from '@/modules/websocket/index.js';
@@ -1194,8 +1196,10 @@ export const externalMcpService = {
       throw new AppError(`Thread "${normalizedId}" not found.`, { code: 'THREAD_NOT_FOUND', statusCode: 404 });
     }
     const provider = row.provider as LLMProvider;
-    const wasRunning = chatRunRegistry.isProcessing(normalizedId);
-    const aborted = await providerRuntimeService.abort(provider, normalizedId);
+    const stopped = await abortChatRun(normalizedId, { runtime: providerRuntimeService });
+    const wasRunning = stopped !== null;
+    // Between turns the session can still hold a process open for background work.
+    const aborted = stopped ?? await providerRuntimeService.abort(provider, normalizedId);
     if (aborted || wasRunning) {
       try {
         await chatRunRegistry.getTurnHooks()?.onAbortSession?.(normalizedId);
@@ -1410,6 +1414,7 @@ export const externalMcpService = {
         userId: input.userId,
         content: prompt,
         options: {
+          ...lastTurnSettings(sessionId, { permissions: false }),
           ...(row.project_path ? { cwd: row.project_path, projectPath: row.project_path } : {}),
           ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
         },

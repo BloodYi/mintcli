@@ -947,7 +947,7 @@ export default function ChatComposer({
               providerLabel={providerLabel}
             />
 
-            <BackgroundCompactionBadge sessionId={sessionId} isLoading={isLoading} />
+            <BackgroundCompactionBadge sessionId={sessionId} />
 
             {onTriggerIdleCompaction && (
               <IdleCompactionChip

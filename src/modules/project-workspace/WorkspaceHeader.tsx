@@ -96,7 +96,7 @@ export default function WorkspaceHeader({
         )}
       >
         <Sparkles className={isMobile ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
-        {!isMobile && <span>Dot</span>}
+        {!isMobile && <span className="workspace-header-extra">Dot</span>}
       </button>
       {dotOpen && (
         <Suspense fallback={null}>
@@ -320,9 +320,10 @@ export default function WorkspaceHeader({
   }
 
   return (
-    <header className="pwa-header-safe relative z-30 flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
+    <header className="workspace-header pwa-header-safe relative z-30 flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
       <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-        <div className={cn('flex min-w-0 items-center gap-2 sm:flex-[1_1_18rem]', onDesktopAccountSlotChange && activeTab === 'chat' ? 'sm:max-w-[min(52%,40rem)]' : 'sm:max-w-[min(34%,24rem)]')}>
+        {/* The tabs take the width they need; the title and account share the rest. */}
+        <div className={cn('flex min-w-0 items-center gap-2 sm:min-w-[16rem] sm:flex-[1_1_0%]', onDesktopAccountSlotChange && activeTab === 'chat' ? 'sm:max-w-[40rem]' : 'sm:max-w-[24rem]')}>
           {isMobile && <MobileMenuButton onMenuClick={onMenuClick} />}
           <WorkspaceTitle
             activeTab={activeTab}
@@ -340,7 +341,7 @@ export default function WorkspaceHeader({
           )}
         </div>
 
-        <div className="-mx-3 flex min-w-0 items-center justify-end gap-2 sm:mx-0 sm:flex-1">
+        <div className="-mx-3 flex min-w-0 items-center justify-end gap-2 sm:ml-auto sm:mr-0 sm:flex-initial">
           <div className="relative ml-auto w-fit max-w-full min-w-0">
             {canScrollLeft && (
               <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-12 bg-gradient-to-r from-background via-background/90 to-transparent" />

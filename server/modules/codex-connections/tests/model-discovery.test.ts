@@ -96,3 +96,38 @@ test('model preview route validates input and passes only discovery fields to it
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+test('a turn reuses the last model list of an API account, also when its server has none', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'api-turn-models-'));
+  const previousRoot = process.env.CODEX_CONNECTIONS_ROOT;
+  process.env.CODEX_CONNECTIONS_ROOT = root;
+  const save = (apiKey: string, model?: string) => fs.writeFileSync(path.join(root, 'store.json'), JSON.stringify({ activeId: 'turn-api', connections: [
+    { id: 'turn-api', kind: 'api', name: 'API', home: root, baseUrl: 'https://1.1.1.1/v1', apiKey, ...(model ? { model } : {}) },
+  ] }));
+  let asked = 0, available = true;
+  t.mock.method(globalThis, 'fetch', async () => { asked += 1; return available ? Response.json({ data: [{ id: `model-${asked}` }] }) : new Response('', { status: 404 }); });
+  const turn = async () => (await connectionService.apiModelCatalog('turn-api', 60 * 60_000)).OPTIONS.map((option) => option.value);
+  try {
+    save('first-key');
+    assert.deepEqual(await turn(), ['model-1']);
+    assert.deepEqual(await turn(), ['model-1']);
+    assert.deepEqual((await connectionService.apiModelCatalog('turn-api')).OPTIONS.map((option) => option.value), ['model-2']);
+    assert.deepEqual(await turn(), ['model-2']);
+    save('second-key');
+    assert.deepEqual(await turn(), ['model-3']);
+
+    available = false;
+    save('third-key', 'typed-model');
+    assert.deepEqual(await turn(), ['typed-model']);
+    assert.deepEqual(await turn(), ['typed-model']);
+    assert.equal(asked, 4);
+    // Without a model to fall back on there is nothing to work with, so the next turn asks again.
+    save('fourth-key');
+    assert.deepEqual(await turn(), []);
+    assert.deepEqual(await turn(), []);
+    assert.equal(asked, 6);
+  } finally {
+    if (previousRoot === undefined) delete process.env.CODEX_CONNECTIONS_ROOT; else process.env.CODEX_CONNECTIONS_ROOT = previousRoot;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

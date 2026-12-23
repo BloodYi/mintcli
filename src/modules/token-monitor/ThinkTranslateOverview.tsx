@@ -1,5 +1,5 @@
-import type { MonitorThinkTranslateSummary } from '@/shared/types';
-import { formatMonitorDuration, formatTokenSpeed } from '@/shared/utils';
+import type { MonitorPricing, MonitorThinkTranslateSummary } from '@/shared/types';
+import { computeMonitorTokenCost, formatMonitorDuration, formatMonitorUsd, formatTokenSpeed, summarizeMonitorCost } from '@/shared/utils';
 
 const count = (value: number) => value.toLocaleString();
 
@@ -16,13 +16,17 @@ function formatRemainingCooldown(seconds: number): string {
   return `${Math.ceil(seconds)}s`;
 }
 
-/** Used by TokenMonitor dialog to display thinking-translation model usage, tok/s throughput, and quota failover status. */
+/** Used by TokenMonitor dialog to display thinking-translation model usage, API-equivalent cost, tok/s throughput, and quota failover status. */
 export function ThinkTranslateOverview({
   summary,
+  pricing,
 }: {
   summary?: MonitorThinkTranslateSummary | null;
+  pricing?: MonitorPricing | null;
 }) {
   if (!summary) return null;
+
+  const cost = pricing ? summarizeMonitorCost(summary.models, pricing) : null;
 
   const speedLabel = formatTokenSpeed(summary.speed);
   const hasAlerts = summary.cooldowns.length > 0 || summary.fallbackCalls > 0 || summary.failedCalls > 0;
@@ -38,6 +42,7 @@ export function ThinkTranslateOverview({
         </span>
         <span className="flex items-center gap-2 font-mono text-xs text-muted-foreground">
           {speedLabel && <span className="text-emerald-700 dark:text-emerald-400">⚡ {speedLabel}</span>}
+          {cost && cost.pricedTokens > 0 && <span className="text-amber-700 dark:text-amber-400">≈ {formatMonitorUsd(cost.cost.total)}</span>}
           <span>{count(summary.tokens.total)} tokens</span>
         </span>
       </summary>
@@ -53,7 +58,7 @@ export function ThinkTranslateOverview({
           {' · '}
           配置模型：
           <span className="font-mono text-foreground">{summary.configuredModel || '默认轻量模型'}</span>
-          <span className="ml-1.5 text-[11px]">（翻译用量独立计量，不计入上方对话会话总计）</span>
+          <span className="ml-1.5 text-[11px]">（翻译用量独立计量，不计入各模型的会话用量，已计入全部来源合计）</span>
         </p>
 
         {summary.cooldowns.length > 0 && (
@@ -108,6 +113,7 @@ export function ThinkTranslateOverview({
             <p className="text-[11px] font-medium text-muted-foreground">各翻译模型累计用量</p>
             {summary.models.map(row => {
               const rowSpeed = formatTokenSpeed(row.speed);
+              const rowCost = computeMonitorTokenCost(row.tokens, pricing?.models[row.model]);
               return (
                 <div
                   key={row.model}
@@ -121,6 +127,7 @@ export function ThinkTranslateOverview({
                   </span>
                   <span className="flex shrink-0 items-center gap-2 font-mono">
                     {rowSpeed && <span className="text-emerald-700 dark:text-emerald-400">⚡ {rowSpeed}</span>}
+                    {pricing && <span className={rowCost ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}>{rowCost ? formatMonitorUsd(rowCost.total) : '未计价'}</span>}
                     <span>{count(row.tokens.total)} tokens</span>
                   </span>
                 </div>

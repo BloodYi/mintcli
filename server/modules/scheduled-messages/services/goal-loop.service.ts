@@ -5,6 +5,7 @@ import { providerRuntimeService, sessionsService } from '@/modules/providers/ind
 import {
   chatRunRegistry,
   connectedClients,
+  lastTurnSettings,
   queueOrRunDetachedChatTurn,
   WS_OPEN_STATE,
 } from '@/modules/websocket/index.js';
@@ -333,6 +334,7 @@ export const goalLoopService = {
         sessionId,
         userId: goal.userId,
         content: prompt,
+        options: lastTurnSettings(sessionId, { permissions: true }),
       },
       { runtime: providerRuntimeService },
     ).catch((error) => {

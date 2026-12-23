@@ -284,38 +284,40 @@ function WorkspaceMain({
         <div className={`flex min-h-0 min-w-[200px] flex-col overflow-hidden ${editorExpanded ? 'hidden' : ''} flex-1`}>
           <div className={`h-full ${activeTab === 'chat' ? 'block' : 'hidden'}`}>
             <WorkspaceErrorBoundary showDetails>
-              <ChatInterface
-                isActive={activeTab === 'chat'}
-                isMobile={isMobile}
-                mobileAccountSlot={isMobile ? mobileAccountSlot : null}
-                desktopAccountSlot={isMobile ? null : desktopAccountSlot}
-                isEditorDocked={!isMobile && Boolean(editingFile) && !editorExpanded}
-                mobileToolsSlot={isMobile ? mobileToolsSlot : null}
-                mobileExportSlot={isMobile ? mobileExportSlot : null}
-                onCloseMobileAccount={isMobile ? handleCloseMobileAccount : undefined}
-                onCloseMobileControls={isMobile ? handleCloseMobileControls : undefined}
-                onActiveConnectionChange={setActiveConnection}
-                selectedProject={selectedProject}
-                selectedSession={selectedSession}
-                ws={ws}
-                sendMessage={sendMessage}
-                onFileOpen={handleFileOpen}
-                onNavigateToSession={onNavigateToSession}
-                onStartNewSession={handleStartNewSession}
-                onSessionEstablished={onSessionEstablished}
-                onShowSettings={onShowSettings}
-                showRawParameters={showRawParameters}
-                showThinking={showThinking}
-                agyUseClaude={agyUseClaude}
-                agyArmor={agyArmor}
-                agyTransam={agyTransam}
-                agyFast={agyUsingApiConnection ? false : agyFast}
-                onAgyApiConnectionChange={setAgyUsingApiConnection}
-                externalMessageUpdate={externalMessageUpdate}
-                newSessionTrigger={newSessionTrigger}
-                onShowAllTasks={tasksEnabled ? showAllTasks : null}
-                onOpenBrowserTab={shouldShowBrowserTab ? () => setActiveTab('browser') : undefined}
-              />
+              <React.Suspense fallback={<div role="status" className="p-4 text-sm">加载聊天中…</div>}>
+                <ChatInterface
+                  isActive={activeTab === 'chat'}
+                  isMobile={isMobile}
+                  mobileAccountSlot={isMobile ? mobileAccountSlot : null}
+                  desktopAccountSlot={isMobile ? null : desktopAccountSlot}
+                  isEditorDocked={!isMobile && Boolean(editingFile) && !editorExpanded}
+                  mobileToolsSlot={isMobile ? mobileToolsSlot : null}
+                  mobileExportSlot={isMobile ? mobileExportSlot : null}
+                  onCloseMobileAccount={isMobile ? handleCloseMobileAccount : undefined}
+                  onCloseMobileControls={isMobile ? handleCloseMobileControls : undefined}
+                  onActiveConnectionChange={setActiveConnection}
+                  selectedProject={selectedProject}
+                  selectedSession={selectedSession}
+                  ws={ws}
+                  sendMessage={sendMessage}
+                  onFileOpen={handleFileOpen}
+                  onNavigateToSession={onNavigateToSession}
+                  onStartNewSession={handleStartNewSession}
+                  onSessionEstablished={onSessionEstablished}
+                  onShowSettings={onShowSettings}
+                  showRawParameters={showRawParameters}
+                  showThinking={showThinking}
+                  agyUseClaude={agyUseClaude}
+                  agyArmor={agyArmor}
+                  agyTransam={agyTransam}
+                  agyFast={agyUsingApiConnection ? false : agyFast}
+                  onAgyApiConnectionChange={setAgyUsingApiConnection}
+                  externalMessageUpdate={externalMessageUpdate}
+                  newSessionTrigger={newSessionTrigger}
+                  onShowAllTasks={tasksEnabled ? showAllTasks : null}
+                  onOpenBrowserTab={shouldShowBrowserTab ? () => setActiveTab('browser') : undefined}
+                />
+              </React.Suspense>
             </WorkspaceErrorBoundary>
           </div>
 

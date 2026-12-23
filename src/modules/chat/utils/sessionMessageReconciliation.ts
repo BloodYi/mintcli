@@ -3,6 +3,8 @@ import type { NormalizedMessage } from '@/shared/types';
 const LOCAL_USER_DEDUPE_WINDOW_MS = 5 * 60 * 1000;
 // Browser clocks can run ahead of saved turns. The history anchor excludes earlier repeats.
 const LOCAL_USER_DEDUPE_CLOCK_SKEW_MS = 2 * 60 * 1000;
+// The server's own echo shares the saved turn's clock, and is sent before that turn is saved.
+const SERVER_ECHO_CLOCK_SKEW_MS = 2_000;
 const LOCAL_ATTACHMENT_ONLY_DEDUPE_WINDOW_MS = 30_000;
 
 type UserTurnFingerprint = {
@@ -72,6 +74,7 @@ function findServerEchoForLocalUser(
   const dedupeWindow = localFingerprint.text
     ? LOCAL_USER_DEDUPE_WINDOW_MS
     : LOCAL_ATTACHMENT_ONLY_DEDUPE_WINDOW_MS;
+  const clockSkew = localMessage.seq === undefined ? LOCAL_USER_DEDUPE_CLOCK_SKEW_MS : SERVER_ECHO_CLOCK_SKEW_MS;
   let closestMatch: NormalizedMessage | null = null;
   let closestTimeDifference = Number.POSITIVE_INFINITY;
 
@@ -90,7 +93,7 @@ function findServerEchoForLocalUser(
     if (
       serverTime === null
       || (lastKnownTime !== null && serverTime <= lastKnownTime)
-      || serverTime < localTime - LOCAL_USER_DEDUPE_CLOCK_SKEW_MS
+      || serverTime < localTime - clockSkew
       || serverTime - localTime > dedupeWindow
     ) {
       continue;

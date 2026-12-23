@@ -20,7 +20,7 @@ export class CodexProviderAuth implements IProviderAuth {
    * it is. Managed installations use mintcli's selected private release;
    * other hosts fall back to the application's bundled npm package.
    */
-  checkInstalled(): CliVersionProbe {
+  async checkInstalled(): Promise<CliVersionProbe> {
     let launcherPath: string;
     try {
       launcherPath = resolveCodexLauncher();
@@ -34,8 +34,11 @@ export class CodexProviderAuth implements IProviderAuth {
    * Returns Codex SDK availability and credential status.
    */
   async getStatus(): Promise<ProviderAuthStatus> {
-    const { installed, version: installedVersion } = this.checkInstalled();
-    let credentials = await this.checkCredentials();
+    const [{ installed, version: installedVersion }, storedCredentials] = await Promise.all([
+      this.checkInstalled(),
+      this.checkCredentials(),
+    ]);
+    let credentials = storedCredentials;
     if (credentials.authenticated && resolveCodexConnection().kind === 'chatgpt') {
       try { await getCodexModelCatalog(); }
       catch (error) { credentials = { ...credentials, authenticated: false, error: error instanceof Error ? error.message : '官方授权检查失败' }; }

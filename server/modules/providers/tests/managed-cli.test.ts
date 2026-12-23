@@ -20,7 +20,7 @@ test('Codex version probes and catalog follow the selected private release after
     await writeFile(manifest, '{"version":"0.166.0"}');
     assert.equal(resolveManagedCli('codex'), launcher);
     assert.equal(resolveCodexLauncher(), launcher);
-    assert.equal(new CodexProviderAuth().checkInstalled().version, '0.166.0');
+    assert.equal((await new CodexProviderAuth().checkInstalled()).version, '0.166.0');
     assert.equal(readCodexVersion(), '0.166.0');
     await writeFile(manifest, '{"version":"0.167.0"}');
     assert.equal(readCodexVersion(), '0.167.0', 'catalog version must not stay cached after an update');

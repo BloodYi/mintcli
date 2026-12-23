@@ -10,6 +10,7 @@ import {
   normalizeAgy,
 } from '@/modules/providers/list/antigravity/antigravity.provider.js';
 import type { AnyRecord, NormalizedMessage } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
 
 function sseStream(events: AnyRecord[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -326,4 +327,229 @@ test('AntigravityProvider.runtime.injectMessage injects mid-turn and transitions
     sessionsDb.getSessionById = originalGetSession;
     sessionsDb.createSession = originalCreateSession;
   }
+});
+
+test('a failed reply shows its reason once, below what was said, live and from the saved conversation', () => {
+  const steps = [
+    { id: 'a1:tool:1', type: 'tool_use', toolId: 'call-1', toolName: 'Read', status: 'completed', timestamp: '2026-01-01T10:00:01.000Z' },
+    { id: 'a1:text:2', type: 'text', content: 'Half an answer', timestamp: '2026-01-01T10:00:02.000Z' },
+  ];
+  const reply = { id: 'a1', role: 'assistant', status: 'error', created_at: Date.parse('2026-01-01T10:00:00.000Z') / 1000 };
+  const notes = '\n\n_Error: Quota used up_';
+  const live = normalizeAgy({ ...reply, content: 'Half an answer' + notes, errorText: notes, steps }, 'app-1');
+  // The bridge does not save `errorText`; only the end of `content` still tells.
+  const saved = normalizeAgy({ ...reply, content: 'Half an answer' + notes, steps }, 'app-1');
+
+  for (const rows of [live, saved]) {
+    assert.deepEqual(rows.map((row) => [row.kind, row.id, row.content]), [
+      ['tool_use', 'a1:tool:1', undefined],
+      ['text', 'a1:text:2', 'Half an answer'],
+      ['error', 'a1:error', 'Quota used up'],
+    ]);
+    assert.equal(rows[2].timestamp, '2026-01-01T10:00:02.000Z');
+  }
+
+  // The bridge gives a reply without any text one step that holds the notes.
+  const onlyNotes = '\n\n_Error: first_\n\n_Error: second_';
+  for (const steps of [[], [{ id: 'a1:text:1', type: 'text', content: onlyNotes }]]) {
+    const nothingSaid = normalizeAgy({ ...reply, content: onlyNotes, steps }, 'app-1');
+    assert.deepEqual(nothingSaid.map((row) => [row.kind, row.content]), [['error', 'first\n\nsecond']]);
+  }
+
+  const quoted = normalizeAgy({ ...reply, status: 'complete', content: 'It printed\n\n_Error: x_', steps: [] }, 'app-1');
+  assert.deepEqual(quoted.map((row) => [row.kind, row.content]), [['text', 'It printed\n\n_Error: x_']]);
+});
+
+test('a reply the user stopped is marked as interrupted, not as an error', () => {
+  const note = '\n\n_Stopped: Response cancelled_';
+  const reply = { id: 'a1', role: 'assistant', status: 'stopped', content: 'Half' + note };
+  const steps = [{ id: 'a1:text:1', type: 'text', content: 'Half' }];
+  for (const message of [{ ...reply, steps, errorText: note }, { ...reply, steps }, { ...reply, steps: [] }]) {
+    const rows = normalizeAgy(message, 'app-1');
+    assert.deepEqual(rows.map((row) => [row.kind, row.content ?? row.summary]), [['text', 'Half'], ['task_notification', 'Turn interrupted']]);
+    assert.equal(rows[1].status, 'info');
+  }
+});
+
+const CONVERSATION = 'conv-kept-going';
+
+/** Runs one turn against a scripted bridge and returns what reached the chat and the requests the bridge got. */
+async function runAgainstBridge(input: {
+  options?: AnyRecord;
+  respond: (method: string, target: string) => Response | undefined;
+  whileRunning?: (provider: AntigravityProvider) => Promise<void>;
+}) {
+  const provider = new AntigravityProvider();
+  const original = {
+    apiForAgent: connectionService.apiForAgent,
+    startChat: antigravityBridge.startChatForAccount,
+    request: antigravityBridge.request,
+    getSession: sessionsDb.getSessionById,
+    createSession: sessionsDb.createSession,
+  };
+  const sent: NormalizedMessage[] = [];
+  const requests: Array<{ method: string; target: string; body?: AnyRecord }> = [];
+  connectionService.apiForAgent = () => null;
+  antigravityBridge.request = async (method, target, body, signal) => {
+    requests.push({ method, target, body: body as AnyRecord });
+    signal?.throwIfAborted();
+    return input.respond(method, target) ?? Response.json({ detail: 'unexpected request' }, { status: 500 });
+  };
+  antigravityBridge.startChatForAccount = (_account, payload, signal) =>
+    antigravityBridge.request('POST', '/api/chat', payload, signal);
+  sessionsDb.getSessionById = () => null;
+  sessionsDb.createSession = (() => 'app-resume') as typeof sessionsDb.createSession;
+
+  let failure: unknown = null;
+  try {
+    const run = provider.runtime.run(
+      'please continue',
+      { sessionId: 'app-resume', cwd: '/tmp', ...input.options },
+      { send: (msg) => sent.push(msg as NormalizedMessage), setSessionId: () => undefined },
+      {
+        resolveProviderSessionId: () => CONVERSATION,
+        resolveResumeModel: async () => undefined,
+        getProviderModels: async () => ({ OPTIONS: [], DEFAULT: '' }),
+        normalizeMessage: () => [],
+        isProviderInstalled: async () => true,
+      },
+    ).catch((error: unknown) => { failure = error; });
+    await input.whileRunning?.(provider);
+    await run;
+  } finally {
+    connectionService.apiForAgent = original.apiForAgent;
+    antigravityBridge.startChatForAccount = original.startChat;
+    antigravityBridge.request = original.request;
+    sessionsDb.getSessionById = original.getSession;
+    sessionsDb.createSession = original.createSession;
+  }
+  return { sent, requests, failure: failure as Error | null };
+}
+
+const historyPath = `/api/conversations/${CONVERSATION}/messages`;
+const RUN_STARTED = '2026-01-01T10:00:00.000Z';
+const secondsAfterStart = (seconds: number) => Date.parse(RUN_STARTED) / 1000 + seconds;
+
+const sse = (events: AnyRecord[]) => new Response(sseStream(events), { headers: { 'Content-Type': 'text/event-stream' } });
+
+/** The history of a turn the bridge is generating: one segment is done, a second one is being written. */
+const generating = () => Response.json({
+  revision: 'r1',
+  active_turn: { id: 'turn-kept-going', status: 'running' },
+  messages: [
+    { id: 'u1', role: 'user', content: 'refactor it', created_at: secondsAfterStart(0), turnId: 'turn-kept-going' },
+    { id: 'a1', role: 'assistant', content: 'Looking.', status: 'streaming', created_at: secondsAfterStart(1), turnId: 'turn-kept-going',
+      steps: [{ id: 'a1:tool:1', type: 'tool_use', toolId: 'call-1', toolName: 'Read', status: 'running' }] },
+    { id: 'a2', role: 'assistant', content: 'Half', status: 'streaming', created_at: secondsAfterStart(2), turnId: 'turn-kept-going', steps: [] },
+  ],
+});
+
+const restOfTurn = () => sse([
+  { event: 'start', turn_id: 'turn-kept-going', cursor: 0 },
+  { event: 'snapshot', cursor: 41, message: { id: 'a2', role: 'assistant', content: 'Half', status: 'streaming',
+    steps: [{ id: 'a2:text:1', type: 'text', content: 'Half' }] } },
+  { event: 'tool_result', cursor: 42, tool_id: 'call-1', content: 'file text' },
+  { event: 'delta', cursor: 43, step_id: 'a2:text:1', delta: ' done.' },
+  { event: 'done', cursor: 44, status: 'complete' },
+]);
+
+test('a turn resumed after a restart follows the one the bridge kept generating instead of sending a prompt', async () => {
+  const { sent, requests, failure } = await runAgainstBridge({
+    options: { interruptedRunStartedAt: RUN_STARTED },
+    respond: (_method, target) => target === historyPath ? generating() : target.endsWith('/events?cursor=0') ? restOfTurn() : undefined,
+  });
+
+  assert.equal(failure, null);
+  assert.deepEqual(requests.map(({ method, target }) => `${method} ${target}`), [
+    `GET ${historyPath}`,
+    'GET /api/turns/turn-kept-going/events?cursor=0',
+  ]);
+  assert.equal(sent.some((row) => row.role === 'user'), false);
+  assert.equal(sent.filter((row) => row.id === 'a2:text:1').at(-1)?.content, 'Half done.');
+  // The tool call belongs to the segment written before the restart.
+  const tool = sent.filter((row) => row.toolId === 'call-1').at(-1);
+  assert.equal(tool?.id, 'a1:tool:1');
+  assert.deepEqual(tool?.toolResult, { content: 'file text', isError: false });
+  assert.equal(sent.at(-1)?.kind, 'complete');
+  assert.equal(sent.at(-1)?.exitCode, 0);
+});
+
+test('a turn that finished by itself during the restart is not prompted to continue', async () => {
+  const finished = (createdAt: number) => Response.json({
+    revision: 'r2',
+    active_turn: null,
+    messages: [{ id: 'a1', role: 'assistant', content: 'All done.', status: 'complete', created_at: createdAt }],
+  });
+  const during = await runAgainstBridge({
+    options: { interruptedRunStartedAt: RUN_STARTED },
+    respond: () => finished(secondsAfterStart(5)),
+  });
+  assert.deepEqual(during.requests.map((request) => request.method), ['GET']);
+  assert.deepEqual(during.sent.map((row) => [row.kind, row.exitCode]), [['complete', 0]]);
+
+  // An older reply says nothing about the turn that was cut off.
+  const before = await runAgainstBridge({
+    options: { interruptedRunStartedAt: RUN_STARTED },
+    respond: (method) => method === 'GET' ? finished(secondsAfterStart(-60)) : sse([{ event: 'done', cursor: 1, status: 'complete' }]),
+  });
+  assert.equal(before.requests.at(-1)?.target, '/api/chat');
+  assert.equal(before.requests.at(-1)?.body?.messages[0].content, 'please continue');
+});
+
+test('a resumed turn waits for a bridge that is still starting, unless it is stopped', async () => {
+  let attempts = 0;
+  const starting = () => {
+    attempts += 1;
+    throw new AppError('Antigravity 服务暂时无法连接，请稍后重试。', { code: 'ANTIGRAVITY_UNAVAILABLE', statusCode: 502 });
+  };
+  const resumed = await runAgainstBridge({
+    options: { interruptedRunStartedAt: RUN_STARTED },
+    respond: (_method, target) => {
+      if (target !== historyPath) return restOfTurn();
+      return attempts < 1 ? starting() : generating();
+    },
+  });
+  assert.equal(resumed.failure, null);
+  assert.equal(resumed.sent.at(-1)?.exitCode, 0);
+
+  const stopped = await runAgainstBridge({
+    options: { interruptedRunStartedAt: RUN_STARTED },
+    respond: starting,
+    whileRunning: async (provider) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // The bridge is not up to confirm the stop.
+      await assert.rejects(async () => provider.runtime.abort('app-resume'));
+    },
+  });
+  assert.equal(stopped.requests.some((request) => request.target === '/api/chat'), false);
+  assert.equal(stopped.sent.at(-1)?.aborted, true);
+
+  // Anything else the user sends meanwhile fails at once, with the reason.
+  const ordinary = await runAgainstBridge({ respond: starting });
+  assert.equal(ordinary.requests.length, 1);
+  assert.deepEqual(ordinary.sent.map((row) => row.kind), ['error', 'complete']);
+  assert.equal(ordinary.sent[0].content, 'Antigravity 服务暂时无法连接，请稍后重试。');
+});
+
+test('a message sent while the bridge is generating a turn mintcli lost track of joins that turn', async () => {
+  const clientMessageId = 'a0b0c0d0-1234-4321-8765-123456789abc';
+  const joined = await runAgainstBridge({
+    options: { clientMessageId },
+    respond: (method, target) => {
+      if (target === historyPath) return generating();
+      return method === 'POST' ? Response.json({ ok: true }) : restOfTurn();
+    },
+  });
+  assert.equal(joined.failure, null);
+  assert.equal(joined.requests[1].target, '/api/turns/turn-kept-going/messages');
+  assert.equal(joined.requests[1].body?.content, 'please continue');
+  assert.equal(joined.sent[0].id, clientMessageId);
+  assert.equal(joined.sent.filter((row) => row.id === 'a2:text:1').at(-1)?.content, 'Half done.');
+
+  const refused = await runAgainstBridge({
+    respond: (_method, target) => target === historyPath ? generating() : Response.json({ detail: 'no' }, { status: 409 }),
+  });
+  assert.equal(refused.sent[0].kind, 'error');
+  assert.match(String(refused.sent[0].content), /仍在生成/);
+  assert.equal(refused.sent.at(-1)?.exitCode, 1);
 });

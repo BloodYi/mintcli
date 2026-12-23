@@ -16,9 +16,11 @@ import {
   sessionsService,
 } from '@/modules/providers/index.js';
 import {
+  abortChatRun,
   broadcastSessionUpserted,
   chatRunRegistry,
   connectedClients,
+  lastTurnSettings,
   queueOrRunDetachedChatTurn,
   runDetachedChatTurn,
   WS_OPEN_STATE,
@@ -1294,6 +1296,7 @@ export const orchestratorService = {
             userId: scope.userId,
             content: buildParentWakeupPrompt(updated),
             options: {
+              ...lastTurnSettings(updated.parentSessionId, { permissions: false }),
               permissionMode: scope.permissionMode,
               ...(scope.connectionId ? { connectionId: scope.connectionId } : {}),
             },
@@ -1462,14 +1465,7 @@ export const orchestratorService = {
     // Cascade cancel any nested grandchildren first.
     await this.cancelChildrenForParent(task.childSessionId, 'Parent sub-agent was cancelled.');
 
-    if (chatRunRegistry.isProcessing(task.childSessionId)) {
-      try {
-        await providerRuntimeService.abort(task.provider, task.childSessionId);
-      } catch {
-        // Proceed with synthetic completion below.
-      }
-      chatRunRegistry.completeRun(task.childSessionId, { exitCode: 0, aborted: true });
-    }
+    await abortChatRun(task.childSessionId, { runtime: providerRuntimeService });
 
     const updated = updateTask(task.id, {
       status: 'cancelled',
@@ -1562,6 +1558,7 @@ export const orchestratorService = {
               toolInput: input.input,
             }),
             options: {
+              ...lastTurnSettings(task.parentSessionId, { permissions: false }),
               ...(parentScope?.permissionMode ? { permissionMode: parentScope.permissionMode } : {}),
               ...(parentScope?.connectionId ? { connectionId: parentScope.connectionId } : {}),
             },

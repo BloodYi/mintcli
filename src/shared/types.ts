@@ -2002,6 +2002,23 @@ export type MonitorTokens = {
   total: number;
   /** Subset of cacheWrite billed at the 1-hour prompt-cache rate (Claude); absent elsewhere. */
   cacheWrite1h?: number;
+  /**
+   * Subsets of these tokens billed at another list-price tier, keyed by `MonitorModelPrice.tiers`
+   * name (`long`, `priority`, `fast`, ...). Already included in the counts above; never add them again.
+   */
+  billing?: Record<string, MonitorBilledTokens>;
+};
+
+/** Tokens of requests billed at one non-standard price tier; a subset of the owning `MonitorTokens`. */
+export type MonitorBilledTokens = Pick<MonitorTokens, 'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'cacheWrite1h'>;
+
+/** Complete USD-per-token rates of one billing tier. */
+export type MonitorTierPrice = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cacheWrite1h: number;
 };
 
 /** First-party API list prices (USD per token) resolved for one model label. */
@@ -2022,6 +2039,10 @@ export type MonitorModelPrice = {
   cacheWrite: number;
   /** 1-hour prompt-cache write (Anthropic); equals cacheWrite elsewhere. */
   cacheWrite1h: number;
+  /** Prompt tokens above which one request is billed entirely at the `long` tier. */
+  longContextAbove?: number;
+  /** Surcharge tiers with their complete rates; absent when the model has a single price. */
+  tiers?: Record<string, MonitorTierPrice>;
 };
 
 /** USD cost of one token bucket at API list prices, split by billing category (cacheWrite includes 1-hour writes). */
@@ -2059,6 +2080,29 @@ export type MonitorPricing = {
   models: Record<string, MonitorModelPrice | null>;
 };
 
+/**
+ * Usage no indexed session reports, summed per source: `agy-session`, `agy-unlisted`, `codex-subagent`,
+ * `codex-unlisted`, `claude-subagent`, `claude-unlisted`, `think-translate` or `text-generation`.
+ * AGY rows exclude everything the session ledger may already contain, so they are lower bounds.
+ */
+export type MonitorSupplementRow = {
+  source: string;
+  provider: string;
+  /** Conversations, transcripts or calls behind the row. */
+  items: number;
+  tokens: number;
+  usd: number;
+  unpriced: number;
+};
+
+/** Installation-wide usage and cost: booked sessions, including deleted ones, plus supplemental sources. */
+export type MonitorUsageLedger = {
+  providers: { provider: string; sessions: number; tokens: number; usd: number; unpriced: number }[];
+  supplement: MonitorSupplementRow[];
+  /** True until the first supplemental scan after a server start has finished. */
+  scanning: boolean;
+};
+
 /** Numeric/model-only monitor record for one reply; aliases cover native text blocks.
  * A null reported model must never be replaced by the selected/requested model. */
 export type ReplyModelEvidence = {
@@ -2072,8 +2116,12 @@ export type ReplyModelEvidence = {
   plugins?: string[];
 };
 
-/** Session-scoped model metadata shared by the monitor provider and reply annotations. */
-export type ReplyModelIndex = { sessionId: string; status: string; models: ReplyModelEvidence[] };
+/**
+ * Session-scoped model metadata shared by the monitor provider and reply annotations.
+ * An answer to a request that named the `tag` of an earlier one holds only the records
+ * from position `from` on.
+ */
+export type ReplyModelIndex = { sessionId: string; status: string; models: ReplyModelEvidence[]; from?: number; tag?: string };
 
 /** Provenance label distinguishing response-reported model evidence from request-only history. */
 export type MonitorModelAttributionSource = 'reported' | 'mixed' | 'requested' | 'unattributed';
@@ -2203,6 +2251,8 @@ export type MonitorSessionsPayload = {
   summary?: MonitorGlobalSummary;
   thinkTranslate?: MonitorThinkTranslateSummary;
   checkedAt?: number;
+  /** Installation-wide totals shown beside the listed sessions; absent when the ledger is unavailable. */
+  ledger?: MonitorUsageLedger;
   /** API list prices for every model label in the payload; absent when pricing is unavailable. */
   pricing?: MonitorPricing;
 };

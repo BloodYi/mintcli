@@ -30,6 +30,30 @@ function addTokensInto(target: MonitorTokens, delta: MonitorTokens): void {
   target.total += safeNonNegative(delta.total);
   const write1h = safeNonNegative(delta.cacheWrite1h);
   if (write1h > 0) target.cacheWrite1h = safeNonNegative(target.cacheWrite1h) + write1h;
+  for (const [tier, tokens] of Object.entries(delta.billing ?? {})) addBilledTokens(target, tier, tokens);
+}
+
+/**
+ * Marks tokens already counted in `target` as billed at a non-standard price tier.
+ * Used by the monitor service for daily buckets and by the supplemental usage scan.
+ */
+export function addBilledTokens(target: MonitorTokens, tier: string, tokens: Partial<MonitorTokens>): void {
+  target.billing ??= {};
+  const bucket = target.billing[tier] ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  bucket.input += safeNonNegative(tokens.input);
+  bucket.output += safeNonNegative(tokens.output);
+  bucket.cacheRead += safeNonNegative(tokens.cacheRead);
+  bucket.cacheWrite += safeNonNegative(tokens.cacheWrite);
+  const write1h = safeNonNegative(tokens.cacheWrite1h);
+  if (write1h > 0) bucket.cacheWrite1h = safeNonNegative(bucket.cacheWrite1h) + write1h;
+}
+
+/** Resolves the price tier of one request from its model, prompt size and response-reported service tier. */
+export type BillingTierResolver = (model: string, promptTokens: number, serviceTier?: string | null) => string | null;
+
+/** Prompt size of one request; OpenAI and Anthropic long-context prices depend on it, cached or not. */
+export function promptTokens(tokens: MonitorTokens): number {
+  return tokens.input + tokens.cacheRead + tokens.cacheWrite;
 }
 
 function cloneTokens(source: MonitorTokens): MonitorTokens {
@@ -263,7 +287,28 @@ type MutableModelBucket = {
   /** Raw per-turn cache-write totals, used to carry the 1-hour share through reconciliation. */
   observedCacheWrite: number;
   observedCacheWrite1h: number;
+  /** Raw per-turn totals and price tiers, carried through reconciliation the same way. */
+  observedTotal: number;
+  observedBilling: MonitorTokens;
 };
+
+/** Re-applies the observed price tiers after totals were reconciled or rescaled. */
+function applyBillingShare(bucket: MutableModelBucket): void {
+  const tiers = Object.entries(bucket.observedBilling.billing ?? {});
+  if (!tiers.length || bucket.observedTotal <= 0) return;
+  for (const tokens of [bucket.tokens, bucket.reportedTokens]) {
+    delete tokens.billing;
+    const ratio = Math.min(1, tokens.total / bucket.observedTotal);
+    if (ratio <= 0) continue;
+    for (const [tier, observed] of tiers) {
+      const share = (key: 'input' | 'output' | 'cacheRead' | 'cacheWrite') => Math.min(tokens[key], Math.round(observed[key] * ratio));
+      addBilledTokens(tokens, tier, {
+        input: share('input'), output: share('output'), cacheRead: share('cacheRead'), cacheWrite: share('cacheWrite'),
+        cacheWrite1h: Math.min(share('cacheWrite'), Math.round((observed.cacheWrite1h ?? 0) * ratio)),
+      });
+    }
+  }
+}
 
 /** Re-applies the observed 1-hour cache-write share after totals were reconciled or rescaled. */
 function applyCacheWrite1hShare(bucket: MutableModelBucket): void {
@@ -307,6 +352,8 @@ export function buildSessionModelUsage(options: {
   reportedModels: string[];
   configuredModel: string | null;
   nativeCumulative?: boolean;
+  /** Pass only when every turn is one API request; tiers depend on the size of a single prompt. */
+  billingTier?: BillingTierResolver;
 }): {
   speed: number | null;
   latestSpeed: number | null;
@@ -342,6 +389,8 @@ export function buildSessionModelUsage(options: {
         timedDurationMs: 0,
         observedCacheWrite: 0,
         observedCacheWrite1h: 0,
+        observedTotal: 0,
+        observedBilling: emptyMonitorTokens(),
       };
       buckets.set(model, bucket);
     }
@@ -361,6 +410,9 @@ export function buildSessionModelUsage(options: {
       bucket.unattributed = true;
     }
     bucket.turnCount += 1;
+    bucket.observedTotal += safeNonNegative(turn.tokens.total);
+    const tier = options.billingTier?.(key, promptTokens(turn.tokens), turn.serviceTier);
+    if (tier) addBilledTokens(bucket.observedBilling, tier, turn.tokens);
     bucket.observedCacheWrite += safeNonNegative(turn.tokens.cacheWrite);
     bucket.observedCacheWrite1h += Math.min(
       safeNonNegative(turn.tokens.cacheWrite),
@@ -560,7 +612,10 @@ export function buildSessionModelUsage(options: {
     }
   }
 
-  for (const bucket of buckets.values()) applyCacheWrite1hShare(bucket);
+  for (const bucket of buckets.values()) {
+    applyCacheWrite1hShare(bucket);
+    applyBillingShare(bucket);
+  }
 
   const reconciledSpeed = computeTokensPerSec(timedOutputTokens, timedDurationMs);
   const denominator = Math.max(

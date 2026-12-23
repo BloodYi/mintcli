@@ -20,6 +20,7 @@ import type {
 import {
   AppError,
   createNormalizedMessage,
+  findFileWithSuffix,
   generateMessageId,
   readObjectRecord,
   sliceTailPage,
@@ -1018,40 +1019,6 @@ async function findCodexSubagentRollout(
   return null;
 }
 
-/** Depth-limited search for a file whose name ends with `suffix`. */
-async function findFileWithSuffix(directory: string, suffix: string, depth: number): Promise<string | null> {
-  let entries;
-  try {
-    entries = await fsp.readdir(directory, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-
-  const subdirectories: string[] = [];
-  for (const entry of entries) {
-    if (entry.isDirectory()) {
-      subdirectories.push(path.join(directory, entry.name));
-      continue;
-    }
-    if (entry.name.endsWith(suffix)) {
-      return path.join(directory, entry.name);
-    }
-  }
-
-  if (depth <= 0) {
-    return null;
-  }
-
-  for (const subdirectory of subdirectories) {
-    const match = await findFileWithSuffix(subdirectory, suffix, depth - 1);
-    if (match) {
-      return match;
-    }
-  }
-
-  return null;
-}
-
 type CodexSubagentTranscript = {
   activity: SubagentActivity[];
   nickname?: string;
@@ -1892,7 +1859,30 @@ async function getCodexSessionMessages(sessionId: string): Promise<CodexHistoryR
   }
 
   messages.sort((a, b) => new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime());
+  identifyCodexRows(messages);
   return { messages, tokenUsage: tokenUsage ?? undefined };
+}
+
+/**
+ * Gives every transcript row an id that is the same on each read.
+ *
+ * Codex writes none of its own. With a random one, a refreshed history looked
+ * like an entirely new one, and the client rebuilt every row on screen after
+ * each turn. What a row is and when it was written never change in this
+ * append-only file, and rows that share both keep their order.
+ */
+function identifyCodexRows(messages: AnyRecord[]): void {
+  const occurrences = new Map<string, number>();
+  for (const message of messages) {
+    if (message.uuid) {
+      continue;
+    }
+    const kind = message.type ?? message.message?.role;
+    const key = `codex_${kind}_${message.toolCallId || Date.parse(message.timestamp)}`;
+    const repeats = occurrences.get(key) ?? 0;
+    occurrences.set(key, repeats + 1);
+    message.uuid = repeats === 0 ? key : `${key}_${repeats}`;
+  }
 }
 
 /**
@@ -2088,8 +2078,8 @@ export class CodexSessionsProvider implements IProviderSessions {
         images: rawImages,
         files,
         // The enclosing turn, when the reader could name one. `baseId` is not
-        // usable for this: Codex rows carry no id, so it is synthesized per
-        // read and would address a different message every time.
+        // usable for this: the fork endpoint cuts at turns, and Codex itself
+        // knows no id for a row.
         transcriptAnchorId: readNonEmptyString(raw.turnId),
       })];
     }

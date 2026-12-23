@@ -4,16 +4,17 @@ import path from 'node:path';
 import { Agent, fetch as directFetch } from 'undici';
 
 import { findApplicationRoot, getAppDataDir, getModuleDirectory } from '@/shared/index.js';
-import type { AnyRecord as Row, MonitorModelPrice, MonitorPricing } from '@/shared/index.js';
+import type { AnyRecord as Row, MonitorModelPrice, MonitorPricing, MonitorTierPrice, MonitorTokens } from '@/shared/index.js';
 
 /**
  * API-equivalent pricing for Token Monitor cost estimates.
  *
  * Prices come from the MIT-licensed LiteLLM catalog (BerriAI/litellm
  * `model_prices_and_context_window.json`, the same public source ccusage and
- * tokscale use). Only first-party list prices are kept: Anthropic, OpenAI and
- * Google (Gemini API / Vertex). A bundled snapshot keeps costs available
- * offline; the server refreshes it at most once a day.
+ * tokscale use). Only first-party list prices are kept: Anthropic, OpenAI,
+ * Google (Gemini API / Vertex) and DeepSeek. DeepSeek's open-weight snapshots that
+ * LiteLLM lists only through a host use Novita's price. A bundled snapshot keeps
+ * costs available offline; the server refreshes it at most once a day.
  */
 /** Used by this service and `scripts/token-monitor-pricing-snapshot.ts` as the public catalog URL. */
 export const PRICING_SOURCE_URL =
@@ -22,6 +23,9 @@ const REFRESH_MS = 24 * 3600_000;
 const RETRY_MS = 30 * 60_000;
 const FETCH_TIMEOUT_MS = 30_000;
 const FIRST_PARTY_BARE = new Set(['anthropic', 'openai', 'vertex_ai-language-models']);
+/** Raised when entries gain fields; an older on-disk cache is then ignored instead of losing surcharges for a day. */
+const CATALOG_VERSION = 2;
+const SERVICE_TIERS = ['priority', 'ultrafast', 'flex'] as const;
 const EFFORT_SUFFIX = /-(?:minimal|low|medium|high|xhigh|max|thinking|latest|\d{8})$/;
 // Short release-channel tags such as `-trial`, `-n` or `-s`. Numeric tails (a different version)
 // and long tails (e.g. `-orchestrator`) stay unmatched.
@@ -55,11 +59,20 @@ const ANTIGRAVITY_MODEL_ALIASES = new Map([
   ['model_placeholder_m417', 'gemini-4-argon'],
   ['model_placeholder_m418', 'gemini-4-argon'],
   ['model_placeholder_m419', 'gemini-4-argon'],
+  // Not in the upstream table. AGY's own response metadata always pairs these two IDs with the
+  // display names `Gemini 4 Neon (XHigh)` and `Gemini 4 Hydrogen (High)`.
+  ['gemini-4-neon-control', 'gemini-4-neon'],
+  ['gemini-4-hydrogen-tiered', 'gemini-4-hydrogen'],
 ]);
 
-/** Compact catalog entry: USD per token. */
-type PricingCatalogEntry = { p: string; i: number; o: number; cr?: number; cw?: number; cw1h?: number };
-type PricingCatalog = { fetchedAt: number; source: string; entries: Record<string, PricingCatalogEntry> };
+/** Compact catalog rates: USD per token. */
+type PricingCatalogRates = { i: number; o: number; cr?: number; cw?: number; cw1h?: number };
+/**
+ * `lc` is the prompt size above which the whole request is billed at the `long` rates. `t` holds the
+ * complete rates of each non-standard tier (`long`, `priority`, `priority_long`, `fast`, ...).
+ */
+type PricingCatalogEntry = PricingCatalogRates & { p: string; lc?: number; t?: Record<string, PricingCatalogRates> };
+type PricingCatalog = { version?: number; fetchedAt: number; source: string; entries: Record<string, PricingCatalogEntry> };
 
 const appRoot = findApplicationRoot(getModuleDirectory(import.meta.url));
 const bundledPath = path.join(appRoot, 'plugins/token-monitor/vendor/pricing-snapshot.json');
@@ -68,39 +81,91 @@ function price(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
+/** Reads one complete set of rates; tiers without their own cache price keep the standard tier's relative discount. */
+function readRates(value: Row, suffix: string, base?: PricingCatalogRates): PricingCatalogRates | null {
+  const i = price(value[`input_cost_per_token${suffix}`]);
+  const o = price(value[`output_cost_per_token${suffix}`]);
+  if (i === undefined || o === undefined) return null;
+  const rates: PricingCatalogRates = { i, o };
+  const scale = base && base.i > 0 ? i / base.i : 1;
+  const cr = price(value[`cache_read_input_token_cost${suffix}`]) ?? (base?.cr === undefined ? undefined : base.cr * scale);
+  const cw = price(value[`cache_creation_input_token_cost${suffix}`]) ?? (base?.cw === undefined ? undefined : base.cw * scale);
+  const cw1h = price(value[`cache_creation_input_token_cost_above_1hr${suffix}`]) ?? (base?.cw1h === undefined ? undefined : base.cw1h * scale);
+  if (cr !== undefined) rates.cr = cr;
+  if (cw !== undefined) rates.cw = cw;
+  if (cw1h !== undefined) rates.cw1h = cw1h;
+  return rates;
+}
+
+/** Collects the surcharge tiers LiteLLM lists for one model: long context, OpenAI service tiers and Claude fast mode. */
+function readTiers(value: Row, base: PricingCatalogRates): Pick<PricingCatalogEntry, 'lc' | 't'> {
+  const tiers: Record<string, PricingCatalogRates> = {};
+  const thresholds = Object.keys(value)
+    .map(key => Number(/^input_cost_per_token_above_(\d+)k_tokens$/.exec(key)?.[1]))
+    .filter(limit => limit > 0);
+  const threshold = thresholds.length ? Math.min(...thresholds) : 0;
+  const longSuffix = `_above_${threshold}k_tokens`;
+  const long = threshold ? readRates(value, longSuffix, base) : null;
+  if (long) tiers.long = long;
+  for (const tier of SERVICE_TIERS) {
+    const rates = readRates(value, `_${tier}`, base);
+    if (rates) tiers[tier] = rates;
+    const longRates = long ? readRates(value, `${longSuffix}_${tier}`, base) : null;
+    if (longRates) tiers[`${tier}_long`] = longRates;
+  }
+  const fast = price(value.provider_specific_entry?.fast);
+  if (fast) {
+    tiers.fast = Object.fromEntries(Object.entries(base).map(([key, rate]) => [key, rate * fast])) as PricingCatalogRates;
+  }
+  return { ...(long ? { lc: threshold * 1000 } : {}), ...(Object.keys(tiers).length ? { t: tiers } : {}) };
+}
+
 /**
  * Keeps first-party chat list prices from the raw LiteLLM catalog. Used by the background refresh
  * and by `scripts/token-monitor-pricing-snapshot.ts`, which regenerates `vendor/pricing-snapshot.json`.
  */
 export function filterLiteLlmCatalog(raw: Row): Record<string, PricingCatalogEntry> {
   const entries: Record<string, PricingCatalogEntry> = {};
-  for (const [key, value] of Object.entries(raw || {})) {
-    if (!value || typeof value !== 'object' || key === 'sample_spec') continue;
-    const provider = String((value as Row).litellm_provider || '');
-    const firstParty = key.includes('/')
-      ? provider === 'gemini' && /^gemini\/[^/]+$/.test(key)
-      : FIRST_PARTY_BARE.has(provider);
+  for (const [key, listed] of Object.entries(raw || {})) {
+    if (!listed || typeof listed !== 'object' || key === 'sample_spec') continue;
+    // LiteLLM publishes some current names only as an alias, e.g. `gemini/gemini-4-helium`.
+    const alias = (listed as Row).alias_of;
+    const value = (typeof alias === 'string' ? raw[alias] : listed) as Row | undefined;
+    if (!value || typeof value !== 'object') continue;
+    const provider = String(value.litellm_provider || '');
+    const deepSeek = /^(?:novita\/)?deepseek\/(deepseek-[^/]+)$/.exec(key);
+    const firstParty = deepSeek
+      ? provider === 'deepseek' || provider === 'novita'
+      : key.includes('/')
+        ? provider === 'gemini' && /^gemini\/[^/]+$/.test(key)
+        : FIRST_PARTY_BARE.has(provider);
     if (!firstParty) continue;
-    const mode = (value as Row).mode;
+    const mode = value.mode;
     if (mode !== undefined && mode !== 'chat' && mode !== 'responses') continue;
-    const i = price((value as Row).input_cost_per_token);
-    const o = price((value as Row).output_cost_per_token);
-    if (i === undefined || o === undefined) continue;
-    const entry: PricingCatalogEntry = { p: provider, i, o };
-    const cr = price((value as Row).cache_read_input_token_cost);
-    const cw = price((value as Row).cache_creation_input_token_cost);
-    const cw1h = price((value as Row).cache_creation_input_token_cost_above_1hr);
-    if (cr !== undefined) entry.cr = cr;
-    if (cw !== undefined) entry.cw = cw;
-    if (cw1h !== undefined) entry.cw1h = cw1h;
-    entries[key] = entry;
+    const base = readRates(value, '');
+    if (!base) continue;
+    const target = deepSeek ? `deepseek/${deepSeek[1]}` : key;
+    // DeepSeek's own price wins over a host's price for the same snapshot.
+    if (deepSeek && entries[target]?.p === 'deepseek') continue;
+    entries[target] = { p: provider, ...base, ...readTiers(value, base) };
   }
   return entries;
 }
 
-/** Lower-cased label without a context tag (`[1m]`) or provider prefix. */
+/**
+ * Lower-cased label without a context tag (`[1m]`) or provider prefix. AGY display names become IDs
+ * (`Gemini 4 Neon (High)` → `gemini-4-neon-high`). DeepSeek IDs lose a relay prefix and regain the
+ * dotted version (`sn-deepseek-v4-1-flash-1214` → `deepseek-v4.1-flash-1214`).
+ */
 function cleanModelName(model: string): string {
-  return model.trim().toLowerCase().replace(/\[[^\]]*\]$/, '').replace(/^(?:anthropic|openai|google|models|gemini)\//, '');
+  return model.trim().toLowerCase()
+    .replace(/\[[^\]]*\]$/, '')
+    .replace(/^(?:anthropic|openai|google|models|gemini|deepseek)\//, '')
+    .replace(/\s*\(([a-z]+)\)$/, '-$1')
+    .replace(/\s+/g, '-')
+    .replace(/^claude-(opus|sonnet|haiku|fable)-(\d+)\.(\d+)/, 'claude-$1-$2-$3')
+    .replace(/^[a-z]{2,3}-(?=deepseek-)/, '')
+    .replace(/^(deepseek-v\d+)-(\d)(?=-|$)/, '$1.$2');
 }
 
 /**
@@ -144,22 +209,23 @@ function pricingCandidates(model: string): string[] {
  */
 export function resolveModelPrice(catalog: PricingCatalog, model: string): MonitorModelPrice | null {
   if (!model || model === '__unattributed') return null;
+  const rates = (entry: PricingCatalogRates): MonitorTierPrice => {
+    const cacheWrite = entry.cw ?? entry.i;
+    return { input: entry.i, output: entry.o, cacheRead: entry.cr ?? entry.i, cacheWrite, cacheWrite1h: entry.cw1h ?? cacheWrite };
+  };
   const lookup = (name: string, match: (index: number) => MonitorModelPrice['match']): MonitorModelPrice | null => {
     for (const [index, candidate] of pricingCandidates(name).entries()) {
-      for (const key of [candidate, `gemini/${candidate}`]) {
+      for (const key of [candidate, `gemini/${candidate}`, `deepseek/${candidate}`]) {
         const entry = catalog.entries[key];
         if (!entry) continue;
-        const cacheWrite = entry.cw ?? entry.i;
         return {
           model,
           matchedKey: key,
           match: match(index),
           provider: entry.p,
-          input: entry.i,
-          output: entry.o,
-          cacheRead: entry.cr ?? entry.i,
-          cacheWrite,
-          cacheWrite1h: entry.cw1h ?? cacheWrite,
+          ...rates(entry),
+          ...(entry.lc ? { longContextAbove: entry.lc } : {}),
+          ...(entry.t ? { tiers: Object.fromEntries(Object.entries(entry.t).map(([tier, value]) => [tier, rates(value)])) } : {}),
         };
       }
     }
@@ -169,6 +235,38 @@ export function resolveModelPrice(catalog: PricingCatalog, model: string): Monit
   if (direct) return direct;
   const alias = antigravityAlias(model);
   return alias ? lookup(alias, () => 'alias') : null;
+}
+
+/**
+ * Names the surcharge tier that applies to one request, or null at the standard rate. `serviceTier`
+ * must come from the response; a tier the catalog does not price is ignored rather than guessed.
+ */
+function monitorBillingTier(modelPrice: MonitorModelPrice | null, promptTokens: number, serviceTier?: string | null): string | null {
+  if (!modelPrice?.tiers) return null;
+  const long = Boolean(modelPrice.longContextAbove && promptTokens > modelPrice.longContextAbove);
+  const service = serviceTier && modelPrice.tiers[serviceTier] ? serviceTier : null;
+  if (service && long && modelPrice.tiers[`${service}_long`]) return `${service}_long`;
+  return service ?? (long && modelPrice.tiers.long ? 'long' : null);
+}
+
+/**
+ * USD for one disjoint token bucket, including the surcharge of its `billing` tiers. Mirrors the
+ * client's `computeMonitorTokenCost`. Used by the lifetime ledger and the supplemental usage scan.
+ */
+export function monitorTokenUsd(tokens: Partial<MonitorTokens>, modelPrice: MonitorModelPrice): number {
+  const usd = (bucket: Partial<MonitorTokens>, rates: MonitorTierPrice) => {
+    // Reasoning is already part of output. One-hour writes are a subset of cache writes.
+    const writes = bucket.cacheWrite ?? 0;
+    const longWrites = Math.min(writes, bucket.cacheWrite1h ?? 0);
+    return (bucket.input ?? 0) * rates.input + (bucket.output ?? 0) * rates.output + (bucket.cacheRead ?? 0) * rates.cacheRead
+      + (writes - longWrites) * rates.cacheWrite + longWrites * rates.cacheWrite1h;
+  };
+  let total = usd(tokens, modelPrice);
+  for (const [tier, bucket] of Object.entries(tokens.billing ?? {})) {
+    const rates = modelPrice.tiers?.[tier];
+    if (rates) total += usd(bucket, rates) - usd(bucket, modelPrice);
+  }
+  return total;
 }
 
 function validCatalog(value: unknown): PricingCatalog | null {
@@ -228,7 +326,8 @@ export function createPricingService(options: {
 
   const load = () => {
     loading ??= (async () => {
-      const cached = await readCatalogFile(cachePath);
+      const saved = await readCatalogFile(cachePath);
+      const cached = saved?.version === CATALOG_VERSION ? saved : null;
       const bundled = await readCatalogFile(snapshotPath);
       if (cached && (!bundled || cached.fetchedAt >= bundled.fetchedAt)) install(cached, 'cache');
       else if (bundled) install(bundled, 'bundled');
@@ -243,7 +342,7 @@ export function createPricingService(options: {
       try {
         const entries = filterLiteLlmCatalog(await download());
         if (Object.keys(entries).length < 20) throw new Error('pricing catalog looks incomplete');
-        const next: PricingCatalog = { fetchedAt: now(), source: PRICING_SOURCE_URL, entries };
+        const next: PricingCatalog = { version: CATALOG_VERSION, fetchedAt: now(), source: PRICING_SOURCE_URL, entries };
         await mkdir(path.dirname(cachePath), { recursive: true, mode: 0o700 });
         const temporary = `${cachePath}.${process.pid}.tmp`;
         await writeFile(temporary, JSON.stringify(next), { mode: 0o600 });
@@ -279,6 +378,15 @@ export function createPricingService(options: {
         updatedAt: catalog?.fetchedAt ?? null,
         error: lastError,
         models: result,
+      };
+    },
+    /** Returns a tier resolver over the loaded catalog, so token aggregation can split surcharged requests. */
+    async billingTiers(): Promise<(model: string, promptTokens: number, serviceTier?: string | null) => string | null> {
+      await load();
+      return (model, promptTokens, serviceTier) => {
+        if (!catalog) return null;
+        if (!resolved.has(model)) resolved.set(model, resolveModelPrice(catalog, model));
+        return monitorBillingTier(resolved.get(model) ?? null, promptTokens, serviceTier);
       };
     },
     /** Test hook: waits for an in-flight background refresh. */

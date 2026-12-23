@@ -1,3 +1,5 @@
+// First, so that its requests go out before the rest of the app is evaluated.
+import '@/startup'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 

@@ -58,9 +58,15 @@ const haveSameFiles = (left: MentionableFile[], right: MentionableFile[]) =>
     (file, index) => file.path === right[index].path && file.relativePath === right[index].relativePath,
   );
 
+/** Offered until the project was listed; one object, so that waiting does not re-run the filter. */
+const NO_FILES: MentionableFile[] = [];
+
 export function useFileMentions({ selectedProject, input, setInput, textareaRef }: UseFileMentionsOptions) {
   const projectId = selectedProject?.projectId;
-  const [fileList, setFileList] = useState<MentionableFile[]>([]);
+  // The files last listed and the project they belong to: the list of a project
+  // the user has left must not be offered in the next one.
+  const [listedFiles, setListedFiles] = useState<{ projectId?: string; files: MentionableFile[] }>({ files: NO_FILES });
+  const fileList = listedFiles.projectId === projectId ? listedFiles.files : NO_FILES;
   const [threadList, setThreadList] = useState<MentionableFile[]>([]);
   const [projectList, setProjectList] = useState<MentionableFile[]>([]);
   const [fileMentions, setFileMentions] = useState<string[]>([]);
@@ -72,6 +78,8 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
   // The file-list request still in flight. Starting a new one aborts it, so an
   // older response can never overwrite a newer list.
   const fileListRequestRef = useRef<AbortController | null>(null);
+  // The project whose list was already asked for ahead of an `@`.
+  const prefetchedProjectIdRef = useRef<string | null>(null);
 
   const loadProjectFiles = useCallback(async (targetProjectId: string) => {
     fileListRequestRef.current?.abort();
@@ -95,9 +103,11 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
       const nextFileList = flattenFileTree(files);
       // Keeping the same array when nothing changed stops the filter effect
       // below from re-running and resetting the highlighted row.
-      setFileList((previousFileList) =>
-        haveSameFiles(previousFileList, nextFileList) ? previousFileList : nextFileList,
-      );
+      setListedFiles((previous) => (
+        previous.projectId === targetProjectId && haveSameFiles(previous.files, nextFileList)
+          ? previous
+          : { projectId: targetProjectId, files: nextFileList }
+      ));
     } catch (error) {
       // Ignore aborts from newer requests and rapid project switches; we only care about the latest request.
       if ((error as { name?: string })?.name === 'AbortError') {
@@ -107,24 +117,26 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
     }
   }, []);
 
+  useEffect(() => () => {
+    fileListRequestRef.current?.abort();
+    prefetchedProjectIdRef.current = null;
+  }, [projectId]);
+
+  // Listing a project walks its whole tree, so it waits until the user starts to
+  // write: opening a conversation to read it costs nothing, and the list is
+  // there by the time an `@` is typed. A text with an `@` is left to the effect
+  // below, which fetches the list itself.
+  const isWriting = input.length > 0 && !input.includes('@');
   useEffect(() => {
-    const fetchProjectFiles = async () => {
-      setFileList([]);
-      setFilteredFiles([]);
-      if (!projectId) {
-        return;
-      }
+    if (!isWriting || !projectId || prefetchedProjectIdRef.current === projectId) {
+      return;
+    }
 
-      await loadProjectFiles(projectId);
-    };
+    prefetchedProjectIdRef.current = projectId;
+    void loadProjectFiles(projectId);
+  }, [isWriting, projectId, loadProjectFiles]);
 
-    fetchProjectFiles();
-    return () => {
-      fileListRequestRef.current?.abort();
-    };
-  }, [projectId, loadProjectFiles]);
-
-  // Files keep appearing after the list above was loaded (uploads, agent edits,
+  // Files keep appearing after that list was loaded (uploads, agent edits,
   // the terminal, git checkouts) and nothing tells the composer about them, so
   // the list is refetched each time the `@` dropdown opens. The dropdown stays
   // open while the query is typed, so this is one request per `@`, not one per

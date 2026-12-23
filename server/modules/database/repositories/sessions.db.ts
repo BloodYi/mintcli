@@ -1,7 +1,7 @@
 import { getConnection } from '@/modules/database/connection.js';
 import { projectsDb } from '@/modules/database/repositories/projects.db.js';
-import { normalizeProjectPath } from '@/shared/utils.js';
-import type { NormalizedMessage } from '@/shared/types.js';
+import { normalizeProjectPath, readJsonRecord } from '@/shared/utils.js';
+import type { AnyRecord, NormalizedMessage } from '@/shared/types.js';
 
 type SessionRow = {
   session_id: string;
@@ -470,7 +470,7 @@ export const sessionsDb = {
         ON CONFLICT(session_id) DO UPDATE SET messages_json = excluded.messages_json, prompt_prefix = excluded.prompt_prefix`)
         .run(sessionId, JSON.stringify(messages), promptPrefix);
       db.prepare(`UPDATE sessions SET provider = ?, provider_session_id = NULL, jsonl_path = NULL,
-        model = NULL, effort = NULL, fast_mode = 0, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?`)
+        model = NULL, effort = NULL, fast_mode = 0, run_settings = NULL, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?`)
         .run(provider, sessionId);
     })();
     invalidateHandoffCache(sessionId);
@@ -617,6 +617,19 @@ export const sessionsDb = {
   setSessionFastMode(sessionId: string, enabled: boolean): void {
     getConnection().prepare('UPDATE sessions SET fast_mode = ? WHERE session_id = ?')
       .run(enabled ? 1 : 0, sessionId);
+  },
+
+  /** Used by the chat gateway to keep the settings a turn ran with for later turns the server starts. */
+  setSessionRunSettings(sessionId: string, settings: AnyRecord): void {
+    getConnection().prepare('UPDATE sessions SET run_settings = ? WHERE session_id = ?')
+      .run(JSON.stringify(settings), sessionId);
+  },
+
+  /** Used by the chat gateway for a turn the server starts. Empty when the session has not run since this was added. */
+  getSessionRunSettings(sessionId: string): AnyRecord {
+    const row = getConnection().prepare('SELECT run_settings FROM sessions WHERE session_id = ?')
+      .get(sessionId) as { run_settings: string | null } | undefined;
+    return readJsonRecord(row?.run_settings) ?? {};
   },
 
   updateSessionCustomName(sessionId: string, customName: string): void {

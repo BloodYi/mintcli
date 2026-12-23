@@ -26,6 +26,12 @@ const OUTBOX_LIMIT = 200;
 const RESUME_AFTER_MS = 15_000;
 const HANDSHAKE_TIMEOUT_MS = 12_000;
 const RECEIPT_TIMEOUT_MS = 10_000;
+// A line can die without either end being told: a changed proxy node, a lost mobile
+// signal. A page in view that has heard nothing for SILENCE_MS asks the server for a
+// sign of life, and replaces a socket that stays silent until DEAD_AFTER_MS.
+const LIFE_CHECK_MS = 4_000;
+const SILENCE_MS = 12_000;
+const DEAD_AFTER_MS = 24_000;
 
 // Mobile browsers can leave an abandoned connection OPEN or CLOSING indefinitely.
 // Detach first so a delayed close cannot disconnect its replacement.
@@ -92,6 +98,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   // Unacknowledged sends survive socket replacement for this login.
   const unconfirmed = useRef(new Map<string, string>());
   const failures = useRef(0);
+  // When the open socket last delivered anything; read by the life check.
+  const heardAt = useRef(0);
   const hasConnectedRef = useRef(false); // Track if we've ever connected (to detect reconnects)
   /**
    * Listener registry for the subscribe API. A ref (not state) because the
@@ -201,6 +209,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
         if (wsRef.current !== websocket) return;
         clearDeadline();
         failures.current = 0;
+        heardAt.current = Date.now();
         setConnectionStatus('connected');
         // What was sent during the handshake or the outage goes out before the
         // reconnect signal below, whose listeners re-subscribe and re-check
@@ -225,9 +234,11 @@ const useWebSocketProviderState = (): WebSocketContextType => {
 
       websocket.onmessage = (event) => {
         if (wsRef.current !== websocket) return;
+        heardAt.current = Date.now();
         try {
           const data = JSON.parse(event.data) as ServerEvent;
           const receipt = data as { kind?: string; deliveryId?: string };
+          if (receipt.kind === 'chat.pong') return;
           if (receipt.kind === 'chat.received' && receipt.deliveryId) {
             unconfirmed.current.delete(receipt.deliveryId);
             if (!unconfirmed.current.size) clearDeadline();
@@ -279,6 +290,22 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     let hiddenAt = document.hidden ? Date.now() : null;
     let networkChanged = false;
     let lastRecovery = -Infinity;
+    const startOver = () => {
+      failures.current = 0;
+      connect();
+      window.dispatchEvent(new Event(CHAT_TRANSPORT_RESUMED));
+    };
+    const lifeCheck = setInterval(() => {
+      const socket = wsRef.current;
+      if (document.hidden || socket?.readyState !== WebSocket.OPEN) {
+        // Not measured: `resume` looks after a hidden page, the retry timer after a closed socket.
+        heardAt.current = Date.now();
+        return;
+      }
+      const silence = Date.now() - heardAt.current;
+      if (silence >= DEAD_AFTER_MS) startOver();
+      else if (silence >= SILENCE_MS) socket.send(JSON.stringify({ type: 'chat.ping' }));
+    }, LIFE_CHECK_MS);
     const hide = () => { hiddenAt ??= Date.now(); };
     const resume = () => {
       if (document.hidden) return;
@@ -290,9 +317,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
       networkChanged = false;
       if (!lost && now - lastRecovery < 1000) return;
       lastRecovery = now;
-      failures.current = 0;
-      connect();
-      window.dispatchEvent(new Event(CHAT_TRANSPORT_RESUMED));
+      startOver();
     };
     const visibility = () => document.hidden ? hide() : resume();
     const online = () => { networkChanged = true; resume(); };
@@ -306,6 +331,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     window.addEventListener('focus', resume);
 
     return () => {
+      clearInterval(lifeCheck);
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('pagehide', hide);
       window.removeEventListener('pageshow', show);

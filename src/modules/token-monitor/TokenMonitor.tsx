@@ -1,3 +1,4 @@
+import { LedgerOverview } from '@/modules/token-monitor/LedgerOverview';
 import { ModelUsageOverview } from '@/modules/token-monitor/ModelUsageOverview';
 import { ReplyModelProvider } from '@/modules/token-monitor/ReplyModels';
 import { MonitorUpdater } from '@/modules/token-monitor/MonitorUpdater';
@@ -250,7 +251,7 @@ export function TokenMonitorPage({ sessionId }: { sessionId?: string | null }) {
 }
 
 /** Used by ChatInterface to share one polling snapshot and dialog across both monitor entry points. */
-export function TokenMonitorProvider({ sessionId, model, children }: { sessionId?: string | null; model?: string; children: ReactNode }) {
+export function TokenMonitorProvider({ sessionId, model, responding, children }: { sessionId?: string | null; model?: string; responding?: boolean; children: ReactNode }) {
   // The user controls visibility without stopping background interface-health reminders.
   const [open, setOpen] = useState(false);
   // Snapshots retain session identity so a slow previous response can never appear in the new chat.
@@ -305,13 +306,14 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
   const sessionDurationLabel = formatMonitorDuration(current?.timedDurationMs);
   const warning = Boolean(currentError || current?.alerts.length || updateNeedsReminder(update));
   const sessionCost = current ? summarizeMonitorSessionCost(current, current.pricing) : null;
-  return <ReplyModelProvider sessionId={sessionId}><MonitorContext.Provider value={{ open, toggle: () => setOpen(value => !value), snapshot: current, warning }}>
+  return <ReplyModelProvider sessionId={sessionId} responding={responding}><MonitorContext.Provider value={{ open, toggle: () => setOpen(value => !value), snapshot: current, warning }}>
     {children}
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
         <div className="flex items-start justify-between gap-3"><DialogTitle>Token Monitor · 真实返回与用量</DialogTitle><button type="button" aria-label="关闭监控窗口" onClick={() => setOpen(false)} className="rounded p-1 hover:bg-muted"><X className="h-4 w-4" /></button></div>
+        {open && <LedgerOverview ledger={historyData?.ledger} />}
         {open && <ModelUsageOverview data={historyData} />}
-        {open && <ThinkTranslateOverview summary={historyData?.thinkTranslate} />}
+        {open && <ThinkTranslateOverview summary={historyData?.thinkTranslate} pricing={historyData?.pricing} />}
         {open && <SessionHistory selectedId={inspectedId} onSelect={id => setSelection({ source: sessionId, id })} revision={revision} onData={setHistoryData} />}
         {inspectedId !== sessionId && sessionId && <button type="button" className="mb-3 rounded border border-border px-3 py-1 text-xs" onClick={() => setSelection(null)}>返回当前会话</button>}
         {!inspectedId ? <p className="text-sm text-muted-foreground">展开上方历史会话选择任意对话，或发送一条消息开始监控当前会话。</p> : <>
@@ -359,7 +361,7 @@ export function TokenMonitorProvider({ sessionId, model, children }: { sessionId
           {current?.status === 'ok' && !current.replies.length && <p className="text-sm text-muted-foreground">尚未记录到模型回复。</p>}
           {current && <p className="text-xs text-muted-foreground">更新于 {new Date(current.checkedAt).toLocaleTimeString()}</p>}
         </>}
-        <div className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground"><a href="https://github.com/Javis603/token-monitor" target="_blank" rel="noopener noreferrer" className="underline">Javis603/token-monitor</a> · <a href="https://github.com/junhoyeo/tokscale" target="_blank" rel="noopener noreferrer" className="underline">tokscale</a> · <a href="https://github.com/BerriAI/litellm" target="_blank" rel="noopener noreferrer" className="underline">LiteLLM 价格表</a> · mintcli 适配版 v1.30.0{update && <> · 解析器 {update.installedVersion}<div className="mt-1 flex items-start gap-2"><p className="min-w-0 flex-1">{releaseStatusText(update)} ·<a href={update.url} target="_blank" rel="noopener noreferrer" className="underline">查看更新</a></p><MonitorUpdater available={update.status === 'ok' && update.updateAvailable} /></div></>}</div>
+        <div className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground"><a href="https://github.com/Javis603/token-monitor" target="_blank" rel="noopener noreferrer" className="underline">Javis603/token-monitor</a> · <a href="https://github.com/junhoyeo/tokscale" target="_blank" rel="noopener noreferrer" className="underline">tokscale</a> · <a href="https://github.com/BerriAI/litellm" target="_blank" rel="noopener noreferrer" className="underline">LiteLLM 价格表</a> · mintcli 适配版 v1.31.0{update && <> · 解析器 {update.installedVersion}<div className="mt-1 flex items-start gap-2"><p className="min-w-0 flex-1">{releaseStatusText(update)} ·<a href={update.url} target="_blank" rel="noopener noreferrer" className="underline">查看更新</a></p><MonitorUpdater available={update.status === 'ok' && update.updateAvailable} /></div></>}</div>
       </DialogContent>
     </Dialog>
   </MonitorContext.Provider></ReplyModelProvider>;

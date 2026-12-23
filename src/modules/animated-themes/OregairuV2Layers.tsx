@@ -13,10 +13,10 @@ type SpriteSpec = {
   tipY: number;
   swayBounds?: number[];
   motionPx?: number[];
-  motionStyle?: 'flag' | 'lock';
+  motionStyle?: string;
 };
 
-const LAYERS = rawLayers as Record<string, SpriteSpec[]>;
+const LAYERS: Record<string, SpriteSpec[]> = rawLayers;
 
 /** Used by AnimatedThemeBackdrop to select cropped image-only motion for the resolved V2 poster. */
 export function OregairuV2Layers() {

@@ -88,6 +88,10 @@ export function useProjectSlashCommands(
   // on the next successful fetch.
   const [error, setError] = useState(false);
 
+  // The path rather than the project: that object is replaced whenever the
+  // sidebar learns something new about it, which must not reload this list.
+  const workspacePath = selectedProject ? selectedProject.fullPath || selectedProject.path || '' : null;
+
   useEffect(() => {
     if (!enabled) {
       return undefined;
@@ -96,7 +100,7 @@ export function useProjectSlashCommands(
     let cancelled = false;
 
     const fetchCommands = async () => {
-      if (!selectedProject) {
+      if (workspacePath === null) {
         setCommands([]);
         setIsLoading(false);
         setError(false);
@@ -107,15 +111,16 @@ export function useProjectSlashCommands(
       setError(false);
 
       try {
-        const workspacePath = selectedProject.fullPath || selectedProject.path || '';
-        const response = await api.commands.list(workspacePath || selectedProject.path);
+        const [response, skillsResponse] = await Promise.all([
+          api.commands.list(workspacePath),
+          api.providers.skills(provider, { workspacePath }),
+        ]);
 
         if (!response.ok) {
           throw new Error('Failed to fetch commands');
         }
 
         const data = await response.json();
-        const skillsResponse = await api.providers.skills(provider, { workspacePath });
         const skillsData = skillsResponse.ok
           ? ((await skillsResponse.json()) as ProviderSkillsResponse)
           : null;
@@ -151,7 +156,7 @@ export function useProjectSlashCommands(
     return () => {
       cancelled = true;
     };
-  }, [enabled, selectedProject, provider]);
+  }, [enabled, provider, workspacePath]);
 
   return { commands, isLoading, error };
 }

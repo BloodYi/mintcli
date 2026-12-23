@@ -1,13 +1,16 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { GitBranch, Loader2, RefreshCw, ServerCrash, ShieldAlert, Trash2 } from 'lucide-react';
 
-import AgyPluginSettings from '@/modules/plugins/AgyPluginSettings';
 import { usePlugins } from '@/modules/plugins/context/PluginsContext';
 import PluginIcon from '@/modules/plugins/PluginIcon';
 import PluginToggle from '@/modules/plugins/PluginToggle';
 import type { Plugin } from '@/shared/types';
+
+// PluginsProvider is needed at startup. Load the AGY workspace dependencies
+// only when the settings tab actually renders.
+const AgyPluginSettings = lazy(() => import('@/modules/plugins/AgyPluginSettings'));
 
 function ServerDot({ running, t }: { running: boolean; t: TFunction<'settings'> }) {
   if (!running) return null;
@@ -264,7 +267,9 @@ export default function PluginSettingsTab() {
         </h3>
       </div>
 
-      <AgyPluginSettings />
+      <Suspense fallback={<Loader2 className="h-4 w-4 animate-spin" />}>
+        <AgyPluginSettings />
+      </Suspense>
 
       <section className="space-y-2" aria-labelledby="installed-plugins-heading">
         <h4 id="installed-plugins-heading" className="text-sm font-semibold text-foreground">

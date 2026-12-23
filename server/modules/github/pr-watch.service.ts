@@ -8,6 +8,7 @@ import { getConnection } from '@/modules/database/index.js';
 import { providerRuntimeService } from '@/modules/providers/index.js';
 import {
   connectedClients,
+  lastTurnSettings,
   queueOrRunDetachedChatTurn,
   WS_OPEN_STATE,
 } from '@/modules/websocket/index.js';
@@ -465,7 +466,11 @@ export const prWatchService = {
           sessionId: watch.sessionId,
           userId: null,
           content: prompt,
-          options: { cwd: watch.projectPath, projectPath: watch.projectPath },
+          options: {
+            ...lastTurnSettings(watch.sessionId, { permissions: false }),
+            cwd: watch.projectPath,
+            projectPath: watch.projectPath,
+          },
         },
         { runtime: providerRuntimeService },
       ).catch((error) => {

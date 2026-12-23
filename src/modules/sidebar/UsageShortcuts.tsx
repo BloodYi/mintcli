@@ -2,9 +2,9 @@ import { ChartNoAxesCombined, Gauge, RefreshCw, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { api, readApiJson } from '@/shared/api';
-import type { AgentConnectionChoice } from '@/shared/types';
+import type { AgentConnectionChoice, MonitorUsageLedger } from '@/shared/types';
 import { Dialog, DialogContent, DialogTrigger } from '@/shared/ui/Dialog';
-import { formatMonitorUsd, quotaTone } from '@/shared/utils';
+import { describeMonitorSupplement, formatMonitorLedgerUsd, quotaTone, sumMonitorLedger } from '@/shared/utils';
 
 type QuotaWindow = {
   bucket: string;
@@ -38,11 +38,7 @@ type QuotasSummaryPayload = {
   checkedAt?: number;
 };
 type Balance = { account: AgentConnectionChoice; quota?: Quota };
-type Usage = {
-  providers: { provider: string; tokens: number; usd: number; unpriced: number; sessions: number }[];
-  missing: number;
-  checkedAt: number;
-};
+type Usage = MonitorUsageLedger & { missing: number; checkedAt: number };
 const LABELS: Record<string, string> = {
   chatgpt: 'Codex', codex: 'Codex', gpt: 'GPT', claude: 'Claude', antigravity: 'Antigravity',
   opencode: 'OpenCode', cursor: 'Cursor', api: 'API',
@@ -538,24 +534,34 @@ function QuotaSummary({ balances }: { balances: Balance[] }) {
 }
 
 function UsageSummary({ usage }: { usage: Usage }) {
-  const total = usage.providers.reduce((sum, row) => ({
-    tokens: sum.tokens + row.tokens, usd: sum.usd + row.usd, unpriced: sum.unpriced + row.unpriced,
-  }), { tokens: 0, usd: 0, unpriced: 0 });
-  const amount = (row: typeof total) => row.tokens && row.tokens === row.unpriced ? '未计价' : formatMonitorUsd(row.usd);
+  const total = sumMonitorLedger([...usage.providers, ...usage.supplement]);
+  const extra = sumMonitorLedger(usage.supplement);
   return <>
     <div className="grid gap-3 rounded-xl border bg-muted/40 p-4 tabular-nums sm:grid-cols-2">
       <div><p className="text-xs text-muted-foreground">累计 Token</p><strong className="break-all text-xl">{total.tokens.toLocaleString('en-US')}</strong></div>
-      <div><p className="text-xs text-muted-foreground">预估 API 费用（USD）</p><strong className="text-xl">{amount(total)}</strong></div>
+      <div><p className="text-xs text-muted-foreground">预估 API 费用（USD）</p><strong className="text-xl">{formatMonitorLedgerUsd(total)}</strong></div>
     </div>
+    {usage.scanning && <p role="status" className="text-xs text-muted-foreground">正在扫描子代理、旧线程和 AGY 原生记录，数字还会增加…</p>}
     <div className="divide-y text-sm">
       {usage.providers.map(row => <div key={row.provider} className="flex flex-wrap items-center justify-between gap-2 py-3">
         <div><span className="font-medium">{LABELS[row.provider] || row.provider}</span><p className="text-xs text-muted-foreground">{row.sessions} 个会话</p></div>
-        <div className="text-right tabular-nums">{row.tokens.toLocaleString('en-US')} Token<p className="text-xs text-muted-foreground">{amount(row)}</p></div>
+        <div className="text-right tabular-nums">{row.tokens.toLocaleString('en-US')} Token<p className="text-xs text-muted-foreground">{formatMonitorLedgerUsd(row)}</p></div>
       </div>)}
     </div>
+    {usage.supplement.length > 0 && <section aria-label="会话之外的用量" className="rounded-xl border px-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b py-2.5"><h3 className="font-medium">会话之外的用量</h3><span className="text-xs tabular-nums text-muted-foreground">+{formatMonitorLedgerUsd(extra)}</span></div>
+      <div className="divide-y">{usage.supplement.map(row => {
+        const { label, items } = describeMonitorSupplement(row);
+        return <div key={row.source} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+          <div><span>{label}</span><p className="text-xs text-muted-foreground">{items}</p></div>
+          <div className="text-right tabular-nums">{row.tokens.toLocaleString('en-US')} Token<p className="text-xs text-muted-foreground">{formatMonitorLedgerUsd(row)}</p></div>
+        </div>;
+      })}</div>
+    </section>}
     <div className="space-y-1 text-xs leading-5 text-muted-foreground">
       {total.unpriced > 0 && <p className="text-amber-700 dark:text-amber-400">{total.unpriced.toLocaleString('en-US')} Token 暂无可靠价格，未计入费用。</p>}
       {usage.missing > 0 && <p>当前有 {usage.missing} 个会话未返回用量，已保存的统计仍保留。</p>}
+      {usage.supplement.some(row => row.source.startsWith('agy-')) && <p>AGY 补充部分只计超出已入账会话的用量，不重复计算，因此是下限。</p>}
       <p>统计本服务可读取的历史用量，已入账数据在归档或删除后保留。费用按模型公开 API 价格估算，包含订阅账号的等价用量，实际扣费以账单为准。</p>
       <p>更新于 {new Date(usage.checkedAt).toLocaleString()}</p>
     </div>
@@ -591,8 +597,17 @@ function Dashboard({ quota, close }: { quota: boolean; close: () => void }) {
 
     async function load() {
       if (!quota) {
-        const usage = await readApiJson<Usage>(await api.tokenMonitor.lifetime(signal));
-        if (!signal.aborted) { setResult(usage); setWarning(''); setProgress(null); }
+        // The first scan after a server start can outlast one request; show what is known and ask again.
+        for (let attempt = 0; attempt < 20 && !signal.aborted; attempt += 1) {
+          const usage = await readApiJson<Usage>(await api.tokenMonitor.lifetime(signal));
+          if (signal.aborted) return;
+          setResult(usage); setWarning(''); setProgress(null);
+          if (!usage.scanning) return;
+          await new Promise<void>(resolve => {
+            pollTimer = setTimeout(resolve, 3000);
+            signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+        }
         return;
       }
 

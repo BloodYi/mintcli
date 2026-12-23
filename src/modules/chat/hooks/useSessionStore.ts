@@ -10,7 +10,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
-import { CHAT_TRANSPORT_RESUMED } from '@/shared/constants';
+import { wasSentAhead } from '@/shared/sentAhead';
+import { CHAT_TRANSPORT_RESUMED, SESSION_MESSAGES_PAGE_SIZE } from '@/shared/constants';
 import type { LLMProvider, NormalizedMessage } from '@/shared/types';
 import { removeOptimisticUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
 import {
@@ -19,7 +20,6 @@ import {
   mergeOlderServerPage,
   planLatestPageBridge,
   resolveLatestPagePagination,
-  SESSION_MESSAGES_PAGE_SIZE,
 } from '@/modules/chat/utils/sessionMessagePagination';
 import type { SessionMessagesRequestOptions } from '@/modules/chat/utils/sessionMessagePagination';
 
@@ -48,6 +48,8 @@ export type SessionSlot = {
   hasMore: boolean;
   offset: number;
   tokenUsage: unknown;
+  /** The opening page was asked for at startup, before this tab subscribed to the session's live events. */
+  sentAhead?: boolean;
 };
 
 const EMPTY: NormalizedMessage[] = [];
@@ -81,6 +83,7 @@ type SessionHistoryPage = {
   total: number;
   hasMore: boolean;
   tokenUsage?: unknown;
+  sentAhead: boolean;
 };
 
 function enqueueHistoryMutation<T>(
@@ -144,6 +147,7 @@ async function readHistoryPage(
     messages,
     total: typeof data.total === 'number' ? data.total : messages.length,
     hasMore: Boolean(data.hasMore),
+    sentAhead: wasSentAhead(response),
     ...(
       data && typeof data === 'object' && 'tokenUsage' in data
         ? { tokenUsage: data.tokenUsage }
@@ -346,14 +350,35 @@ function pruneRealtimeSupersededByServer(
 
   // All assistant rows in this reconciliation share the same turn order.
   let chronologicalMessages: NormalizedMessage[] | undefined;
-  return reconciledRealtimeMessages.filter((message) => {
+  const isSavedReply = (message: NormalizedMessage): boolean => {
+    // A prompt that is live and saved under one id is one turn, not two.
+    chronologicalMessages ??= [...serverMessages, ...reconciledRealtimeMessages.filter((row) => !savedById.has(row.id))]
+      .sort(compareMessagesChronologically);
+    return isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, chronologicalMessages);
+  };
+
+  // Codex counts its live steps itself, so their ids never match the saved
+  // ones and each command stayed on screen twice. Its transcript is written in
+  // order: once a reply is in there, so is every step before that reply.
+  let lastSavedCodexReply = reconciledRealtimeMessages.length - 1;
+  while (lastSavedCodexReply >= 0) {
+    const message = reconciledRealtimeMessages[lastSavedCodexReply];
+    if (message.provider === 'codex' && message.kind === 'text' && message.role === 'assistant' && isSavedReply(message)) break;
+    lastSavedCodexReply -= 1;
+  }
+
+  return reconciledRealtimeMessages.filter((message, index) => {
     const saved = savedById.get(message.id);
     if (saved) return preferLiveSnapshot(saved, message);
 
     if (message.kind === 'stream_delta' || message.id === `__streaming_${message.sessionId}`
       || (message.kind === 'text' && message.role === 'assistant')) {
-      chronologicalMessages ??= [...serverMessages, ...reconciledRealtimeMessages].sort(compareMessagesChronologically);
-      return !isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, chronologicalMessages);
+      return !isSavedReply(message);
+    }
+
+    if (index < lastSavedCodexReply && message.provider === 'codex'
+      && (message.kind === 'tool_use' || message.kind === 'tool_result' || message.kind === 'thinking')) {
+      return false;
     }
 
     if (message.kind === 'text' && message.role === 'user') {
@@ -644,6 +669,7 @@ export function useSessionStore() {
           notify(sessionId);
           return null;
         }
+        slot.sentAhead = data.sentAhead;
         slot.serverMessages = data.messages;
         slot.total = data.total;
         slot.hasMore = data.hasMore;
@@ -805,24 +831,28 @@ export function useSessionStore() {
         ? msg
         : { ...msg, sessionId };
     const isUser = normalizedMessage.kind === 'text' && normalizedMessage.role === 'user';
-    const isOptimisticUser = isUser && !normalizedMessage.transcriptAnchorId
+    const isPromptEcho = isUser && !normalizedMessage.transcriptAnchorId
       && normalizedMessage.id.startsWith('local_');
+    // The server echoes the prompts it sends itself, stamped with its own clock.
+    const isOptimisticUser = isPromptEcho && normalizedMessage.seq === undefined;
     const isConfirmedAgyUser = isUser && normalizedMessage.provider === 'antigravity'
       && Boolean(normalizedMessage.transcriptAnchorId);
     // Native snapshots and replayed events replace the same logical row.
     const existingIndex = slot.realtimeMessages.findIndex((message) => message.id === normalizedMessage.id
       || (isConfirmedAgyUser && message.id === `local_${normalizedMessage.id}`));
-    if (isOptimisticUser) {
-      normalizedMessage = {
-        ...normalizedMessage,
-        timestamp: afterVisibleTail(normalizedMessage.timestamp, slot.merged[slot.merged.length - 1]),
-      };
+    if (isPromptEcho) {
       const confirmedId = normalizedMessage.id.slice('local_'.length);
       // A new chat can defer the optimistic insert until after the live or saved acknowledgement.
       if (slot.realtimeMessages.some((message) => message.id === confirmedId)
         || slot.serverMessages.some((message) => message.id === confirmedId)) {
         return;
       }
+    }
+    if (isOptimisticUser) {
+      normalizedMessage = {
+        ...normalizedMessage,
+        timestamp: afterVisibleTail(normalizedMessage.timestamp, slot.merged[slot.merged.length - 1]),
+      };
       // Providers such as Codex assign their own user IDs. Only a new history row can
       // retire the echo by matching its content in that case.
       if (!normalizedMessage.replacesAnchorId) {

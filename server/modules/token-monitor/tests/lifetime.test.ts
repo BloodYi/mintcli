@@ -13,12 +13,17 @@ import { tokenMonitorService } from '../token-monitor.service.js';
 test('usage survives archive, permanent deletion, concurrent reads and reopening the database', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'mintcli-usage-'));
   const previous = process.env.DATABASE_PATH;
+  const home = process.env.HOME;
   closeConnection();
   process.env.DATABASE_PATH = path.join(dir, 'test.db');
+  // The supplemental scan reads the transcripts below the home directory; keep it away from real ones.
+  process.env.HOME = dir;
   t.after(async () => {
     closeConnection();
     if (previous === undefined) delete process.env.DATABASE_PATH;
     else process.env.DATABASE_PATH = previous;
+    if (home === undefined) delete process.env.HOME;
+    else process.env.HOME = home;
     await rm(dir, { recursive: true, force: true });
   });
   await initializeDatabase();

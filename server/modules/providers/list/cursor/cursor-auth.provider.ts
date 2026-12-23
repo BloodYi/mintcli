@@ -22,7 +22,7 @@ export class CursorProviderAuth implements IProviderAuth {
   /**
    * Checks whether the cursor-agent CLI is available on this host, and which version it is.
    */
-  checkInstalled(): CliVersionProbe {
+  checkInstalled(): Promise<CliVersionProbe> {
     return probeCliVersion('cursor-agent');
   }
 
@@ -30,7 +30,12 @@ export class CursorProviderAuth implements IProviderAuth {
    * Returns Cursor CLI installation and login status.
    */
   async getStatus(): Promise<ProviderAuthStatus> {
-    const { installed, version: installedVersion } = this.checkInstalled();
+    // Both start the CLI, which takes most of the time, so they run together.
+    // Without the CLI the login check fails at once and its answer is not used.
+    const [{ installed, version: installedVersion }, login] = await Promise.all([
+      this.checkInstalled(),
+      this.checkCursorLogin(),
+    ]);
 
     if (!installed) {
       return {
@@ -43,8 +48,6 @@ export class CursorProviderAuth implements IProviderAuth {
         error: 'Cursor CLI is not installed',
       };
     }
-
-    const login = await this.checkCursorLogin();
 
     return {
       installed,

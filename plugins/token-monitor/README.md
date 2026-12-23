@@ -187,3 +187,19 @@ Regenerated the session-detail bundle from tag `v0.111.0` (`b260a6546c6abc75343c
 Monitor USD amounts now use cached decimal formatters for consistent rounding across chat, history and model totals. The existing sub-cent indicator, three decimals below one dollar and compact whole dollars from $1,000 are preserved. Pricing, per-turn model evidence, token rates, archive handling, AGY snapshots and separate translation monitoring are unchanged.
 
 Desktop tray, quota presentation and updater changes, native Tokscale 4.26.1 scanning and watcher optimizations, and CLI/Hub pairing and synchronization changes remain outside the web adapter.
+
+### Adapter 1.31.0 · upstream 0.112.0
+
+Regenerated the session-detail bundle from tag `v0.112.0` (`eb161fe18153128b628bed10bc054a83ef9c862e`). Six bundled inputs changed: Raven and Augment source registration, the shared Antigravity session helper and a Codex cloud field. Indexed Codex, Claude and native AGY sessions parse to the same results as before. The new sources need the separate upstream scanner and are not claimed here.
+
+This adapter adds usage that no indexed session reports. `supplemental-usage.service.ts` scans it after each checkpoint; unchanged files are skipped by size and modification time, and only hashed ids, model names and token counts are stored in `monitor_supplement_usage`:
+
+- **AGY native conversations.** Every model response keeps its own usage in the conversation database. A conversation linked to a booked session adds only what exceeds that session. Conversations without a link add, as one group, only what exceeds the booked AGY sessions that have no native records. The result is a lower bound.
+- **Codex and Claude subagents**, and transcripts that are no longer in the session list, such as threads left behind when a conversation moved to another engine. A forked Claude agent repeats messages of its parent; those are skipped. A transcript already booked under its own id is never added again.
+- **Thinking translation**, from its existing log, and **titles, commit messages and side chats** sent through the text generation API, from this version on.
+
+The usage dialog and the monitor show these sources separately from the sessions, together with a total. The per-model list still covers the listed sessions only.
+
+Prices now include the surcharge tiers LiteLLM lists: long prompts are billed per request, and Fast or Priority only when the response itself reports that tier. Booked usage is repriced once. DeepSeek models, AGY display names and two more AGY route ids are priced. Models the catalog does not list, and calls whose tool does not report a model, stay unpriced.
+
+Not covered: Codex image generation, helper requests Claude Code leaves out of its transcripts, and the Fast surcharge of Codex turns from before this version, whose tier was never recorded.

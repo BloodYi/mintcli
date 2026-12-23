@@ -25,6 +25,8 @@ export { userDb } from '@/modules/database/repositories/users.js';
 // userPreferencesDb: used by the User module to persist the settings that used to live in browser localStorage.
 export { userPreferencesDb } from '@/modules/database/repositories/user-preferences.db.js';
 export { vapidKeysDb } from '@/modules/database/repositories/vapid-keys.js';
+// monitorSupplementDb: used by Token Monitor and Text Generation to persist usage outside indexed sessions.
+export { monitorSupplementDb } from '@/modules/database/repositories/monitor-supplement.db.js';
 export { scheduledMessagesDb } from './repositories/scheduled-messages.db.js';
 export type { ScheduledMessageRow, ScheduledMessageStatus } from './repositories/scheduled-messages.db.js';
 // accountQuotasDb: used by Agent/Codex/Claude connection services to persist per-account quota snapshots across restarts.

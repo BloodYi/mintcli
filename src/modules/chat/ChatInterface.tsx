@@ -54,7 +54,7 @@ import { consumePromptDeepLinkFromWindow } from '@/modules/chat/utils/promptDeep
 import { useUiAppearance } from '@/shared/hooks/useUiAppearance';
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
 import RecallMessageDialog, { type RecallMessageTarget } from '@/modules/chat/modals/RecallMessageDialog';
-import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
+import { SESSION_MESSAGES_PAGE_SIZE } from '@/shared/constants';
 
 type ChatInterfaceProps = {
   isActive: boolean;
@@ -702,7 +702,7 @@ function ChatInterface({
 
 
   return (
-    <TokenMonitorProvider sessionId={selectedSession?.id || currentSessionId} model={currentProviderModel}>
+    <TokenMonitorProvider sessionId={selectedSession?.id || currentSessionId} model={currentProviderModel} responding={isProcessing}>
     <PermissionContext.Provider value={permissionContextValue}>
       <div className="flex h-full min-h-0 flex-col">
         {isMobile && (

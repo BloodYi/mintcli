@@ -5,6 +5,7 @@ import { useChatSessionState } from '@/modules/chat/hooks/useChatSessionState';
 import { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { api } from '@/shared/api';
 import { CHAT_TRANSPORT_RESUMED } from '@/shared/constants';
+import { fetchUnlessSentAhead, sendAhead } from '@/shared/sentAhead';
 import type { Project, ProjectSession } from '@/shared/types';
 
 vi.mock('@/shared/api', () => ({
@@ -61,6 +62,20 @@ it('opens a completed conversation with a small first page and consumes each sid
   await act(async () => rerender({ id: 'a', update: 8 }));
   await act(async () => rerender({ id: 'b', update: 8 }));
   expect(history.mock.calls.map(([id]) => id)).toEqual(['a', 'a', 'b']);
+});
+
+it('reads a short conversation again when its page was sent ahead of the live subscription', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: { messages: [], total: 0, hasMore: false } })));
+  sendAhead(['/early'], {});
+  history.mockImplementationOnce(() => fetchUnlessSentAhead('/early'))
+    .mockImplementation(async () => Response.json({ data: { messages: [], total: 0, hasMore: false } }));
+  const { rerender } = openSession();
+  await act(async () => {});
+  expect(history).toHaveBeenCalledTimes(2);
+  // Opened the usual way, one read is enough.
+  await act(async () => rerender({ id: 'b', update: 7 }));
+  expect(history.mock.calls.map(([id]) => id)).toEqual(['a', 'a', 'b']);
+  vi.unstubAllGlobals();
 });
 
 it('falls back to a small page, then lets the reader retry after both reads fail', async () => {

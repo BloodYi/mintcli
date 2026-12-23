@@ -19,7 +19,7 @@ import type {
   WorkflowInfo,
 } from '@/shared/types.js';
 import { parseFilesInputTag } from '@/shared/image-attachments.js';
-import { prepareTranscriptMessages, truncateNestedOutput } from '@/shared/message-unification.js';
+import { prepareTranscriptMessages, readResultDetails } from '@/shared/message-unification.js';
 import {
   createNormalizedMessage,
   generateMessageId,
@@ -71,6 +71,28 @@ type ClaudeToolResult = {
   workflow?: WorkflowInfo;
   toolUseResult?: unknown;
 };
+
+/**
+ * Text of a tool result as its row carries it.
+ *
+ * A `Read` of a picture answers with the whole file as base64, often several
+ * hundred kilobytes. No tool card draws it, yet it was sent to every open tab
+ * and could cut off the text after it, so only its size is passed on.
+ */
+function readToolResultText(content: unknown): string {
+  if (typeof content === 'string') {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return JSON.stringify(content);
+  }
+
+  return JSON.stringify(content.map((part: AnyRecord | null) => (
+    part?.type === 'image' && typeof part.source?.data === 'string'
+      ? { ...part, source: { ...part.source, data: `[image omitted (${Math.round(part.source.data.length / 1024)} KB)]` } }
+      : part
+  )));
+}
 
 type ClaudeHistoryResult =
   | AnyRecord[]
@@ -1395,16 +1417,16 @@ export class ClaudeSessionsProvider implements IProviderSessions {
               provider: PROVIDER,
               kind: 'tool_result',
               toolId: part.tool_use_id,
-              content: typeof part.content === 'string' ? part.content : JSON.stringify(part.content),
+              content: readToolResultText(part.content),
               isError: Boolean(part.is_error),
               // `toolUseResult` on disk, `tool_use_result` on the live SDK
               // stream. Reading only the transcript key meant a live agent
               // launch reached the client with no `isAsync`, so the card could
               // not tell the launch acknowledgement from an answer. The stream
               // value is the tool's whole structured output — an Edit carries
-              // the file it edited — so it gets the same per-string cap the
-              // transcript path applies before anything is sent or buffered.
-              toolUseResult: truncateNestedOutput(raw.toolUseResult ?? raw.tool_use_result),
+              // the file it edited — so it is reduced the same way as in the
+              // transcript before anything is sent or buffered.
+              toolUseResult: readResultDetails(raw.toolUseResult ?? raw.tool_use_result),
             }));
           } else if (part.type === 'text') {
             const text = part.text || '';
@@ -1831,9 +1853,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
         }
 
         msg.toolResult = {
-          content: typeof toolResult.content === 'string'
-            ? toolResult.content
-            : JSON.stringify(toolResult.content),
+          content: readToolResultText(toolResult.content),
           isError: toolResult.isError,
           toolUseResult: toolResult.toolUseResult,
         };

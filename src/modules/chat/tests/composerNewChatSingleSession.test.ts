@@ -5,6 +5,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 
 import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
+import { readDraftText } from '@/shared/chatDrafts';
 import type { ChatMessage, LLMProvider, PermissionMode, Project, ProjectSession } from '@/shared/types';
 
 /**
@@ -245,3 +246,18 @@ for (const fastMode of [true, false]) {
     assert.equal(chatSends()[0]?.options?.effort, 'medium');
   });
 }
+
+test('a late send clears its original draft and preserves the newly opened chat', async () => {
+  const { view, chatSends } = renderNewChat();
+  await act(async () => { view.result.current.setInput('first message'); });
+  await act(async () => {
+    void view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
+  });
+  view.rerender({ session: { id: 'another' } });
+  await act(async () => { view.result.current.setInput('still writing'); });
+  await releaseCreates();
+  assert.equal(chatSends().length, 1);
+  assert.equal(readDraftText('project:project-1'), '');
+  assert.equal(view.result.current.input, 'still writing');
+  assert.equal(readDraftText('another'), 'still writing');
+});

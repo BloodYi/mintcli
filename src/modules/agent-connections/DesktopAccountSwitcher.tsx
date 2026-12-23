@@ -831,7 +831,7 @@ export function DesktopAccountSwitcher({
   );
 
   return (
-    <div ref={rootRef} className="relative inline-flex">
+    <div ref={rootRef} className="relative inline-flex min-w-0">
       <Button
         ref={triggerRef}
         type="button"
@@ -856,7 +856,7 @@ export function DesktopAccountSwitcher({
           {active ? formatCompactAccountLabel(active) : '选择账号'}
         </span>
         {active?.subscriptionTier && !active.verification?.blocked && (
-          <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold leading-4 text-primary">
+          <span className="workspace-header-extra shrink-0 rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold leading-4 text-primary">
             {active.subscriptionTier}
           </span>
         )}

@@ -254,13 +254,42 @@ test('collapsed navigation shows combined usage and identifies unpriced tokens',
     providers: [
       { provider: 'claude', sessions: 2, tokens: 1200, usd: 1.25, unpriced: 0 },
       { provider: 'codex', sessions: 1, tokens: 30, usd: 0, unpriced: 30 },
-    ], checkedAt: Date.now(), missing: 0,
+    ], supplement: [], scanning: false, checkedAt: Date.now(), missing: 0,
   }));
   render(<UsageShortcuts compact />);
   fireEvent.click(screen.getByRole('button', { name: '累计用量' }));
   expect(await screen.findByText('1,230')).toBeTruthy();
   expect(screen.getAllByText('$1.25')).toHaveLength(2);
   expect(screen.getByText(/30 Token 暂无可靠价格/)).toBeTruthy();
+});
+
+test('usage outside the sessions is listed, added to the total and refreshed after the first scan', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const providers = [{ provider: 'codex', sessions: 1, tokens: 1000, usd: 2, unpriced: 0 }];
+    const usage = { providers, supplement: [] as unknown[], scanning: true, checkedAt: Date.now(), missing: 0 };
+    const lifetime = vi.spyOn(api.tokenMonitor, 'lifetime')
+      .mockResolvedValueOnce(json(usage))
+      .mockResolvedValue(json({ ...usage, scanning: false, supplement: [
+        { source: 'agy-unlisted', provider: 'antigravity', items: 3, tokens: 500, usd: 1.5, unpriced: 0 },
+        { source: 'codex-subagent', provider: 'codex', items: 2, tokens: 34, usd: 0.25, unpriced: 0 },
+      ] }));
+    render(<UsageShortcuts />);
+    fireEvent.click(screen.getByRole('button', { name: '累计用量' }));
+    expect(await screen.findByText(/正在扫描子代理/)).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(3100);
+    const extra = await screen.findByRole('region', { name: '会话之外的用量' });
+    expect(within(extra).getByText('AGY 未列出的对话')).toBeTruthy();
+    expect(within(extra).getByText('+$1.75')).toBeTruthy();
+    expect(screen.getByText('1,534')).toBeTruthy();
+    expect(screen.getByText('$3.75')).toBeTruthy();
+    expect(screen.getByText(/因此是下限/)).toBeTruthy();
+    expect(screen.queryByText(/正在扫描子代理/)).toBeNull();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(lifetime).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('managed Gemini Teams / Enterprise accounts show a dedicated organization card instead of unavailable', async () => {

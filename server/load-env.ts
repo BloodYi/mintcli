@@ -36,8 +36,11 @@ try {
       }
     }
   });
-} catch (e: any) {
-  console.error('No .env file found or error reading it:', e.message);
+} catch (error) {
+  // A service manager can supply all configuration without a local .env file.
+  if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+    console.error('Failed to read .env:', error);
+  }
 }
 
 // Legacy CLOUDCLI_* settings keep working: each one fills its MINTCLI_* name unless that is set.

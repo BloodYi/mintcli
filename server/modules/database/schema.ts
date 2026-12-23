@@ -139,6 +139,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     model TEXT,
     effort TEXT,
     fast_mode INTEGER NOT NULL DEFAULT 0,
+    -- JSON of the other settings the session's last turn ran with (account,
+    -- engine switches, permissions). A turn the server starts has no composer
+    -- to take them from.
+    run_settings TEXT,
     -- The app session this one was branched from, NULL for sessions created
     -- normally. Informational only: a fork is a fully independent provider
     -- session, and deleting the source does not affect it.
@@ -323,7 +327,21 @@ CREATE TABLE IF NOT EXISTS monitor_lifetime_usage (
     provider TEXT NOT NULL,
     tokens INTEGER NOT NULL,
     usd REAL NOT NULL,
-    unpriced INTEGER NOT NULL
+    unpriced INTEGER NOT NULL,
+    -- Rows priced before surcharge tiers existed are repriced once from the same tokens.
+    pricing_version INTEGER NOT NULL DEFAULT 1
+);
+
+-- Usage outside the indexed sessions: AGY native conversations, subagents and helper calls.
+-- Holds hashed ids and token counts only. owner_hash points at the monitor_lifetime_usage row
+-- whose session already booked (part of) the same requests.
+CREATE TABLE IF NOT EXISTS monitor_supplement_usage (
+    identity_hash TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    owner_hash TEXT,
+    stamp TEXT NOT NULL,
+    items INTEGER NOT NULL DEFAULT 1,
+    usage TEXT NOT NULL
 );
 
 -- Persisted per-account quota snapshots so Total Quota opens immediately across restarts.

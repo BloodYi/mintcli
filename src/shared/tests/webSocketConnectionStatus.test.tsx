@@ -50,9 +50,17 @@ class FakeWebSocket {
   }
 
   sent: string[] = [];
+  pings = 0;
+  /** False once the line is dead: nothing arrives any more, and neither end is told. */
+  lineWorks = true;
 
   send(data: string) {
-    this.sent.push(data);
+    if ((JSON.parse(data) as { type?: string }).type !== 'chat.ping') {
+      this.sent.push(data);
+      return;
+    }
+    this.pings += 1;
+    if (this.lineWorks) this.onmessage?.({ data: JSON.stringify({ kind: 'chat.pong' }) });
   }
 
   // A real socket closed by the page still fires `close`; firing it here means
@@ -334,6 +342,44 @@ test('a long background stay replaces a falsely open socket once and preserves p
   assert.equal(lastStatus(), 'connected');
   assert.deepEqual(sentTypes(1), ['chat.send']);
   assert.deepEqual(sentTypes(0), []);
+  hidden.mockRestore();
+});
+
+test('a socket whose line died without a close is replaced, and listeners are told to catch up', () => {
+  renderProvider();
+  act(() => socket(0).serverOpens());
+  const kinds: string[] = [];
+  (provided as NonNullable<typeof provided>).subscribe((event) => { kinds.push(String(event.kind)); });
+
+  act(() => { vi.advanceTimersByTime(60_000); });
+  assert.ok(socket(0).pings >= 3, 'a quiet line is asked for a sign of life');
+  assert.equal(FakeWebSocket.instances.length, 1, 'an answering server keeps its socket');
+  assert.deepEqual(kinds, [], 'the answers are not chat events');
+
+  socket(0).lineWorks = false;
+  act(() => { vi.advanceTimersByTime(30_000); });
+  assert.equal(FakeWebSocket.instances.length, 2);
+  assert.equal(lastStatus(), 'disconnected');
+  act(() => socket(1).serverOpens());
+  assert.equal(lastStatus(), 'connected');
+  assert.deepEqual(kinds, ['websocket_reconnected']);
+});
+
+test('a line that delivers events is not asked for a sign of life, nor is one of a hidden page', () => {
+  renderProvider();
+  act(() => socket(0).serverOpens());
+  for (let i = 0; i < 12; i++) {
+    act(() => {
+      vi.advanceTimersByTime(5000);
+      socket(0).onmessage?.({ data: JSON.stringify({ kind: 'status' }) });
+    });
+  }
+  assert.equal(socket(0).pings, 0);
+
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  act(() => { vi.advanceTimersByTime(120_000); });
+  assert.equal(socket(0).pings, 0);
+  assert.equal(FakeWebSocket.instances.length, 1);
   hidden.mockRestore();
 });
 

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { createPricingService, filterLiteLlmCatalog, resolveModelPrice } from '../pricing.service.js';
+import { createPricingService, filterLiteLlmCatalog, monitorTokenUsd, resolveModelPrice } from '../pricing.service.js';
 import { createTokenMonitorService } from '../token-monitor.service.js';
 
 const RAW_CATALOG = {
@@ -176,6 +176,61 @@ test('Claude 1-hour cache writes reach per-model usage and monitor payloads carr
     const plain = await resilient.snapshot('claude-cost');
     assert.equal(plain.totals.cacheWrite, 500);
     assert.equal('pricing' in plain, false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('pricing reads surcharge tiers, aliases and DeepSeek prices from the catalog', async () => {
+  const entries = filterLiteLlmCatalog({
+    'gpt-9': {
+      litellm_provider: 'openai', mode: 'chat', input_cost_per_token: 2e-6, output_cost_per_token: 1e-5, cache_read_input_token_cost: 2e-7,
+      input_cost_per_token_above_272k_tokens: 4e-6, output_cost_per_token_above_272k_tokens: 1.5e-5,
+      input_cost_per_token_priority: 5e-6, output_cost_per_token_priority: 2.5e-5, cache_read_input_token_cost_priority: 5e-7,
+    },
+    'claude-opus-9': { litellm_provider: 'anthropic', mode: 'chat', input_cost_per_token: 4e-6, output_cost_per_token: 2e-5, provider_specific_entry: { fast: 2 } },
+    'gemini/gemini-4-helium': { alias_of: 'gemini/gemini-4-helium-001' },
+    'gemini/gemini-4-helium-001': { litellm_provider: 'gemini', mode: 'chat', input_cost_per_token: 1e-6, output_cost_per_token: 2e-6 },
+    'gemini/gemini-4-neon': { litellm_provider: 'gemini', mode: 'chat', input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5 },
+    'gemini/gemini-4-hydrogen': { litellm_provider: 'gemini', mode: 'chat', input_cost_per_token: 3e-7, output_cost_per_token: 2.5e-6 },
+    'novita/deepseek/deepseek-v4.1-flash-1214': { litellm_provider: 'novita', mode: 'chat', input_cost_per_token: 9e-8, output_cost_per_token: 3e-7 },
+    'deepseek/deepseek-chat': { litellm_provider: 'deepseek', mode: 'chat', input_cost_per_token: 2e-7, output_cost_per_token: 4e-7 },
+    'novita/deepseek/deepseek-chat': { litellm_provider: 'novita', mode: 'chat', input_cost_per_token: 9, output_cost_per_token: 9 },
+    'novita/other/model': { litellm_provider: 'novita', mode: 'chat', input_cost_per_token: 9, output_cost_per_token: 9 },
+  });
+  const prices = { fetchedAt: 1, source: 'test', entries };
+  const gpt = resolveModelPrice(prices, 'gpt-9')!;
+  assert.equal(gpt.longContextAbove, 272_000);
+  // Without a long-context cache price of its own, the cache discount of the standard tier applies.
+  assert.ok(Math.abs(gpt.tiers!.long.cacheRead - 4e-7) < 1e-15);
+  assert.equal(gpt.tiers!.priority.cacheRead, 5e-7);
+  assert.equal(resolveModelPrice(prices, 'claude-opus-9')?.tiers?.fast.output, 4e-5);
+  assert.equal(resolveModelPrice(prices, 'gemini-4-helium-high')?.input, 1e-6);
+  assert.equal(resolveModelPrice(prices, 'sn-deepseek-v4-1-flash-1214')?.matchedKey, 'deepseek/deepseek-v4.1-flash-1214');
+  assert.equal(resolveModelPrice(prices, 'deepseek-chat')?.input, 2e-7);
+  assert.equal(resolveModelPrice(prices, 'other/model'), null);
+  // AGY display names, and the two route IDs its own metadata pairs with these names.
+  assert.equal(resolveModelPrice(prices, 'Gemini 4 Neon (XHigh)')?.matchedKey, 'gemini/gemini-4-neon');
+  assert.equal(resolveModelPrice(prices, 'gemini-4-neon-control')?.match, 'alias');
+  assert.equal(resolveModelPrice(prices, 'gemini-4-hydrogen-tiered-high')?.matchedKey, 'gemini/gemini-4-hydrogen');
+  assert.equal(resolveModelPrice(prices, 'gemini-4-neon-unknown'), null);
+
+  // A tier replaces the standard rate of its own tokens only.
+  const long = { input: 300_000, output: 1000, cacheRead: 0, cacheWrite: 0 };
+  const usd = monitorTokenUsd({ input: 400_000, output: 2000, cacheRead: 0, cacheWrite: 0, total: 402_000, billing: { long, unknown: long } }, gpt);
+  assert.ok(Math.abs(usd - (100_000 * 2e-6 + 1000 * 1e-5 + 300_000 * 4e-6 + 1000 * 1.5e-5)) < 1e-9);
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'monitor-tiers-'));
+  try {
+    const bundledPath = path.join(directory, 'bundled.json');
+    await writeFile(bundledPath, JSON.stringify({ version: 2, ...prices }));
+    const tier = await createPricingService({ cachePath: path.join(directory, 'none.json'), bundledPath, refresh: false }).billingTiers();
+    assert.equal(tier('gpt-9', 272_000), null);
+    assert.equal(tier('gpt-9', 272_001), 'long');
+    assert.equal(tier('gpt-9', 10, 'priority'), 'priority');
+    assert.equal(tier('gpt-9', 10, 'default'), null);
+    assert.equal(tier('claude-opus-9', 10, 'fast'), 'fast');
+    assert.equal(tier('missing', 999_999, 'priority'), null);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -1,4 +1,8 @@
-export { default as ChatInterface } from '@/modules/chat/ChatInterface';
+import { lazy } from 'react';
+
+// The AGY workspace imports transcript helpers from this entry. Load the chat
+// screen separately so its AGY imports do not form a static cycle back here.
+export const ChatInterface = lazy(() => import('@/modules/chat/ChatInterface'));
 export { ScheduleMessagePopover } from '@/modules/chat/composer/ScheduleMessagePopover';
 export { useSessionStore } from '@/modules/chat/hooks/useSessionStore';
 export { formatTransAmMarkdown } from '@/modules/chat/transcript/Markdown';

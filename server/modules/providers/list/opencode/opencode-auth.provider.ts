@@ -27,8 +27,8 @@ export class OpenCodeProviderAuth implements IProviderAuth {
    * which version it is. Unlike the other CLIs it has always needed a clean
    * `--version` exit to count as installed.
    */
-  checkInstalled(): CliVersionProbe {
-    const probe = probeCliVersion('opencode');
+  async checkInstalled(): Promise<CliVersionProbe> {
+    const probe = await probeCliVersion('opencode');
     return { ...probe, installed: probe.exitCode === 0 };
   }
 
@@ -36,8 +36,10 @@ export class OpenCodeProviderAuth implements IProviderAuth {
    * Returns OpenCode CLI installation and credential status.
    */
   async getStatus(): Promise<ProviderAuthStatus> {
-    const { installed, version: installedVersion } = this.checkInstalled();
-    const credentials = await this.checkCredentials();
+    const [{ installed, version: installedVersion }, credentials] = await Promise.all([
+      this.checkInstalled(),
+      this.checkCredentials(),
+    ]);
 
     return {
       installed,

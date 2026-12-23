@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import type { WebSocket } from 'ws';
 
@@ -6,6 +8,7 @@ import { notifyWorkspaceReminder } from '@/modules/notifications/index.js';
 import { getConnection, sessionsDb } from '@/modules/database/index.js';
 import { providerModelsService, sessionsService } from '@/modules/providers/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
+import { recordTurnSettings } from '@/modules/websocket/services/turn-settings.service.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import {
   getGlobalImageAssetsDir,
@@ -19,8 +22,9 @@ import type {
   LLMProvider,
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
+  RealtimeClientConnection,
 } from '@/shared/types.js';
-import { parseIncomingJsonObject } from '@/shared/utils.js';
+import { createNormalizedMessage, parseIncomingJsonObject } from '@/shared/utils.js';
 
 /**
  * Trust boundary for client-supplied image attachments: chat.send options come
@@ -88,6 +92,12 @@ export type ProviderRuntimeGateway = {
   stopBackgroundTask(provider: LLMProvider, sessionId: string, taskId: string): Promise<boolean>;
   /** Whether a provider runtime still holds background work for the session after its turn ended. */
   hasBackgroundWork(sessionId: string): boolean;
+  /**
+   * Lets go of a process held open for background work after its turn ended,
+   * stopping that work. Returns false when no process is up. Optional for test
+   * doubles and runtimes that never hold one.
+   */
+  releaseHeldSession?(provider: LLMProvider, sessionId: string): boolean;
   resolveToolApproval(requestId: string, payload: ProviderPermissionDecision): void;
   getPendingApprovalsForSession(sessionId: string): unknown[];
 };
@@ -114,6 +124,11 @@ const runLifecycles = new WeakMap<NonNullable<ReturnType<typeof chatRunRegistry.
   followUps: QueuedFollowUp[];
   aborted: boolean;
 }>();
+
+/** A stop is repeated until the engine being started can take it: soon at first, then at longer intervals, for a minute. */
+const STOP_RETRY_FIRST_MS = 100;
+const STOP_RETRY_LONGEST_MS = 2_000;
+const STOP_RETRY_LIMIT_MS = 60_000;
 
 // Serialize admission (never the model turn) so consecutive messages arrive
 // in order without racing live injection against run startup/settlement.
@@ -157,30 +172,50 @@ async function waitForLifecycleSettlement(
   return settled;
 }
 
+/**
+ * Moves follow-ups to the run that replaced theirs before they were sent, such
+ * as a scheduled message that fired while the finished run's process was still
+ * closing. The client already has a receipt for them and will not send them
+ * again. Returns false while `completedRun` is still the session's latest run.
+ */
+function handOverFollowUps(
+  sessionId: string,
+  completedRun: NonNullable<ReturnType<typeof chatRunRegistry.getRun>>,
+  followUps: QueuedFollowUp[],
+): boolean {
+  const current = chatRunRegistry.getRun(sessionId);
+  if (current === completedRun) {
+    return false;
+  }
+  const lifecycle = current ? runLifecycles.get(current) : undefined;
+  if (current && lifecycle && !lifecycle.aborted) {
+    lifecycle.followUps.unshift(...followUps.splice(0));
+    // A run that is still going drains its own follow-ups when it settles.
+    if (current.status === 'completed') {
+      void drainRunFollowUps(sessionId, current);
+    }
+  }
+  return true;
+}
+
 function drainRunFollowUps(
   sessionId: string,
   completedRun: NonNullable<ReturnType<typeof chatRunRegistry.getRun>>,
 ): Promise<void> {
   return enqueueSessionAdmission(sessionId, async () => {
     const lifecycle = runLifecycles.get(completedRun);
-    if (
-      !lifecycle
-      || lifecycle.aborted
-      || lifecycle.followUps.length === 0
-      || chatRunRegistry.isProcessing(sessionId)
-      || chatRunRegistry.getRun(sessionId) !== completedRun
-    ) {
+    if (!lifecycle || lifecycle.aborted || lifecycle.followUps.length === 0) {
+      return;
+    }
+    if (handOverFollowUps(sessionId, completedRun, lifecycle.followUps)) {
       return;
     }
 
     const settled = await waitForLifecycleSettlement(lifecycle);
-    if (
-      !settled
-      || lifecycle.aborted
-      || lifecycle.followUps.length === 0
-      || chatRunRegistry.isProcessing(sessionId)
-      || chatRunRegistry.getRun(sessionId) !== completedRun
-    ) {
+    if (!settled || lifecycle.aborted || lifecycle.followUps.length === 0) {
+      return;
+    }
+    if (handOverFollowUps(sessionId, completedRun, lifecycle.followUps)) {
       return;
     }
 
@@ -203,7 +238,6 @@ function drainRunFollowUps(
       return;
     }
 
-    const provider = session.provider as LLMProvider;
     void dispatchRun(
       next.ws,
       next.userId,
@@ -213,12 +247,7 @@ function drainRunFollowUps(
       next.dependencies,
       {},
       (nextRun) => {
-        nextRun.writer.send({
-          kind: 'status',
-          provider,
-          sessionId,
-          canInterrupt: true,
-        });
+        if (next.ws) announceTurn(nextRun);
       },
       remaining,
     ).catch((error) => {
@@ -227,6 +256,19 @@ function drainRunFollowUps(
       }
     });
   });
+}
+
+/** The event that marks a session busy in a tab. */
+function busyStatus(run: NonNullable<ReturnType<typeof chatRunRegistry.getRun>>) {
+  return { kind: 'status', provider: run.provider, sessionId: run.appSessionId, canInterrupt: true } as const;
+}
+
+/**
+ * Marks the session busy in every tab showing it. The tab that sends a message
+ * does this by itself; a turn that starts without one needs the server to.
+ */
+function announceTurn(run: NonNullable<ReturnType<typeof chatRunRegistry.getRun>>): void {
+  run.writer.send(busyStatus(run));
 }
 
 /**
@@ -252,7 +294,7 @@ function readRequestUserId(
   return null;
 }
 
-function sendJson(ws: WebSocket, payload: unknown): void {
+function sendJson(ws: RealtimeClientConnection, payload: unknown): void {
   if (ws.readyState === WS_OPEN_STATE) {
     ws.send(JSON.stringify(payload));
   }
@@ -367,8 +409,15 @@ async function handleChatSend(
     }
 
     if (lifecycle) {
+      // A finished turn's process can stay up for its background work, and only
+      // the next turn lets it go: waiting for it to settle by itself would
+      // refuse every message until that work ends. The composer has already
+      // asked before sending over work it knows about.
+      const released = previousRun?.status === 'completed'
+        && dependencies.runtime.releaseHeldSession?.(previousRun.provider, sessionId) === true;
       const settled = await waitForLifecycleSettlement(lifecycle);
-      if (!settled) {
+      // A released process that is slow to exit is superseded by the new turn.
+      if (!settled && !released) {
         sendProtocolError(ws, 'RUN_IN_PROGRESS', 'The previous run is still closing. Please retry.', sessionId);
         return;
       }
@@ -487,8 +536,27 @@ async function dispatchRun(
   if (typeof clientOptions.effort === 'string' && clientOptions.effort.trim()) {
     providerModelsService.setSessionEffort(provider, sessionId, clientOptions.effort);
   }
+  recordTurnSettings(sessionId, clientOptions);
 
   const uniqueAttachments = collectVerifiedAttachments(clientOptions);
+  const images = uniqueAttachments.filter(isImageAttachmentDescriptor);
+  const files = uniqueAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor));
+  // The composer names the messages it sends; a turn the server starts gets
+  // its name here, so its prompt row can be matched with the saved one.
+  const clientMessageId = ws ? clientOptions.clientMessageId : randomUUID();
+  // The prompt as a row for tabs whose composer did not draw it; the transcript
+  // is only read again when the turn ends. The `local_` prefix marks it as the
+  // client's own echo, which it drops once the saved prompt arrives.
+  const promptRow = () => createNormalizedMessage({
+    id: `local_${clientMessageId ?? randomUUID()}`,
+    kind: 'text',
+    role: 'user',
+    content: command,
+    provider,
+    sessionId,
+    ...(images.length > 0 ? { images } : {}),
+    ...(files.length > 0 ? { files } : {}),
+  });
 
   // The provider runtimes receive the stable app session id. When their
   // CLI/SDK needs the provider-native id for resume, they resolve it from the
@@ -536,8 +604,9 @@ async function dispatchRun(
     // Attachments are re-validated server-side: only direct children of the
     // global upload store may reach provider runtimes or their file tools.
     attachments: uniqueAttachments,
-    images: uniqueAttachments.filter(isImageAttachmentDescriptor),
-    files: uniqueAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
+    images,
+    files,
+    clientMessageId,
     sessionId,
     cwd: clientOptions.cwd ?? session.project_path ?? undefined,
     projectPath: session.project_path ?? clientOptions.projectPath,
@@ -564,6 +633,20 @@ async function dispatchRun(
     // be taken back. Inside the try so a rewind that throws still releases the
     // run instead of leaving the session processing forever.
     await beforeRun?.(run);
+    if (ws) {
+      for (const tab of chatRunRegistry.listTabsShowing(sessionId)) {
+        if (tab !== ws) {
+          sendJson(tab, busyStatus(run));
+          sendJson(tab, promptRow());
+        }
+      }
+    } else {
+      announceTurn(run);
+      // A turn resumed after a restart may turn out not to send a prompt at all.
+      if (!clientOptions.interruptedRunStartedAt) {
+        run.writer.send(promptRow());
+      }
+    }
     const turnHooks = chatRunRegistry.getTurnHooks();
     if (turnHooks?.onTurnStart) {
       const numericUserId = typeof userId === 'number'
@@ -596,6 +679,10 @@ async function dispatchRun(
     }
     const prefix = !sessionsService.resolveProviderSessionId(sessionId)
       ? await sessionsService.prepareHandoffPrompt(sessionId) : '';
+    // Stop was pressed during the preparations above: there is no engine to stop yet.
+    if (lifecycle.aborted) {
+      return { started: true, error: null };
+    }
     // Hide handoff transport prefixes from live user echoes, and tag intermediate
     // `complete` frames when follow-ups are already queued behind a turn-based
     // provider so the UI keeps its thinking state uninterrupted into the next turn.
@@ -627,6 +714,12 @@ async function dispatchRun(
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
     console.error(`[Chat] Provider runtime "${provider}" failed`, { sessionId, error: failure });
+    // Runtimes report their own failures before their `complete`. One that threw
+    // without getting that far, over a missing account for example, would
+    // otherwise end the turn without a word.
+    if (!lifecycle.aborted && chatRunRegistry.getRun(sessionId) === run && run.status === 'running') {
+      run.writer.send(createNormalizedMessage({ kind: 'error', content: failure, provider, sessionId }));
+    }
   } finally {
     clearTimeout(reminder);
     if (accountRun !== undefined) {
@@ -750,11 +843,10 @@ async function handleChatEditSend(
         try {
           await sessionsService.rewindSessionForEdit(sessionId, resumeThroughId);
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          sendProtocolError(ws, 'EDIT_REWIND_FAILED', `Could not rewind the conversation: ${message}`, sessionId);
           // Ends the run before the provider is asked to continue a
           // conversation that was not rewound after all.
-          throw error;
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error(`Could not rewind the conversation: ${message}`);
         }
       }
     },
@@ -762,10 +854,76 @@ async function handleChatEditSend(
 }
 
 /**
- * Handles `chat.abort`: cancels the run for one app session and emits the
- * terminal `complete` on its behalf (runtimes skip their own complete for
- * aborted runs, and the registry drops any duplicate).
+ * Stops a session's active turn: drops the follow-ups queued behind it, cancels
+ * the provider run and emits the terminal `complete` on its behalf (runtimes
+ * skip their own complete for aborted runs, and the registry drops any
+ * duplicate). Resolves with whether the runtime confirmed, or `null` when no
+ * turn was active.
+ *
+ * Used by `chat.abort`, and by the providers, orchestrator and external-mcp
+ * modules, whose own calls to the runtime's abort left queued follow-ups to
+ * run after the stop.
  */
+export async function abortChatRun(
+  sessionId: string,
+  dependencies: { runtime: Pick<ProviderRuntimeGateway, 'abort'> },
+): Promise<boolean | null> {
+  const run = chatRunRegistry.getRun(sessionId);
+  const lifecycle = run ? runLifecycles.get(run) : undefined;
+  if (lifecycle) {
+    lifecycle.aborted = true;
+    lifecycle.followUps.length = 0;
+  }
+  if (!run || run.status !== 'running') {
+    return null;
+  }
+
+  const success = await dependencies.runtime.abort(run.provider, sessionId).catch((error: unknown) => {
+    console.warn(`[Chat] The runtime could not stop ${sessionId}:`, error);
+    return false;
+  });
+  if (!success && lifecycle) {
+    void stopOnceStarted(run, lifecycle.settled, dependencies.runtime);
+  }
+  // Scoped to this run: another can have started while the runtime was stopping.
+  chatRunRegistry.completeRunIfCurrent(run, { exitCode: success ? 0 : 1, aborted: true });
+  return success;
+}
+
+/**
+ * Stops a run whose engine was still being started when Stop was pressed. It
+ * had no process to stop then, and left alone it would work through the whole
+ * turn unseen.
+ */
+async function stopOnceStarted(
+  run: NonNullable<ReturnType<typeof chatRunRegistry.getRun>>,
+  settled: Promise<void>,
+  runtime: Pick<ProviderRuntimeGateway, 'abort'>,
+): Promise<void> {
+  let isOver = false;
+  void settled.then(() => { isOver = true; });
+  const deadline = Date.now() + STOP_RETRY_LIMIT_MS;
+  for (let wait = STOP_RETRY_FIRST_MS; !isOver && Date.now() < deadline; wait = Math.min(wait * 1.5, STOP_RETRY_LONGEST_MS)) {
+    await delay(wait, undefined, { ref: false });
+    if (isOver || await runtime.abort(run.provider, run.appSessionId).catch(() => false)) {
+      return;
+    }
+  }
+}
+
+/**
+ * Waits until the session's last run has let go of its process, for ten seconds
+ * at most. Only then is its transcript complete: a CLI stopped while it was
+ * starting answers at once and writes the prompt down afterwards.
+ *
+ * Used by the providers module before a message is taken back.
+ */
+export async function waitForRunToClose(sessionId: string): Promise<void> {
+  const run = chatRunRegistry.getRun(sessionId);
+  await waitForLifecycleSettlement(run ? runLifecycles.get(run) : undefined);
+}
+
+/** Handles `chat.abort`: stops the session's turn and the sub-agents it started. */
 async function handleChatAbort(
   ws: WebSocket,
   data: AnyRecord,
@@ -777,32 +935,14 @@ async function handleChatAbort(
     return;
   }
 
-  const run = chatRunRegistry.getRun(sessionId);
-  const lifecycle = run ? runLifecycles.get(run) : undefined;
-  if (lifecycle) {
-    lifecycle.aborted = true;
-    lifecycle.followUps.length = 0;
-  }
-  if (!run || run.status !== 'running') {
-    const abortHook = chatRunRegistry.getTurnHooks()?.onAbortSession;
-    if (abortHook) {
-      void Promise.resolve(abortHook(sessionId)).catch(() => undefined);
-    }
-    sendProtocolError(ws, 'NO_ACTIVE_RUN', `Session "${sessionId}" has no active run.`, sessionId);
-    return;
-  }
-
   const abortHook = chatRunRegistry.getTurnHooks()?.onAbortSession;
   if (abortHook) {
     void Promise.resolve(abortHook(sessionId)).catch(() => undefined);
   }
 
-  const success = await dependencies.runtime.abort(run.provider, sessionId);
-
-  chatRunRegistry.completeRun(sessionId, {
-    exitCode: success ? 0 : 1,
-    aborted: true,
-  });
+  if (await abortChatRun(sessionId, dependencies) === null) {
+    sendProtocolError(ws, 'NO_ACTIVE_RUN', `Session "${sessionId}" has no active run.`, sessionId);
+  }
 }
 
 /**
@@ -867,6 +1007,7 @@ function handleChatSubscribe(
   dependencies: ChatWebSocketDependencies
 ): void {
   const targets = Array.isArray(data.sessions) ? data.sessions : [];
+  const shownSessionIds: string[] = [];
 
   for (const target of targets) {
     if (!target || typeof target !== 'object') {
@@ -879,6 +1020,7 @@ function handleChatSubscribe(
     if (!sessionId) {
       continue;
     }
+    shownSessionIds.push(sessionId);
 
     const lastSeqRaw = (target as AnyRecord).lastSeq;
     const lastSeq = typeof lastSeqRaw === 'number' && Number.isFinite(lastSeqRaw)
@@ -922,6 +1064,8 @@ function handleChatSubscribe(
       }
     }
   }
+
+  chatRunRegistry.setShownSessions(ws, shownSessionIds);
 }
 
 /**
@@ -943,29 +1087,13 @@ function handlePermissionResponse(data: AnyRecord, dependencies: ChatWebSocketDe
 }
 
 /**
- * Handles authenticated chat websocket messages used by the main chat panel.
- *
- * Inbound protocol (client to server):
- * - `chat.send`                { sessionId, content, options? }
- * - `chat.send-now`            { sessionId, content, options? } (interrupt and resume)
- * - `chat.abort`               { sessionId }
- * - `chat.stop-task`           { sessionId, taskId }
- * - `chat.subscribe`           { sessions: [{ sessionId, lastSeq?, runId? }] }
- * - `chat.permission-response` { requestId, allow, updatedInput?, message?, rememberEntry? }
- *
- * Outbound protocol (server to client): every frame is `kind`-based — either
- * a provider `NormalizedMessage` (with `seq`) or a gateway event
- * (`chat_subscribed`, `session_upserted`, `loading_progress`,
- * `protocol_error`).
- */
-/**
- * Runs a turn for a session with no client attached.
+ * Runs a turn no client asked for.
  *
  * Used by scheduled messages, which fire from a timer: there is no socket to
- * report errors to and no audience to stream to. The run is registered exactly
- * like an interactive one, so anyone who opens the session while it is going
- * subscribes and replays it from the start, and the session shows as busy
- * everywhere in the meantime.
+ * report errors to. The run is registered exactly like an interactive one, so
+ * it streams to the tabs already showing the session, anyone who opens it
+ * later subscribes and replays it from the start, and the session shows as
+ * busy everywhere in the meantime.
  *
  * Resolves when the provider run settles. Returns false when the session has
  * gone away or is busy without `interruptActiveRun`, which the caller reports
@@ -1001,21 +1129,10 @@ export async function runDetachedChatTurn(
     if (!input.interruptActiveRun) {
       return { started: false, error: 'A run was already in progress for this session.' };
     }
-    // Same shape as `chat.abort`: cancel the provider run and emit the
-    // terminal `complete` on its behalf, so every watching client sees the
-    // interrupted run end before this turn's stream begins. The interrupted
-    // run's own dispatch settles later through completeRunIfCurrent, which is
-    // scoped to that run and cannot touch the one started here.
-    const activeLifecycle = runLifecycles.get(activeRun);
-    if (activeLifecycle) {
-      activeLifecycle.aborted = true;
-      activeLifecycle.followUps.length = 0;
-    }
-    const aborted = await dependencies.runtime.abort(activeRun.provider, input.sessionId);
-    chatRunRegistry.completeRun(input.sessionId, {
-      exitCode: aborted ? 0 : 1,
-      aborted: true,
-    });
+    // Every watching client sees the interrupted run end before this turn's
+    // stream begins. The interrupted run's own dispatch settles later through
+    // completeRunIfCurrent, which cannot touch the one started here.
+    await abortChatRun(input.sessionId, dependencies);
   }
 
   return dispatchRun(
@@ -1097,6 +1214,23 @@ export async function queueOrRunDetachedChatTurn(
   return outcome;
 }
 
+/**
+ * Handles authenticated chat websocket messages used by the main chat panel.
+ *
+ * Inbound protocol (client to server):
+ * - `chat.send`                { sessionId, content, options? }
+ * - `chat.send-now`            { sessionId, content, options? } (interrupt and resume)
+ * - `chat.abort`               { sessionId }
+ * - `chat.stop-task`           { sessionId, taskId }
+ * - `chat.subscribe`           { sessions: [{ sessionId, lastSeq?, runId? }] }
+ * - `chat.permission-response` { requestId, allow, updatedInput?, message?, rememberEntry? }
+ * - `chat.ping`                {} (answered with `chat.pong`; a page cannot see protocol-level pings)
+ *
+ * Outbound protocol (server to client): every frame is `kind`-based — either
+ * a provider `NormalizedMessage` (with `seq`) or a gateway event
+ * (`chat_subscribed`, `session_upserted`, `loading_progress`,
+ * `protocol_error`).
+ */
 export function handleChatConnection(
   ws: WebSocket,
   request: AuthenticatedWebSocketRequest,
@@ -1151,6 +1285,9 @@ export function handleChatConnection(
         case 'chat.permission-response':
           handlePermissionResponse(data, dependencies);
           return;
+        case 'chat.ping':
+          sendJson(ws, { kind: 'chat.pong' });
+          return;
         default:
           sendProtocolError(ws, 'UNKNOWN_MESSAGE_TYPE', `Unknown message type "${messageType}".`);
           return;
@@ -1165,5 +1302,6 @@ export function handleChatConnection(
   ws.on('close', () => {
     console.log('[INFO] Chat client disconnected');
     connectedClients.delete(ws);
+    chatRunRegistry.setShownSessions(ws, []);
   });
 }

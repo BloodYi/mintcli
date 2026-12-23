@@ -5,11 +5,12 @@ import path from 'node:path';
 
 import { projectsDb, sessionsDb, userPreferencesDb } from '@/modules/database/index.js';
 import { tokenMonitorService } from '@/modules/token-monitor/index.js';
-import { broadcastSessionUpserted, chatRunRegistry } from '@/modules/websocket/index.js';
+import { abortChatRun, broadcastSessionUpserted, chatRunRegistry, waitForRunToClose } from '@/modules/websocket/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { resolveAntigravityTranscriptPath } from '@/modules/providers/list/antigravity/antigravity.provider.js';
 import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
+import { indexNewTranscript } from '@/modules/providers/services/sessions-watcher.service.js';
 import type {
   BackgroundTaskSummary,
   FetchHistoryOptions,
@@ -618,17 +619,13 @@ export const sessionsService = {
       });
     }
 
-    // Abort an active turn first so recall can cleanly rewind even if the user
+    // Stop an active turn first so recall can cleanly rewind even if the user
     // decides to undo right after sending.
-    const activeRun = chatRunRegistry.getRun(sessionId);
-    if (activeRun && activeRun.status === 'running') {
-      try {
-        await providerRegistry.resolveProvider(activeRun.provider).runtime.abort(sessionId);
-      } catch (error) {
-        console.warn(`[SessionsService] Failed to abort active run before recall for ${sessionId}:`, error);
-      }
-      chatRunRegistry.completeRun(sessionId, { exitCode: 0, aborted: true });
-    }
+    await abortChatRun(sessionId, {
+      runtime: {
+        abort: async (provider, id) => Boolean(await providerRegistry.resolveProvider(provider).runtime.abort(id)),
+      },
+    });
 
     const release = chatRunRegistry.tryLockSession(sessionId);
     if (!release) {
@@ -640,6 +637,10 @@ export const sessionsService = {
 
     let mutated = false;
     try {
+      // A process held open for background work can still add to the transcript.
+      providerRegistry.resolveProvider(session.provider as LLMProvider).runtime.releaseHeldSession?.(sessionId);
+      await waitForRunToClose(sessionId);
+
       const history = await sessionsService.fetchHistory(sessionId, { limit: null, offset: 0 });
       const allMessages = history.messages;
       const isUserText = (message: NormalizedMessage) =>
@@ -661,16 +662,42 @@ export const sessionsService = {
           (message) => isUserText(message) && message.transcriptAnchorId === anchorId,
         );
       }
+      // The client's own copy of a prompt is named `local_` and the id it sent along, if it sent one.
+      const isLocalCopy = messageId?.startsWith('local_') === true;
       if (cutIndex < 0 && messageId) {
         cutIndex = allMessages.findIndex(
-          (message) => isUserText(message) && message.id === messageId,
+          (message) => isUserText(message) && (message.id === messageId || `local_${message.id}` === messageId),
         );
       }
       if (cutIndex < 0 && typeof input.userTurnFromEnd === 'number' && Number.isInteger(input.userTurnFromEnd) && input.userTurnFromEnd >= 0) {
         const turnPos = userIndices.length - 1 - input.userTurnFromEnd;
-        if (turnPos >= 0 && turnPos < userIndices.length) {
-          cutIndex = userIndices[turnPos];
-        }
+        const wanted = input.content?.trim();
+        const lastRun = chatRunRegistry.getRun(sessionId);
+        // The newest prompt belongs to the last run. Cursor's rows carry no times of their own.
+        const sentAfter = isLocalCopy && input.userTurnFromEnd === 0 && lastRun && session.provider !== 'cursor'
+          ? lastRun.startedAt - 1_000
+          : null;
+        // The client also counts prompts that were stopped or withdrawn before
+        // the engine wrote them down, so its count can point too far up, at a
+        // prompt that must not be taken back in place of the one meant.
+        cutIndex = wanted === undefined
+          ? userIndices[turnPos] ?? -1
+          : userIndices.slice(Math.max(0, turnPos)).filter((index) => (
+            (allMessages[index].content ?? '').trim() === wanted
+            && (sentAfter === null || Date.parse(allMessages[index].timestamp) >= sentAfter)
+          )).at(-1) ?? -1;
+      }
+
+      if (cutIndex < 0 && isLocalCopy && input.content !== undefined) {
+        // Never written down, so there is nothing to remove.
+        mutated = true;
+        return {
+          sessionId,
+          recalledContent: input.content,
+          removedCount: 0,
+          remainingCount: allMessages.length,
+          isLatestUserMessage: input.userTurnFromEnd === 0,
+        };
       }
 
       if (cutIndex < 0) {
@@ -781,12 +808,20 @@ export const sessionsService = {
     sessionId: string,
     options: Pick<FetchHistoryOptions, 'limit' | 'offset'> = {},
   ): Promise<FetchHistoryResult> {
-    const session = sessionsDb.getSessionById(sessionId);
+    let session = sessionsDb.getSessionById(sessionId);
     if (!session) {
       throw new AppError(`Session "${sessionId}" was not found.`, {
         code: 'SESSION_NOT_FOUND',
         statusCode: 404,
       });
+    }
+
+    if (
+      session.provider_session_id
+      && !session.jsonl_path
+      && await indexNewTranscript(session.provider as LLMProvider, session.provider_session_id)
+    ) {
+      session = sessionsDb.getSessionById(sessionId) ?? session;
     }
 
     const requestedLimit = options.limit ?? null;

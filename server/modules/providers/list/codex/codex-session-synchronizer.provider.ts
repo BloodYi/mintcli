@@ -179,8 +179,10 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       const lines = content.split(/\r?\n/);
 
       for (let index = lines.length - 1; index >= 0; index -= 1) {
-        const line = lines[index]?.trim();
-        if (!line) {
+        const line = lines[index];
+        // A long first turn has no such line yet, and this runs on every change
+        // of the file: parsing each line only to find that out is what costs.
+        if (!line.includes('task_complete')) {
           continue;
         }
 

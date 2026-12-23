@@ -1882,3 +1882,22 @@ html[data-ui-font-weight="bold"] .prose :where(strong, b, th, h1, h2, h3, h4) {
   --tw-prose-headings: var(--chat-ink);
   --tw-prose-quotes: var(--chat-ink);
 }
+
+/* The desktop workspace header drops these labels when it has no room for them, so that every tab stays
+   in view. It goes by its own width, not the window's: the sidebar takes a part of the window. */
+.workspace-header {
+  container: workspace-header / inline-size;
+}
+
+@container workspace-header (max-width: 1368px) {
+  .workspace-header .workspace-header-label,
+  .workspace-header .workspace-header-menu > span {
+    display: none;
+  }
+}
+
+@container workspace-header (max-width: 880px) {
+  .workspace-header .workspace-header-extra {
+    display: none;
+  }
+}

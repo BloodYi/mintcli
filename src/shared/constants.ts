@@ -247,6 +247,16 @@ export const PROVIDER_PERMISSION_PREFERENCE_KEYS: Record<LLMProvider, UserPrefer
 
 // ---------------------------
 
+//----------------- CHAT HISTORY PAGING ------------
+
+/**
+ * Messages in one page of a session's history. The first page has to be asked
+ * for with this size everywhere: startup.ts requests it before the chat mounts.
+ */
+export const SESSION_MESSAGES_PAGE_SIZE = 20;
+
+// ---------------------------
+
 //----------------- CROSS-MODULE WINDOW EVENTS ------------
 
 /** A suspended page or restored network needs fresh chat history transports. */

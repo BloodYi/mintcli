@@ -534,7 +534,8 @@ test('the CLI update route refuses while that provider is busy in a session', {
       const busyPayload = await busy.json() as { error: { code: string } };
       assert.equal(busy.status, 409);
       assert.equal(busyPayload.error.code, 'PROVIDER_CLI_BUSY');
-      assert.equal(await readFile(callLog, 'utf8'), '', 'a refused update never runs the CLI');
+      // Asking the CLI for its version is harmless; its updater must not run.
+      assert.doesNotMatch(await readFile(callLog, 'utf8'), /update/, 'a refused update never runs the updater');
 
       // Codex ships with mintcli: nothing to update, and the status says why.
       const codex = await fetch(`${baseUrl}/api/providers/codex/cli/update`, { method: 'POST' });

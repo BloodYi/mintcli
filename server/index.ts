@@ -53,6 +53,7 @@ import { voiceRoutes } from './modules/voice/index.js';
 import {
     backgroundCompactionService,
     closeScheduledMessageDispatcher,
+    dispatchQueuedMessagesSoon,
     goalLoopService,
     idleCompactionService,
     initializeScheduledMessageDispatcher,
@@ -187,6 +188,7 @@ chatRunRegistry.setTurnHooks({
                 isApiKey: isApiConnection,
             });
         }
+        backgroundCompactionService.observeTurnStart(sessionId, command);
         return turnCheckpointsService.captureTurnStart(sessionId, projectPath);
     },
     onTokenBudget: ({ sessionId, provider, tokenBudget }) => {
@@ -201,6 +203,10 @@ chatRunRegistry.setTurnHooks({
         if (provider === 'claude') {
             idleCompactionService.recordTurnCompleted(sessionId);
         }
+        backgroundCompactionService.observeTurnEnd(sessionId);
+        if (!aborted) {
+            dispatchQueuedMessagesSoon();
+        }
         await turnCheckpointsService.captureTurnEnd(startToken as Parameters<typeof turnCheckpointsService.captureTurnEnd>[0]);
         if (!aborted && finishedRun && chatRunRegistry.getRun(sessionId) === finishedRun) {
             await goalLoopService.onTurnCompleted(sessionId);
@@ -208,7 +214,7 @@ chatRunRegistry.setTurnHooks({
         externalMcpService.emitWebhookEvent('turn_completed', { sessionId, provider });
     },
     onAbortSession: async (sessionId) => {
-        restartContinuationService.recordRunEnd(sessionId, true);
+        restartContinuationService.recordUserStop(sessionId);
         await orchestratorService.cancelChildrenForParent(sessionId, 'Parent session stopped.');
     },
     onPermissionEvent: (event) => {
@@ -438,24 +444,32 @@ app.use('/api/voice', authenticateToken, voiceRoutes);
 app.get(['/classic', '/classic/*', '/login'], (_req, res) => res.redirect(302, '/'));
 app.use('/api', (_req, res) => { res.status(404).json({ error: 'API endpoint not found' }); });
 
-// Serve public files (like api-docs.html)
-app.use(express.static(path.join(APP_ROOT, 'public')));
-
-// Static files served after API routes
-// Add cache control: HTML files should not be cached, but assets can be cached
-app.use(express.static(path.join(APP_ROOT, 'dist'), {
+// Serves a folder of static files, each kind with the caching it allows. What is
+// not named here (icons, the manifest, the service worker) is checked on every use.
+const serveStaticFiles = (root: string) => express.static(root, {
     setHeaders: (res, filePath) => {
+        const [folder] = path.relative(root, filePath).split(path.sep);
         if (filePath.endsWith('.html')) {
             // Prevent HTML caching to avoid service worker issues after builds
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');
-        } else if (filePath.match(/\.(js|css|woff2?|ttf|eot|svg|png|jpg|jpeg|gif|ico)$/)) {
-            // Cache static assets for 1 year (they have hashed names)
+        } else if (folder === 'assets') {
+            // Build output is named by its content, so it can be kept for a year
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (folder === 'themes' || folder === 'companion') {
+            // Art is named by version: draw the stored copy at once and look for a
+            // newer one afterwards, instead of a round trip per picture first
+            res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=604800');
         }
     }
-}));
+});
+
+// Serve public files (like api-docs.html)
+app.use(serveStaticFiles(path.join(APP_ROOT, 'public')));
+
+// Static files served after API routes
+app.use(serveStaticFiles(path.join(APP_ROOT, 'dist')));
 
 // API Routes (protected)
 // /api/config endpoint removed - no longer needed

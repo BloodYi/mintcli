@@ -21,6 +21,7 @@ const clearedScopes: string[] = [];
 let serverDrafts: unknown[] = [];
 let draftsRequestFailed = false;
 let writeStatus = 200;
+let saveGate: Promise<void> | null = null;
 // Lets a test hold the drafts response, to land it after a later queue change.
 let draftsResponseGate: Promise<void> | null = null;
 // What the server answers to an append; by default it queues the message alone.
@@ -49,6 +50,7 @@ vi.mock('@/shared/api', async (importOriginal) => ({
       },
       saveDraft: async (scope: string, draft: { text: string; queuedMessage?: unknown }) => {
         savedDrafts.push({ scope, ...draft });
+        if (saveGate) await saveGate;
         return new Response('{}', { status: writeStatus });
       },
       appendQueuedMessage: async (scope: string, queuedMessage: unknown) => {
@@ -79,6 +81,7 @@ beforeEach(() => {
   serverDrafts = [];
   draftsRequestFailed = false;
   writeStatus = 200;
+  saveGate = null;
   draftsResponseGate = null;
   appendResponse = null;
   appendResponseGate = null;
@@ -132,6 +135,7 @@ test('clearing a draft saves the empty text and leaves dropping the row to the s
   savedDrafts.length = 0;
 
   store.writeDraftText('session-a', '');
+  assert.equal(savedDrafts.at(-1)?.text, '', 'clear before a reload can restore the sent draft');
   await vi.advanceTimersByTimeAsync(1_500);
 
   assert.deepEqual(savedDrafts, [{ scope: 'session-a', text: '', expected: 'typed' }]);
@@ -494,4 +498,22 @@ test('sign-out cancels queued operations and ignores late append replies', async
   assert.equal(appendRequests.length, 1);
   assert.equal(store.readQueuedMessage('a'), null);
   assert.deepEqual(results.map(result => result.status), ['rejected', 'rejected']);
+});
+
+test('a send during a draft save clears the text as soon as the save finishes', async () => {
+  const store = await loadStore();
+  let release!: () => void;
+  saveGate = new Promise<void>((resolve) => { release = resolve; });
+  store.writeDraftText('a', 'sent');
+  await vi.advanceTimersByTimeAsync(1000);
+  store.writeDraftText('a', '');
+  store.writeDraftText('b', 'still typing');
+  assert.equal(savedDrafts.length, 1);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  assert.deepEqual(savedDrafts, [
+    { scope: 'a', text: 'sent' },
+    { scope: 'a', text: '', expected: 'sent' },
+  ]);
+  assert.equal(store.readDraftText('b'), 'still typing');
 });

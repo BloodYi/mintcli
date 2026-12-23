@@ -7,6 +7,7 @@ import { providerRuntimeService, sessionsService } from '@/modules/providers/ind
 import {
   chatRunRegistry,
   connectedClients,
+  lastTurnSettings,
   queueOrRunDetachedChatTurn,
   WS_OPEN_STATE,
 } from '@/modules/websocket/index.js';
@@ -303,6 +304,7 @@ export const guestLinksService = {
     return rows.map(mapProposal);
   },
 
+  /** Decides a pending proposal. One already decided is returned as it stands, so a double click cannot send it twice. */
   async resolveProposal(
     proposalId: string,
     decision: 'approved' | 'rejected',
@@ -320,6 +322,9 @@ export const guestLinksService = {
 
     if (!existing) {
       throw new AppError('Guest proposal not found.', { code: 'PROPOSAL_NOT_FOUND', statusCode: 404 });
+    }
+    if (existing.status !== 'pending') {
+      return existing;
     }
     const now = new Date().toISOString();
     const updated: GuestProposalRecord = {
@@ -350,6 +355,7 @@ export const guestLinksService = {
           userId,
           content: `[Guest Message Approved · ${updated.guestName}]\n${updated.message}`,
           options: {
+            ...lastTurnSettings(updated.sessionId, { permissions: false }),
             ...(session?.project_path ? { cwd: session.project_path, projectPath: session.project_path } : {}),
           },
         },

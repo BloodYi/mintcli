@@ -218,6 +218,26 @@ test('per-reply models cover full history, retain turn requests and never borrow
   } finally { await dispose(); }
 });
 
+test('a poll that names the records it has gets only later ones, and everything once those records change', async () => {
+  const reply = (index: number, model = 'model') => ({ type: 'assistant', uuid: `row-${index}`, timestamp: `2026-01-01T00:00:${String(index).padStart(2, '0')}Z`, message: { id: `message-${index}`, model, content: [{ type: 'text', text: 'body' }] } });
+  const replies = (count: number) => Array.from({ length: count }, (_, index) => reply(index));
+  const first = await fixture('claude', replies(12));
+  const longer = await fixture('claude', replies(14));
+  const rewritten = await fixture('claude', [reply(0, 'other-model'), ...replies(14).slice(1)]);
+  try {
+    const known = await first.service.replyModels('growing');
+    assert.equal(known.from, 0);
+    assert.equal(known.models.length, 12);
+
+    const next = await longer.service.replyModels('growing-longer', known.tag);
+    assert.equal(next.from, 7, 'the newest records can still change, so they are sent again');
+    assert.deepEqual([...known.models.slice(0, next.from), ...next.models], (await longer.service.replyModels('growing-longer')).models);
+
+    assert.equal((await rewritten.service.replyModels('growing-rewritten', known.tag)).from, 0);
+    assert.equal((await first.service.replyModels('growing', 'not a tag')).from, 0);
+  } finally { await Promise.all([first, longer, rewritten].map(({ dispose }) => dispose())); }
+});
+
 test('Claude model index retains block aliases while excluding private content and synthetic names', async () => {
   const { service, dispose } = await fixture('claude', [
     { type: 'assistant', uuid: 'row', timestamp: '2026-01-01T00:00:00Z', message: { id: 'native-message', model: 'claude-reported', content: [{ type: 'thinking', thinking: 'secret-thought' }, { type: 'text', text: 'secret-body' }] } },

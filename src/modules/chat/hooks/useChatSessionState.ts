@@ -2,10 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { MutableRefObject } from 'react';
 
 import { api } from '@/shared/api';
-import { CHAT_TRANSPORT_RESUMED } from '@/shared/constants';
+import { CHAT_TRANSPORT_RESUMED, SESSION_MESSAGES_PAGE_SIZE } from '@/shared/constants';
 import type { ChatReplayCursor,MarkSessionIdle,SessionActivityMap,Project,ProjectSession,LLMProvider,NormalizedMessage,ChatMessage,DiffCalculator } from '@/shared/types';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
-import { SESSION_MESSAGES_PAGE_SIZE } from '@/modules/chat/utils/sessionMessagePagination';
 import { createMessageHistoryRefreshCoordinator } from '@/modules/chat/utils/messageHistoryRefreshCoordinator';
 import { createCachedDiffCalculator } from '@/modules/chat/utils/messageTransforms';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
@@ -772,6 +771,10 @@ export function useChatSessionState({
         if (slot.tokenUsage !== undefined) {
           setTokenBudget((slot.tokenUsage as Record<string, unknown> | null) ?? null);
         }
+        // A page sent ahead is older than the live subscription, so the end of a
+        // turn that finished in between can be missing. Filling in older messages
+        // notices that; a conversation without any has to look again.
+        if (slot.sentAhead && !slot.hasMore) void requestLatestMessages(selectedSessionId);
       }
     }).catch((error) => {
       console.error('Failed to load session messages:', error);
@@ -780,7 +783,7 @@ export function useChatSessionState({
       initialReadRef.current = null;
       setIsLoadingSessionMessages(false);
     });
-  }, [projectId, selectedSessionId, sessionStore]);
+  }, [projectId, requestLatestMessages, selectedSessionId, sessionStore]);
 
   // A failed opening read may have exhausted both attempts while offline.
   // Leave hydrated sessions to the normal bounded reconnect refresh.

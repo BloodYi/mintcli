@@ -1,6 +1,5 @@
+import { SESSION_MESSAGES_PAGE_SIZE } from '@/shared/constants';
 import type { NormalizedMessage } from '@/shared/types';
-
-export const SESSION_MESSAGES_PAGE_SIZE = 20;
 
 export type SessionMessagesRequestOptions = {
   limit?: number | null;
@@ -42,8 +41,8 @@ function serializedValue(value: unknown): string {
 }
 
 /**
- * Persisted IDs are preferred, but some provider readers (notably Codex)
- * generate fresh IDs on every read. The fallback uses stable transcript fields
+ * Persisted IDs are preferred, but a provider reader has to make one up for a
+ * row its transcript does not name. The fallback uses stable transcript fields
  * and deliberately excludes enrichment such as toolResult, which may change
  * when the provider finishes writing a turn.
  */

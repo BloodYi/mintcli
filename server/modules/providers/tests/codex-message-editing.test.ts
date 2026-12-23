@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -95,7 +95,7 @@ async function withIndexedSession(
     });
   } finally {
     restoreHomeDir();
-    await rm(tempRoot, { recursive: true, force: true });
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 }
 
@@ -357,20 +357,6 @@ test('codex app-server forks a real thread at a turn', { concurrency: false }, a
     return;
   }
 
-  const fixture = path.join(
-    process.cwd(),
-    'temp-jsonls/codex/ask and todolist',
-    'rollout-2026-08-22T20-24-44-01a02a80-dfb9-7882-8013-00e41955e656.jsonl',
-  );
-  const { readFile } = await import('node:fs/promises');
-  let transcript: string;
-  try {
-    transcript = await readFile(fixture, 'utf8');
-  } catch {
-    t.skip('the committed Codex rollout fixture is not available');
-    return;
-  }
-
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-appserver-'));
   const previousCodexHome = process.env.CODEX_HOME;
   process.env.CODEX_HOME = tempRoot;
@@ -378,19 +364,45 @@ test('codex app-server forks a real thread at a turn', { concurrency: false }, a
   try {
     const sessionsDir = path.join(tempRoot, 'sessions', '2026', '08', '22');
     await mkdir(sessionsDir, { recursive: true });
-    await writeFile(path.join(sessionsDir, path.basename(fixture)), transcript, 'utf8');
-
     const workspacePath = path.join(tempRoot, 'workspace');
     await mkdir(workspacePath, { recursive: true });
 
+    // Exercise the real protocol without bundling or reading a user's conversation.
+    const threadId = '01a02a80-dfb9-7882-8013-00e41955e656';
+    const fixture = path.join(sessionsDir, `rollout-2026-08-22T20-24-44-${threadId}.jsonl`);
+    const timestamp = '2026-08-22T20:24:44.000Z';
+    const rows = [
+      { type: 'session_meta', payload: {
+        id: threadId, timestamp, cwd: workspacePath, originator: 'codex_cli_rs',
+        cli_version: '0.100.0', source: 'cli', model_provider: 'openai',
+      } },
+      ...['first', 'second', 'third'].flatMap((message, index) => {
+        const turnId = `01a02a81-2427-7853-b5e2-6eee3669014${index + 5}`;
+        return [
+          { type: 'event_msg', payload: { type: 'task_started', turn_id: turnId } },
+          { type: 'turn_context', payload: {
+            turn_id: turnId, cwd: workspacePath, approval_policy: 'never',
+            sandbox_policy: { type: 'read-only' }, model: 'gpt-5', summary: 'auto',
+          } },
+          { type: 'response_item', payload: {
+            type: 'message', role: 'user', content: [{ type: 'input_text', text: message }],
+          } },
+          { type: 'event_msg', payload: { type: 'user_message', message } },
+          { type: 'event_msg', payload: { type: 'task_complete', turn_id: turnId } },
+        ];
+      }),
+    ];
+    const transcript = rows.map(row => JSON.stringify({ timestamp, ...row })).join('\n') + '\n';
+    await writeFile(fixture, transcript, 'utf8');
+
     const fork = await codexAppServer.forkThread({
-      threadId: '01a02a80-dfb9-7882-8013-00e41955e656',
+      threadId,
       // The fixture's second turn; the third must not survive the cut.
       lastTurnId: '01a02a81-2427-7853-b5e2-6eee36690146',
       cwd: workspacePath,
     });
 
-    assert.notEqual(fork.threadId, '01a02a80-dfb9-7882-8013-00e41955e656');
+    assert.notEqual(fork.threadId, threadId);
 
     const copy = await readFile(fork.path, 'utf8');
     const prompts = copy
@@ -400,13 +412,10 @@ test('codex app-server forks a real thread at a turn', { concurrency: false }, a
       .filter((row) => row.type === 'event_msg' && row.payload?.type === 'user_message')
       .map((row) => String(row.payload?.message ?? '').trim());
 
-    assert.deepEqual(prompts, [
-      'ask me a question using ur ask tool...wanted to check somehting',
-      'anytning...just wanted to test',
-    ]);
+    assert.deepEqual(prompts, ['first', 'second']);
 
     // The source is a copy source, not a move source.
-    const source = await readFile(path.join(sessionsDir, path.basename(fixture)), 'utf8');
+    const source = await readFile(fixture, 'utf8');
     assert.equal(source, transcript);
   } finally {
     if (previousCodexHome === undefined) {
@@ -414,6 +423,6 @@ test('codex app-server forks a real thread at a turn', { concurrency: false }, a
     } else {
       process.env.CODEX_HOME = previousCodexHome;
     }
-    await rm(tempRoot, { recursive: true, force: true });
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

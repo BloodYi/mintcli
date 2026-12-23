@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { providerRegistry } from '@/modules/providers/provider.registry.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
+import { chatRunRegistry } from '@/modules/websocket/index.js';
 import type { NormalizedMessage } from '@/shared/types.js';
 
 const makeMsg = (
@@ -146,5 +149,96 @@ test('recallSessionMessage rewinds via handoff fallback when provider has no nat
     } finally {
       cursor.fetchHistory = originalFetchHistory;
     }
+  });
+});
+
+/** A Claude conversation of one saved turn, in the place the CLI writes it and not yet noticed by the watcher. */
+async function withNewTranscript(run: (sessionId: string, append: (role: 'user' | 'assistant', text: string) => Promise<void>) => Promise<void>) {
+  await isolated(async () => {
+    const native = randomUUID();
+    const directory = path.join(os.homedir(), '.claude', 'projects', `-recall-${native}`);
+    await mkdir(directory, { recursive: true });
+    let parentUuid: string | null = null;
+    const append = async (role: 'user' | 'assistant', text: string) => {
+      const uuid = randomUUID();
+      const row = {
+        parentUuid, uuid, type: role, sessionId: native, cwd: '/tmp/recall', isSidechain: false, timestamp: new Date().toISOString(),
+        message: role === 'user' ? { role, content: text } : { role, id: `msg_${uuid}`, content: [{ type: 'text', text }] },
+      };
+      parentUuid = uuid;
+      await writeFile(path.join(directory, `${native}.jsonl`), `${JSON.stringify(row)}\n`, { flag: 'a' });
+    };
+    try {
+      await append('user', 'first prompt');
+      await append('assistant', 'first reply');
+      sessionsDb.createAppSession('new-1', 'claude', '/tmp/recall', 'New');
+      sessionsDb.assignProviderSessionId('new-1', native);
+      await run('new-1', append);
+    } finally {
+      chatRunRegistry.clearAll();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+}
+
+test('the first message of a new conversation is found before the watcher has noticed its transcript', async () => {
+  await withNewTranscript(async (sessionId) => {
+    assert.equal(sessionsDb.getSessionById(sessionId)?.jsonl_path, null);
+
+    const recalled = await sessionsService.recallSessionMessage(sessionId, {
+      messageId: 'local_1', userTurnFromEnd: 0, content: 'first prompt',
+    });
+
+    assert.equal(recalled.recalledContent, 'first prompt');
+    assert.equal(recalled.removedCount, 2);
+    assert.deepEqual((await sessionsService.fetchHistory(sessionId)).messages, []);
+  });
+});
+
+test('a message the engine never wrote down is taken back without touching the turn before it', async () => {
+  await withNewTranscript(async (sessionId) => {
+    for (const content of ['second prompt', 'first prompt']) {
+      await delay(1_100);
+      const run = chatRunRegistry.startRun({
+        appSessionId: sessionId, provider: 'claude', providerSessionId: null, connection: null, userId: 1,
+      });
+      assert.ok(run);
+
+      const recalled = await sessionsService.recallSessionMessage(sessionId, {
+        messageId: 'local_2', userTurnFromEnd: 0, content,
+      });
+
+      assert.equal(recalled.recalledContent, content);
+      assert.equal(recalled.removedCount, 0);
+      assert.deepEqual(
+        (await sessionsService.fetchHistory(sessionId)).messages.map((message) => message.content),
+        ['first prompt', 'first reply'],
+      );
+    }
+  });
+});
+
+test('a message above one that was never written down is still found', async () => {
+  await withNewTranscript(async (sessionId, append) => {
+    await append('user', 'second prompt');
+    await append('assistant', 'second reply');
+
+    const recalled = await sessionsService.recallSessionMessage(sessionId, {
+      messageId: 'local_2', userTurnFromEnd: 1, content: 'second prompt',
+    });
+
+    assert.equal(recalled.recalledContent, 'second prompt');
+    assert.equal(recalled.removedCount, 2);
+    assert.equal(recalled.remainingCount, 2);
+  });
+});
+
+test('a saved message that is gone is reported instead of taking another one back', async () => {
+  await withNewTranscript(async (sessionId) => {
+    await assert.rejects(
+      sessionsService.recallSessionMessage(sessionId, { messageId: 'gone', userTurnFromEnd: 0, content: 'other prompt' }),
+      { code: 'RECALL_TARGET_NOT_FOUND' },
+    );
+    assert.equal((await sessionsService.fetchHistory(sessionId)).messages.length, 2);
   });
 });

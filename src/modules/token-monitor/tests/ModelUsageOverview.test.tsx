@@ -351,7 +351,7 @@ it('renders ThinkTranslateOverview failover diagnostics and AGY channel/plugin a
   await within(dialog).findByText(/思考翻译模型监控/);
   expect(within(dialog).getByText(/已自动旁路额度受限的翻译账号/)).toBeTruthy();
   expect(within(dialog).getByText(/容灾成功/)).toBeTruthy();
-  expect(within(dialog).getByText(/mintcli 适配版 v1\.30\.0/)).toBeTruthy();
+  expect(within(dialog).getByText(/mintcli 适配版 v1\.31\.0/)).toBeTruthy();
 });
 
 it('shows API-equivalent cost per model and in total, leaving unknown models unpriced', () => {
@@ -385,4 +385,53 @@ it('hides cost controls when the server sent no price table', () => {
   const overview = screen.getByLabelText('全部模型用量与速度统计');
   expect(within(overview).queryByText('API 等价费用')).toBeNull();
   expect(within(overview).queryByRole('option', { name: '等价费用最高' })).toBeNull();
+});
+
+it('states the total of all sources and prices translation, keeping them out of the per-model list', async () => {
+  const price = { model: 'gemini-3.8-flash-low', matchedKey: 'gemini/gemini-3.8-flash', match: 'normalized' as const, provider: 'gemini',
+    input: 1e-3, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 };
+  const tokens = { input: 3000, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 3000 };
+  const row = { platform: 'agy', callCount: 3, timedOutputTokens: 0, timedDurationMs: 0, speed: null };
+  vi.mocked(api.tokenMonitor.sessions).mockResolvedValue(Response.json({
+    ...samplePayload,
+    thinkTranslate: {
+      configuredAccountId: '', configuredModel: '', totalCalls: 6, cachedCalls: 0, fallbackCalls: 0, failedCalls: 0, tokens: { ...tokens, total: 3500 },
+      timedOutputTokens: 0, timedDurationMs: 0, speed: null, cooldowns: [], recent: [],
+      models: [{ ...row, model: 'gemini-3.8-flash-low', tokens }, { ...row, model: 'default', tokens: { ...tokens, input: 500, total: 500 } }],
+    },
+    pricing: { currency: 'USD', basis: 'api-list-price', source: 'test', sourceUrl: 'https://example.invalid', origin: 'bundled', updatedAt: 1, error: null,
+      models: { 'gemini-3.8-flash-low': price, default: null } },
+    ledger: {
+      providers: [{ provider: 'codex', sessions: 4, tokens: 10_000, usd: 20, unpriced: 0 }],
+      supplement: [
+        { source: 'codex-unlisted', provider: 'codex', items: 6, tokens: 2000, usd: 5, unpriced: 0 },
+        { source: 'think-translate', provider: 'api', items: 6, tokens: 3500, usd: 3, unpriced: 500 },
+      ],
+      scanning: false,
+    },
+  }));
+  vi.mocked(api.tokenMonitor.snapshot).mockResolvedValue(Response.json({ sessionId: 's1', provider: 'codex', configuredModel: null, returnedModel: null,
+    checkedAt: Date.now(), status: 'ok', limited: false, totals: null, alerts: [], replies: [], usage: [] }));
+  render(<TokenMonitorProvider sessionId="s1" model="x"><MonitorButton /></TokenMonitorProvider>);
+  fireEvent.click(screen.getByRole('button', { name: '开关监控窗口' }));
+  const ledger = await screen.findByLabelText('全部来源合计');
+  expect(within(ledger).getByText('≈ $28.00')).toBeTruthy();
+  expect(within(ledger).getByText(/15,500 Token/)).toBeTruthy();
+  expect(within(ledger).getByText('Codex 旧线程（切换引擎后留下）')).toBeTruthy();
+  expect(within(ledger).getByText(/500 Token 暂无可靠价格/)).toBeTruthy();
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByText('≈ $3.00')).toBeTruthy();
+  expect(within(dialog).getByText('默认模型').parentElement?.textContent).toContain('未计价');
+});
+
+it('merges surcharge tiers when a tool filter rebuilds the model rows', () => {
+  const tokens = { input: 1000, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 1000, billing: { long: { input: 1000, output: 0, cacheRead: 0, cacheWrite: 0 } } };
+  const session = (id: string) => ({ ...samplePayload.sessions[0], sessionId: id, totals: tokens,
+    modelUsage: [{ ...samplePayload.sessions[0].modelUsage![0], tokens, reportedTokens: tokens }] });
+  const rates = { input: 1e-3, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0 };
+  render(<ModelUsageOverview data={{ sessions: [session('a'), session('b')], pricing: { currency: 'USD', basis: 'api-list-price', source: 'test',
+    sourceUrl: 'https://example.invalid', origin: 'bundled', updatedAt: 1, error: null,
+    models: { 'gpt-6.2-sol': { model: 'gpt-6.2-sol', matchedKey: 'gpt-6.2-sol', match: 'exact', provider: 'openai', ...rates, longContextAbove: 1, tiers: { long: { ...rates, input: 2e-3 } } } } } }} />);
+  fireEvent.change(screen.getByLabelText('按工具筛选模型统计'), { target: { value: 'codex' } });
+  expect(within(screen.getByLabelText('全部模型用量与速度统计')).getAllByText('$4.00').length).toBeGreaterThan(0);
 });

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Loader2, Sparkles, X } from 'lucide-react';
 
 import { api } from '@/shared/api';
+import { useWebSocket } from '@/shared/context/WebSocketContext';
 import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
 
 type CompactionState = {
@@ -19,17 +20,14 @@ type CompactionState = {
 
 type BackgroundCompactionBadgeProps = {
   sessionId?: string | null;
-  isLoading?: boolean;
 };
 
 /**
  * Surfaces the 65%-threshold background pre-compaction state next to the composer controls
  * and allows previewing or instantaneously applying the pre-built compaction summary.
  */
-export default function BackgroundCompactionBadge({
-  sessionId,
-  isLoading,
-}: BackgroundCompactionBadgeProps) {
+export default function BackgroundCompactionBadge({ sessionId }: BackgroundCompactionBadgeProps) {
+  const { subscribe } = useWebSocket();
   const [record, setRecord] = useState<CompactionState | null>(null);
   const [open, setOpen] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -40,15 +38,17 @@ export default function BackgroundCompactionBadge({
   useEffect(() => {
     if (!sessionId) {
       setRecord(null);
-      return;
+      return undefined;
     }
-    let cancelled = false;
+    // Counts what the server announced, so that an answer asked for before it is not used.
+    let revision = 0;
     const load = async () => {
+      const asked = ++revision;
       try {
         const res = await api.scheduledMessages.getBackgroundCompaction(sessionId);
-        if (!res.ok || cancelled) return;
+        if (!res.ok) return;
         const json = (await res.json()) as { data?: { compaction?: CompactionState | null } };
-        if (!cancelled) {
+        if (asked === revision) {
           setRecord(json.data?.compaction ?? null);
         }
       } catch {
@@ -56,14 +56,20 @@ export default function BackgroundCompactionBadge({
       }
     };
     void load();
-    const timer = window.setInterval(() => {
-      if (!document.hidden && !isLoading) void load();
-    }, 30_000);
+    const unsubscribe = subscribe((event) => {
+      const update = event as { kind?: string; sessionId?: string; compaction?: CompactionState | null };
+      if (update.kind === 'websocket_reconnected') {
+        void load();
+      } else if (update.kind === 'background_compaction_updated' && update.sessionId === sessionId) {
+        revision += 1;
+        setRecord(update.compaction ?? null);
+      }
+    });
     return () => {
-      cancelled = true;
-      window.clearInterval(timer);
+      revision += 1;
+      unsubscribe();
     };
-  }, [sessionId, isLoading]);
+  }, [sessionId, subscribe]);
 
   if (!record || (record.status !== 'preparing' && record.status !== 'ready')) {
     return null;

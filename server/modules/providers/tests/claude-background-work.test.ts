@@ -211,3 +211,7 @@ test('messages that are not task events leave the set untouched', () => {
 
   assert.equal(tracker.has('s1', 't1'), true);
 });
+
+test('adding an item to the to-do list is not background work', () => {
+  assert.equal(startsBackgroundWork(turn({ name: 'TaskCreate', input: { subject: 'Run tests', description: 'Run them' } })), false);
+});

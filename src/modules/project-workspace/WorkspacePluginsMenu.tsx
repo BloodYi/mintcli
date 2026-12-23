@@ -44,7 +44,7 @@ export default function WorkspacePluginsMenu({ activeTab, setActiveTab, onOpenPl
       portal
       variant="ghost"
       triggerClassName={cn(
-        'h-8 shrink-0 gap-1.5 rounded-md px-2.5 text-xs font-medium [&>span]:hidden lg:[&>span]:inline',
+        'workspace-header-menu h-8 shrink-0 gap-1.5 rounded-md px-2.5 text-xs font-medium [&>span]:hidden lg:[&>span]:inline',
         pluginActive ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground',
       )}
       menuClassName="max-h-[min(70vh,30rem)] overflow-y-auto"

@@ -57,16 +57,37 @@ const renderMentions = () => {
 
   const shownNames = () => hook.result.current.filteredFiles.map((file) => file.name);
 
-  return { ...hook, type, shownNames };
+  // Starts a message, which loads the project's file list for the first time.
+  const startWriting = async () => {
+    type('see ');
+    await waitFor(() => assert.equal(getFiles.mock.calls.length, 1));
+    // The response has to land before the next step.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  };
+
+  return { ...hook, type, shownNames, startWriting };
 };
+
+test('opening a conversation does not list the project; the first `@` does', async () => {
+  getFiles.mockReset();
+  getFiles.mockResolvedValue(treeResponse(['a.txt']));
+
+  const { type, shownNames } = renderMentions();
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(getFiles.mock.calls.length, 0);
+
+  type('@');
+  await waitFor(() => assert.deepEqual(shownNames(), ['a.txt']));
+  assert.equal(getFiles.mock.calls.length, 1);
+});
 
 test('a file added after the list was loaded shows up the next time `@` opens the dropdown', async () => {
   getFiles.mockReset();
   getFiles.mockResolvedValueOnce(treeResponse(['a.txt']));
   getFiles.mockResolvedValue(treeResponse(['a.txt', 'uploaded.txt']));
 
-  const { type, shownNames } = renderMentions();
-  await waitFor(() => assert.equal(getFiles.mock.calls.length, 1));
+  const { type, shownNames, startWriting } = renderMentions();
+  await startWriting();
 
   type('@upl');
 
@@ -78,8 +99,8 @@ test('typing the query while the dropdown stays open does not refetch on every k
   getFiles.mockReset();
   getFiles.mockResolvedValue(treeResponse(['a.txt', 'b.txt']));
 
-  const { type, shownNames } = renderMentions();
-  await waitFor(() => assert.equal(getFiles.mock.calls.length, 1));
+  const { type, shownNames, startWriting } = renderMentions();
+  await startWriting();
 
   type('@');
   await waitFor(() => assert.equal(getFiles.mock.calls.length, 2));
@@ -102,8 +123,8 @@ test('the previous list stays visible while the refetch is in flight', async () 
   const refetch = deferredTreeResponse();
   getFiles.mockReturnValueOnce(refetch.promise);
 
-  const { type, shownNames } = renderMentions();
-  await waitFor(() => assert.equal(getFiles.mock.calls.length, 1));
+  const { type, shownNames, startWriting } = renderMentions();
+  await startWriting();
 
   type('@');
   await waitFor(() => assert.equal(getFiles.mock.calls.length, 2));
@@ -123,8 +144,8 @@ test('an older refetch that lands after a newer one cannot overwrite it', async 
   getFiles.mockReturnValueOnce(olderRefetch.promise);
   getFiles.mockReturnValueOnce(newerRefetch.promise);
 
-  const { type, shownNames } = renderMentions();
-  await waitFor(() => assert.equal(getFiles.mock.calls.length, 1));
+  const { type, shownNames, startWriting } = renderMentions();
+  await startWriting();
 
   type('@');
   await waitFor(() => assert.equal(getFiles.mock.calls.length, 2));
@@ -154,8 +175,8 @@ test('a refetch that lands after Escape dismissed the dropdown does not re-open 
   getFiles.mockReturnValueOnce(refetch.promise);
   getFiles.mockResolvedValue(treeResponse(['a.txt', 'new.txt']));
 
-  const { result, type, shownNames } = renderMentions();
-  await waitFor(() => assert.equal(getFiles.mock.calls.length, 1));
+  const { result, type, shownNames, startWriting } = renderMentions();
+  await startWriting();
 
   type('mail me at foo@');
   await waitFor(() => assert.equal(getFiles.mock.calls.length, 2));
@@ -193,8 +214,8 @@ test('Escape before any file matched stops a late refetch from showing the dropd
   const refetch = deferredTreeResponse();
   getFiles.mockReturnValueOnce(refetch.promise);
 
-  const { result, type, shownNames } = renderMentions();
-  await waitFor(() => assert.equal(getFiles.mock.calls.length, 1));
+  const { result, type, shownNames, startWriting } = renderMentions();
+  await startWriting();
 
   // Nothing in the loaded list matches yet, so no dropdown is shown.
   type('mail foo@zz');

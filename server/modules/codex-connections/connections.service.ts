@@ -24,6 +24,8 @@ type Login = { status: string; method: 'browser' | 'device'; url?: string; code?
 const BROWSER_LOGIN_PORT = 1455;
 const logins = new Map<string, Login>();
 const observedPlanTypes = new Map<string, string>();
+/** What each API account last answered, with the settings it was asked with. */
+const apiModelLists = new Map<string, { askedWith: string; at: number; ids: string[] }>();
 const CODEX_PLAN_LABELS: Record<string, string> = {
   free: 'Free',
   go: 'Go',
@@ -467,19 +469,28 @@ export const connectionService = {
     // Preview the current form without saving it or changing the selected account.
     return readApiModels(baseUrl, apiKey, 'api:' + (previous?.id || 'preview'), protocol);
   },
-  async apiModelCatalog(id: string): Promise<ProviderModelsDefinition> {
+  /** `maxAgeMs` lets a turn start with the account's last answer instead of asking its server first. */
+  async apiModelCatalog(id: string, maxAgeMs = 0): Promise<ProviderModelsDefinition> {
     const item = connection(id);
     if (item.kind !== 'api') failure('请选择第三方 API 账号');
+    const askedWith = JSON.stringify([item.baseUrl, item.protocol, item.apiKey]);
+    const last = apiModelLists.get(id);
     let ids: string[] = [];
-    try { ids = (await this.models(id)).models; } catch { /* A saved manual model remains available without model discovery. */ }
+    if (last?.askedWith === askedWith && Date.now() - last.at < maxAgeMs) {
+      ids = [...last.ids];
+    } else {
+      try { ids = (await this.models(id)).models; } catch { /* A saved manual model remains available without model discovery. */ }
+      // A server without a model list is not asked again before every turn either.
+      if (ids.length || item.model) apiModelLists.set(id, { askedWith, at: Date.now(), ids: [...ids] });
+    }
     if (item.model && !ids.includes(item.model)) ids.unshift(item.model);
     return { ACCOUNT_SCOPED: true, OPTIONS: ids.map(value => ({ value, label: value })), DEFAULT: item.model || ids[0] || '' };
   },
 };
 
 /** Used by native Codex model/auth adapters and the connections route to resolve one selected credential catalog. */
-export async function getCodexModelCatalog(id?: unknown): Promise<ProviderModelsDefinition> {
+export async function getCodexModelCatalog(id?: unknown, maxAgeMs?: number): Promise<ProviderModelsDefinition> {
   const item = resolveCodexConnection(id);
-  if (item.kind === 'chatgpt') return readOfficialCatalog(item.home, item.env);
-  return connectionService.apiModelCatalog(item.id);
+  if (item.kind === 'chatgpt') return readOfficialCatalog(item.home, item.env, maxAgeMs);
+  return connectionService.apiModelCatalog(item.id, maxAgeMs);
 }

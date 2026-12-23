@@ -16,7 +16,7 @@ export function MonitorPricingNote({ pricing, summary }: { pricing: MonitorPrici
   const unpriced = summary?.unpricedModels.map(model => (model === '__unattributed' ? '未标注模型' : model)) ?? [];
   return (
     <p className="mb-2.5 text-[11px] leading-relaxed text-muted-foreground">
-      费用按各家官方 API 标价折算（美元，非账单）：输入、输出（含推理）、缓存读、缓存写分别计价，Claude 缓存写区分 5 分钟 / 1 小时档；订阅账号与 AGY 实际不按此扣费。
+      费用按各家官方 API 标价折算（美元，非账单）：输入、输出（含推理）、缓存读、缓存写分别计价，Claude 缓存写区分 5 分钟 / 1 小时档，超长提示词和返回中标明的 Fast / Priority 档按各自标价计；订阅账号与 AGY 实际不按此扣费。
       价格表：
       <a href={pricing.sourceUrl} target="_blank" rel="noopener noreferrer" className="underline">LiteLLM</a>
       （{ORIGIN_LABEL[pricing.origin]} · {updated}）

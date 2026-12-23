@@ -36,6 +36,13 @@ function addTokens(target: MonitorTokens, delta: Partial<MonitorTokens> | null |
   // 1-hour cache writes are a billed subset of cacheWrite; keep them for cost estimates.
   const write1h = Number(delta.cacheWrite1h) || 0;
   if (write1h > 0) target.cacheWrite1h = (target.cacheWrite1h || 0) + write1h;
+  // Surcharge tiers are subsets too; without them a merged row would be priced at the standard rate.
+  for (const [tier, tokens] of Object.entries(delta.billing ?? {})) {
+    const billing = (target.billing ??= {});
+    const sum = (billing[tier] ??= { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) sum[key] += tokens[key];
+    if (tokens.cacheWrite1h) sum.cacheWrite1h = (sum.cacheWrite1h ?? 0) + tokens.cacheWrite1h;
+  }
 }
 
 function computeSpeed(timedOutput: number, timedDurationMs: number): number | null {

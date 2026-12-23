@@ -668,6 +668,10 @@ export type ProviderRuntimeContext = {
   createQuery?: (input: { prompt: AsyncIterable<unknown>; options: AnyRecord }) => AsyncIterable<unknown> & {
     interrupt(): Promise<void>;
     stopTask?(taskId: string): Promise<void>;
+    /** Withdraws a message the CLI has not started on. */
+    cancelAsyncMessage?(uuid: string): Promise<boolean>;
+    /** Ends the process without waiting for it to answer. */
+    close?(): void;
   };
 };
 
@@ -1697,6 +1701,23 @@ export type MonitorTokens = {
   total: number;
   /** Subset of cacheWrite billed at the 1-hour prompt-cache rate (Claude); absent elsewhere. */
   cacheWrite1h?: number;
+  /**
+   * Subsets of these tokens billed at another list-price tier, keyed by `MonitorModelPrice.tiers`
+   * name (`long`, `priority`, `fast`, ...). Already included in the counts above; never add them again.
+   */
+  billing?: Record<string, MonitorBilledTokens>;
+};
+
+/** Tokens of requests billed at one non-standard price tier; a subset of the owning `MonitorTokens`. */
+export type MonitorBilledTokens = Pick<MonitorTokens, 'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'cacheWrite1h'>;
+
+/** Complete USD-per-token rates of one billing tier. */
+export type MonitorTierPrice = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cacheWrite1h: number;
 };
 
 /** First-party API list prices (USD per token) resolved for one model label. */
@@ -1717,6 +1738,10 @@ export type MonitorModelPrice = {
   cacheWrite: number;
   /** 1-hour prompt-cache write (Anthropic); equals cacheWrite elsewhere. */
   cacheWrite1h: number;
+  /** Prompt tokens above which one request is billed entirely at the `long` tier. */
+  longContextAbove?: number;
+  /** Surcharge tiers with their complete rates; absent when the model has a single price. */
+  tiers?: Record<string, MonitorTierPrice>;
 };
 
 /** Price table attached to Token Monitor payloads; costs are API-equivalent estimates, not invoices. */
@@ -1729,6 +1754,29 @@ export type MonitorPricing = {
   updatedAt: number | null;
   error: string | null;
   models: Record<string, MonitorModelPrice | null>;
+};
+
+/**
+ * Usage no indexed session reports, summed per source: `agy-session`, `agy-unlisted`, `codex-subagent`,
+ * `codex-unlisted`, `claude-subagent`, `claude-unlisted`, `think-translate` or `text-generation`.
+ * AGY rows exclude everything the session ledger may already contain, so they are lower bounds.
+ */
+export type MonitorSupplementRow = {
+  source: string;
+  provider: string;
+  /** Conversations, transcripts or calls behind the row. */
+  items: number;
+  tokens: number;
+  usd: number;
+  unpriced: number;
+};
+
+/** Installation-wide usage and cost: booked sessions, including deleted ones, plus supplemental sources. */
+export type MonitorUsageLedger = {
+  providers: { provider: string; sessions: number; tokens: number; usd: number; unpriced: number }[];
+  supplement: MonitorSupplementRow[];
+  /** True until the first supplemental scan after a server start has finished. */
+  scanning: boolean;
 };
 
 /** Used by Token Monitor's full-file projection and native AGY adapter. IDs identify
@@ -1758,6 +1806,8 @@ export type MonitorTimedUsageEvent = {
   durationMs: number | null;
   tokensPerSec: number | null;
   tools?: string[];
+  /** Service tier reported by the response (`priority`, `fast`); absent when unreported or standard. */
+  serviceTier?: string | null;
 };
 
 /** Attribution provenance for per-model token summaries, keeping response evidence distinct from request records. */

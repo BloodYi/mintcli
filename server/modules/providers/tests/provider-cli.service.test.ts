@@ -9,8 +9,6 @@ import path from 'node:path';
 import test, { afterEach, mock } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import spawn from 'cross-spawn';
-
 import { ClaudeProviderAuth } from '@/modules/providers/list/claude/claude-auth.provider.js';
 import { CodexProviderAuth } from '@/modules/providers/list/codex/codex-auth.provider.js';
 import { CursorProviderAuth } from '@/modules/providers/list/cursor/cursor-auth.provider.js';
@@ -28,6 +26,7 @@ const pathExtKey = findEnvKey('PATHEXT');
 // `--version` prints and what the updater does without touching any real install.
 //   version            text `--version` prints (exit code from version-exit)
 //   version-count      incremented on every `--version` run
+//   version-hangs      `--version` never answers
 //   update-new-version written into `version` by a successful update
 //   update-stdout/-stderr, update-exit, update-sleep-ms shape the update run
 //   update-count       incremented on every update run
@@ -45,6 +44,10 @@ const read = (name, fallback) => (fs.existsSync(path.join(dir, name)) ? fs.readF
 const command = process.argv[2];
 if (command === '--version') {
   fs.writeFileSync(path.join(dir, 'version-count'), String(Number(read('version-count', '0')) + 1));
+  if (read('version-hangs', '')) {
+    setInterval(() => {}, 1000);
+    return;
+  }
   process.stdout.write(read('version', ''));
   if (read('lock-after-version', '')) {
     fs.chmodSync(path.join(dir, '..', path.basename(__filename, '.cjs')), 0o644);
@@ -221,8 +224,8 @@ test('each provider reports the version its CLI prints for --version', async () 
     const opencode = await createFakeCli(binDir, 'opencode');
     await opencode.set('version', '1.18.25\n');
 
-    assert.deepEqual(new ClaudeProviderAuth().checkInstalled(), { installed: true, exitCode: 0, version: '2.1.295' });
-    assert.equal(new CursorProviderAuth().checkInstalled().version, '2026.07.20-8cc9c0b');
+    assert.deepEqual(await new ClaudeProviderAuth().checkInstalled(), { installed: true, exitCode: 0, version: '2.1.295' });
+    assert.equal((await new CursorProviderAuth().checkInstalled()).version, '2026.07.20-8cc9c0b');
     const openCodeStatus = await new OpenCodeProviderAuth().getStatus();
     assert.equal(openCodeStatus.installed, true);
     assert.equal(openCodeStatus.installedVersion, '1.18.25');
@@ -237,7 +240,6 @@ test('each provider reports the version its CLI prints for --version', async () 
 
 test('a CLI that cannot be started is reported as not installed, with no version', async () => {
   await withIsolatedCliEnv(async () => {
-    // cross-spawn's sync spawn returns ENOENT instead of throwing, which used to read as installed.
     const claudeStatus = await new ClaudeProviderAuth().getStatus();
     assert.equal(claudeStatus.installed, false);
     assert.equal(claudeStatus.installedVersion, null);
@@ -260,39 +262,51 @@ test('a --version that exits non-zero or prints no version leaves the version un
     await claude.set('version', 'Error: 9.9.9 is not a valid config\n');
     await claude.set('version-exit', '1');
     // Started, so installed (as before); the failing exit only hides the version.
-    assert.deepEqual(new ClaudeProviderAuth().checkInstalled(), { installed: true, exitCode: 1, version: null });
+    assert.deepEqual(await new ClaudeProviderAuth().checkInstalled(), { installed: true, exitCode: 1, version: null });
 
     const opencode = await createFakeCli(binDir, 'opencode');
     await opencode.set('version', 'dev build\n');
-    assert.deepEqual(new OpenCodeProviderAuth().checkInstalled(), { installed: true, exitCode: 0, version: null });
+    assert.deepEqual(await new OpenCodeProviderAuth().checkInstalled(), { installed: true, exitCode: 0, version: null });
     // OpenCode keeps requiring a clean exit to count as installed.
     await opencode.set('version-exit', '3');
-    assert.equal(new OpenCodeProviderAuth().checkInstalled().installed, false);
+    assert.equal((await new OpenCodeProviderAuth().checkInstalled()).installed, false);
   });
 });
 
 test('a --version that timed out still counts as installed, with an unknown version', async () => {
-  await withIsolatedCliEnv(async () => {
-    // What cross-spawn returns when the 5 s probe is killed: the CLI started and was slow.
-    const timedOut = Object.assign(new Error('spawnSync claude ETIMEDOUT'), { code: 'ETIMEDOUT' });
-    const versionProbe = mock.method(spawn, 'sync', () => ({
-      pid: 1,
-      output: [],
-      stdout: '',
-      stderr: '',
-      status: null,
-      signal: 'SIGTERM' as const,
-      error: timedOut,
-    }));
+  await withIsolatedCliEnv(async (binDir) => {
+    const clis = await Promise.all(['claude', 'cursor-agent', 'opencode'].map((name) => createFakeCli(binDir, name)));
+    await Promise.all(clis.map((cli) => cli.set('version-hangs', '1')));
+
+    mock.timers.enable({ apis: ['setTimeout'] });
     try {
-      assert.deepEqual(new ClaudeProviderAuth().checkInstalled(), { installed: true, exitCode: null, version: null });
-      assert.deepEqual(new CursorProviderAuth().checkInstalled(), { installed: true, exitCode: null, version: null });
-      // OpenCode needs a clean exit, as before.
-      assert.equal(new OpenCodeProviderAuth().checkInstalled().installed, false);
-      assert.equal(versionProbe.mock.callCount(), 3);
+      const probes = Promise.all([
+        new ClaudeProviderAuth().checkInstalled(),
+        new CursorProviderAuth().checkInstalled(),
+        new OpenCodeProviderAuth().checkInstalled(),
+      ]);
+      mock.timers.tick(5000);
+      assert.deepEqual(await probes, [
+        { installed: true, exitCode: null, version: null },
+        { installed: true, exitCode: null, version: null },
+        // OpenCode needs a clean exit.
+        { installed: false, exitCode: null, version: null },
+      ]);
     } finally {
-      versionProbe.mock.restore();
+      mock.timers.reset();
     }
+  });
+});
+
+test('a slow --version does not hold up the rest of the server', async () => {
+  await withIsolatedCliEnv(async (binDir) => {
+    const cursor = await createFakeCli(binDir, 'cursor-agent');
+    await cursor.set('version', '2026.07.20-8cc9c0b\n');
+
+    let otherWorkRan = false;
+    setImmediate(() => { otherWorkRan = true; });
+    assert.equal((await new CursorProviderAuth().checkInstalled()).version, '2026.07.20-8cc9c0b');
+    assert.equal(otherWorkRan, true);
   });
 });
 
@@ -746,8 +760,7 @@ test('getCliStatus does not run --version while an update runs, and reports the 
     assert.equal(await cursor.read('version-count'), '1');
 
     // A page that follows the run asks every few seconds. A `--version` per
-    // answer would block the server each time and run the binary the updater
-    // is replacing.
+    // answer would run the binary the updater is replacing.
     for (let poll = 0; poll < 3; poll += 1) {
       const during = await service.getCliStatus('cursor');
       assert.equal(during.updateInProgress, true);
@@ -854,13 +867,19 @@ test('a request still in its busy check is not reported as a running update', as
     const cursor = await createFakeCli(binDir, 'cursor-agent');
     await cursor.set('version', '2026.07.20-8cc9c0b\n');
     let answerBusyCheck: (busy: LLMProvider[]) => void = () => {};
+    let reportBusyCheck: () => void = () => {};
+    const busyCheckStarted = new Promise<void>((resolve) => {
+      reportBusyCheck = resolve;
+    });
     const service = createService({
       listBusyProviders: () => new Promise<LLMProvider[]>((resolve) => {
         answerBusyCheck = resolve;
+        reportBusyCheck();
       }),
     });
 
     const refused = service.updateCli('cursor');
+    await busyCheckStarted;
     // A row that mounts now must not follow a run that is about to be refused.
     const whileChecking = await service.getCliStatus('cursor');
     assert.equal(whileChecking.updateInProgress, false);
@@ -964,7 +983,7 @@ test('managed Cursor checks the official installer and compares date versions', 
 test('managed Antigravity reads the official manifest and offers the isolated installer', async () => {
   const registry = createFakeRegistry(async () => jsonResponse({ version: '1.5.1' }));
   const native = new (await import('@/modules/providers/list/antigravity/antigravity.provider.js')).AntigravityProvider();
-  const service = createService({ managedUpdates: true, fetch: registry.fetch, resolveProvider: () => ({ ...native, auth: { ...native.auth, checkInstalled: () => ({ installed: true, version: '1.5.0', exitCode: 0 }) } }) });
+  const service = createService({ managedUpdates: true, fetch: registry.fetch, resolveProvider: () => ({ ...native, auth: { ...native.auth, checkInstalled: async () => ({ installed: true, version: '1.5.0', exitCode: 0 }) } }) });
   const status = await service.getCliStatus('antigravity');
   assert.equal(status.latestVersion, '1.5.1');
   assert.equal(status.updateAvailable, true);

@@ -3,6 +3,7 @@ import {
   getStoredAuthToken,
   storeAuthToken,
 } from '@/shared/authToken';
+import { fetchUnlessSentAhead } from '@/shared/sentAhead';
 import { IS_PLATFORM } from '@/shared/utils';
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
 import type { ApiProtocol } from '@/shared/types';
@@ -159,11 +160,8 @@ const uploadFormDataWithProgress = (
   });
 };
 
-// Utility function for authenticated API calls
-export const authenticatedFetch = (
-  url: string,
-  options: ApiRequestOptions = {},
-): Promise<Response> => {
+/** What `authenticatedFetch` passes to `fetch`. Exported for startup.ts, which sends requests before anything reads them. */
+export const authenticatedRequest = (options: ApiRequestOptions = {}): RequestInit => {
   const token = getStoredAuthToken();
 
   const defaultHeaders: Record<string, string> = {};
@@ -177,7 +175,7 @@ export const authenticatedFetch = (
     defaultHeaders['Authorization'] = `Bearer ${token}`;
   }
 
-  return fetch(url, {
+  return {
     ...options,
     // Every response here can carry X-Refreshed-Token or X-Auth-Error, and a
     // served-from-cache response replays the headers it was stored with. Those
@@ -189,7 +187,15 @@ export const authenticatedFetch = (
       ...defaultHeaders,
       ...options.headers,
     },
-  }).then((response) => {
+  };
+};
+
+// Utility function for authenticated API calls
+export const authenticatedFetch = (
+  url: string,
+  options: ApiRequestOptions = {},
+): Promise<Response> => {
+  return fetchUnlessSentAhead(url, authenticatedRequest(options)).then((response) => {
     const refreshedToken = response.headers.get('X-Refreshed-Token');
     if (refreshedToken) {
       storeAuthToken(refreshedToken);
@@ -522,7 +528,7 @@ export const api = {
   },
   tokenMonitor: {
     lifetime: (signal?: AbortSignal) => get('/api/token-monitor/lifetime', { signal }),
-    replyModels: (sessionId: string, signal?: AbortSignal) => get('/api/token-monitor/sessions/' + encodeURIComponent(sessionId) + '/models', { signal }),
+    replyModels: (sessionId: string, known?: string, signal?: AbortSignal) => get('/api/token-monitor/sessions/' + encodeURIComponent(sessionId) + '/models' + query({ known }), { signal }),
     updateTask: (signal?: AbortSignal) => get('/api/token-monitor/update-task', { signal }),
     startUpdate: () => post('/api/token-monitor/update-task', {}),
     sessions: (signal?: AbortSignal) => get('/api/token-monitor/sessions', { signal }),
@@ -598,7 +604,7 @@ export const api = {
   },
   // Auth endpoints (no token required)
   auth: {
-    status: () => fetch('/api/auth/status'),
+    status: () => fetchUnlessSentAhead('/api/auth/status'),
     login: (username: string, password: string) => fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

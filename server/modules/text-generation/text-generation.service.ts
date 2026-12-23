@@ -1,4 +1,4 @@
-import { appConfigDb, sessionsDb } from '@/modules/database/index.js';
+import { appConfigDb, monitorSupplementDb, sessionsDb } from '@/modules/database/index.js';
 import { connectionService, resolveApiConnection, validateConnectionEndpoint } from '@/modules/codex-connections/index.js';
 import { egressFetch } from '@/modules/egress/index.js';
 import { AppError } from '@/shared/utils.js';
@@ -216,6 +216,29 @@ function resolveEndpoint(config: LightTextGenerationConfig): ResolvedEndpoint | 
   };
 }
 
+/** Books the token counts a direct API call reports, so these calls appear in the usage totals. */
+function recordCallUsage(protocol: LightTextProtocol, requestedModel: string, parsed: Record<string, unknown>): void {
+  const usage = (protocol === 'gemini' ? parsed.usageMetadata : parsed.usage) as Record<string, any> | undefined;
+  if (!usage || typeof usage !== 'object') return;
+  const count = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0);
+  const reasoning = count(usage.completion_tokens_details?.reasoning_tokens ?? usage.thoughtsTokenCount);
+  const cacheRead = count(usage.cache_read_input_tokens ?? usage.prompt_tokens_details?.cached_tokens ?? usage.cachedContentTokenCount);
+  const cacheWrite = count(usage.cache_creation_input_tokens);
+  // Only Anthropic reports input without cached tokens; only Gemini reports output without reasoning.
+  const input = protocol === 'anthropic'
+    ? count(usage.input_tokens)
+    : Math.max(0, count(usage.prompt_tokens ?? usage.promptTokenCount) - cacheRead);
+  const output = protocol === 'gemini'
+    ? count(usage.candidatesTokenCount) + reasoning
+    : count(usage.completion_tokens ?? usage.output_tokens);
+  const total = input + output + cacheRead + cacheWrite;
+  if (!total) return;
+  const model = typeof parsed.model === 'string' && parsed.model.trim() && parsed.model.length <= 256 ? parsed.model.trim() : requestedModel;
+  try {
+    monitorSupplementDb.addCall('text-generation', model, { input, output, cacheRead, cacheWrite, reasoning, total });
+  } catch { /* Usage bookkeeping must not fail a finished generation. */ }
+}
+
 function sanitizeSecret(text: string, apiKey: string): string {
   if (!apiKey) return text;
   return text.replaceAll(apiKey, '[REDACTED]');
@@ -392,6 +415,8 @@ async function callEndpoint(
   } catch {
     throw new AppError('轻量文本模型未返回有效 JSON', { code: 'TEXT_GEN_INVALID_JSON', statusCode: 502 });
   }
+
+  recordCallUsage(endpoint.protocol, endpoint.model, parsed);
 
   const extracted =
     endpoint.protocol === 'anthropic'

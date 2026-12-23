@@ -94,7 +94,7 @@ export default function WorkspaceTitle({
   });
 
   return (
-    <div className={compact ? 'flex min-w-0 items-center gap-1.5' : 'scrollbar-hide flex min-w-0 flex-1 items-center gap-2 overflow-x-auto'}>
+    <div className={compact ? 'flex min-w-0 items-center gap-1.5' : 'scrollbar-hide flex min-w-28 flex-1 items-center gap-2 overflow-x-auto'}>
       {showSessionIcon && (
         <div className={compact ? 'flex h-4 w-4 flex-shrink-0 items-center justify-center' : 'flex h-5 w-5 flex-shrink-0 items-center justify-center'}>
           <LLMProviderLogo provider={selectedSession?.__provider} className={compact ? 'h-3.5 w-3.5' : 'h-4 w-4'} />

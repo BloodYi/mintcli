@@ -13,6 +13,8 @@ import { resolveManagedCli } from '@/shared/index.js';
  * - codexRuntime.abort(sessionId) - Cancel an active session
  */
 
+import { randomUUID } from 'node:crypto';
+
 import { Codex } from '@openai/codex-sdk';
 import type { ModelReasoningEffort, Thread, ThreadOptions } from '@openai/codex-sdk';
 
@@ -27,6 +29,7 @@ import { notifyRunFailed, notifyRunStopped } from '@/modules/notifications/index
 import { startResponseCapture } from '@/modules/token-monitor/index.js';
 import { connectionService, getCodexModelCatalog, resolveCodexConnection, validateConnectionEndpoint, runCompatibleChat, abortCompatibleChat, startApiRelay } from '@/modules/codex-connections/index.js';
 import type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter } from '@/shared/index.js';
+import { TURN_MODEL_LIST_AGE_MS } from '@/shared/utils.js';
 
 type ActiveCodexSession = {
   thread: Thread;
@@ -79,18 +82,21 @@ function extractCodexTokenBudget(event: AnyRecord) {
 /**
  * Transform Codex SDK event to WebSocket message format
  * @param {object} event - SDK event
+ * @param {string} runKey - Names the run: every CLI process counts its items from zero
  * @returns {object} - Transformed event for WebSocket
  */
-function transformCodexEvent(event: AnyRecord): AnyRecord {
+function transformCodexEvent(event: AnyRecord, runKey: string): AnyRecord {
   // Map SDK event types to a consistent format
   switch (event.type) {
     case 'item.started':
     case 'item.updated':
     case 'item.completed':
-      const item = event.item;
-      if (!item) {
+      if (!event.item) {
         return { type: event.type, item: null };
       }
+      // Without the run, a turn's first items replaced the ones the previous
+      // turn had just put on screen.
+      const item = event.item.id ? { ...event.item, id: `${runKey}:${event.item.id}` } : event.item;
 
       // `itemId` is the SDK's stable per-item id. Carrying it through means an
       // in-progress row and its later completion normalize to the same message
@@ -275,8 +281,8 @@ async function queryCodex(
 
   const workingDirectory = cwd || projectPath || process.cwd();
   const { sandboxMode, approvalPolicy } = mapPermissionModeToCodexOptions(permissionMode);
-  const catalog = selectedConnection.kind === 'api' ? await connectionService.apiModelCatalog(selectedConnection.id)
-    : selectedConnection.id !== 'default' ? await getCodexModelCatalog(selectedConnection.id) : await context.getProviderModels();
+  const catalog = selectedConnection.kind === 'api' ? await connectionService.apiModelCatalog(selectedConnection.id, TURN_MODEL_LIST_AGE_MS)
+    : selectedConnection.id !== 'default' ? await getCodexModelCatalog(selectedConnection.id, TURN_MODEL_LIST_AGE_MS) : await context.getProviderModels();
   // Bind availability to the account captured for this turn, including old tabs and retired session defaults.
   const resolvedModel = catalog.ACCOUNT_SCOPED && !catalog.OPTIONS.some(option => option.value === requestedModel)
     ? catalog.DEFAULT : requestedModel;
@@ -302,6 +308,7 @@ async function queryCodex(
   // when the stream already reported the failure.
   let errorSurfaced = false;
   const abortController = new AbortController();
+  const runKey = randomUUID().slice(0, 8);
   // Session-map key: the app session id when the caller supplied one, else
   // the provider-native thread id once captured (legacy/direct API callers).
   const sessionKey = () => sessionId || capturedSessionId || null;
@@ -429,7 +436,7 @@ async function queryCodex(
         continue;
       }
 
-      const transformed = transformCodexEvent(event);
+      const transformed = transformCodexEvent(event, runKey);
       if (transformed.type === 'error' || transformed.itemType === 'error') {
         errorSurfaced = true;
       }

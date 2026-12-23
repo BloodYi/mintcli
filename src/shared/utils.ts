@@ -7,7 +7,9 @@ import type {
   MonitorModelPrice,
   MonitorPricing,
   MonitorSessionModelUsage,
+  MonitorTierPrice,
   MonitorTokens,
+  MonitorUsageLedger,
   Project,
   ProjectSession,
   QuickSettingsTab,
@@ -308,7 +310,8 @@ export const emptyMonitorCost = (): MonitorCostBreakdown => ({ input: 0, output:
 
 /**
  * Prices one disjoint token bucket at API list prices (USD per token). Reasoning is part of output and
- * is not billed twice; `cacheWrite1h` is the subset of cache writes billed at the 1-hour rate.
+ * is not billed twice; `cacheWrite1h` is the subset of cache writes billed at the 1-hour rate. Tokens
+ * listed in `billing` are priced at their own tier. Mirrors the server's `monitorTokenUsd`.
  * Returns null without a price so callers can show "未计价" instead of a misleading $0.
  */
 export const computeMonitorTokenCost = (
@@ -316,13 +319,24 @@ export const computeMonitorTokenCost = (
   price: MonitorModelPrice | null | undefined,
 ): MonitorCostBreakdown | null => {
   if (!tokens || !price) return null;
-  const writes = monitorCount(tokens.cacheWrite);
-  const writes1h = Math.min(writes, monitorCount(tokens.cacheWrite1h));
-  const input = monitorCount(tokens.input) * price.input;
-  const output = monitorCount(tokens.output) * price.output;
-  const cacheRead = monitorCount(tokens.cacheRead) * price.cacheRead;
-  const cacheWrite = (writes - writes1h) * price.cacheWrite + writes1h * price.cacheWrite1h;
-  return { input, output, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite };
+  const cost = emptyMonitorCost();
+  const add = (bucket: Partial<MonitorTokens>, rates: MonitorTierPrice, sign: 1 | -1) => {
+    const writes = monitorCount(bucket.cacheWrite);
+    const writes1h = Math.min(writes, monitorCount(bucket.cacheWrite1h));
+    cost.input += sign * monitorCount(bucket.input) * rates.input;
+    cost.output += sign * monitorCount(bucket.output) * rates.output;
+    cost.cacheRead += sign * monitorCount(bucket.cacheRead) * rates.cacheRead;
+    cost.cacheWrite += sign * ((writes - writes1h) * rates.cacheWrite + writes1h * rates.cacheWrite1h);
+  };
+  add(tokens, price, 1);
+  for (const [tier, bucket] of Object.entries(tokens.billing ?? {})) {
+    const rates = price.tiers?.[tier];
+    if (!rates) continue;
+    add(bucket, rates, 1);
+    add(bucket, price, -1);
+  }
+  cost.total = cost.input + cost.output + cost.cacheRead + cost.cacheWrite;
+  return cost;
 };
 
 /**
@@ -401,11 +415,39 @@ export const describeMonitorCost = (cost: MonitorCostBreakdown, price?: MonitorM
       ? `${perMillion(price.cacheWrite)}（1 小时 ${perMillion(price.cacheWrite1h)}）`
       : perMillion(price.cacheWrite);
     lines.push(`每百万 Token：输入 ${perMillion(price.input)} · 输出 ${perMillion(price.output)} · 缓存读 ${perMillion(price.cacheRead)} · 缓存写 ${write}`);
+    if (price.longContextAbove && price.tiers?.long) {
+      lines.push(`单次提示词超过 ${price.longContextAbove.toLocaleString('en-US')} Token：输入 ${perMillion(price.tiers.long.input)} · 输出 ${perMillion(price.tiers.long.output)}（已按请求计入）`);
+    }
     const how = price.match === 'normalized' ? '（去除强度/渠道后缀匹配）' : price.match === 'alias' ? '（AGY 旧路由 ID，按上游别名对应的 Gemini 4 型号计价）' : '';
     lines.push(`价格来源：${price.matchedKey}${how}`);
   }
   return lines.join('\n');
 };
+
+const MONITOR_SUPPLEMENT_LABELS: Record<string, string> = {
+  'agy-session': 'AGY 会话内漏记的请求',
+  'agy-unlisted': 'AGY 未列出的对话',
+  'codex-subagent': 'Codex 子代理',
+  'codex-unlisted': 'Codex 旧线程（切换引擎后留下）',
+  'claude-subagent': 'Claude 子代理',
+  'claude-unlisted': 'Claude 未列出的会话',
+  'think-translate': '思考翻译',
+  'text-generation': '标题、提交说明与侧边对话',
+};
+
+/** Label and item count of one supplemental usage source. Used by the usage dialog and the monitor's ledger card. */
+export const describeMonitorSupplement = (row: MonitorUsageLedger['supplement'][number]): { label: string; items: string } => ({
+  label: MONITOR_SUPPLEMENT_LABELS[row.source] ?? row.source,
+  items: `${row.items.toLocaleString('en-US')} ${row.source === 'think-translate' || row.source === 'text-generation' ? '次调用' : '个对话'}`,
+});
+
+/** Adds booked sessions and supplemental sources together. Used by the usage dialog and the monitor's ledger card. */
+export const sumMonitorLedger = (rows: { tokens: number; usd: number; unpriced: number }[]): { tokens: number; usd: number; unpriced: number } =>
+  rows.reduce((sum, row) => ({ tokens: sum.tokens + row.tokens, usd: sum.usd + row.usd, unpriced: sum.unpriced + row.unpriced }), { tokens: 0, usd: 0, unpriced: 0 });
+
+/** Formats a ledger amount, showing "未计价" when none of its tokens has a price. */
+export const formatMonitorLedgerUsd = (row: { tokens: number; usd: number; unpriced: number }): string =>
+  row.tokens > 0 && row.unpriced >= row.tokens && row.usd <= 0 ? '未计价' : formatMonitorUsd(row.usd);
 
 /** Formats a `[0, 1]` token share ratio as a percentage, preserving `<1%` for non-zero slivers. */
 export const formatMonitorSharePercent = (share: number): string => {

@@ -16,6 +16,7 @@ import crypto from 'crypto';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
+import { setTimeout as delay } from 'timers/promises';
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -67,6 +68,8 @@ type ActiveSession = {
   writer: ClaudeRuntimeWriter | null;
   releaseInput: (() => void) | null;
   injectMessage: ((command: string, options: AnyRecord) => Promise<boolean>) | null;
+  /** Ids of messages added to the running turn that the CLI has not started on. */
+  waitingMessages: ReadonlySet<string> | null;
 };
 
 type ToolApprovalDecision = AnyRecord | null;
@@ -476,6 +479,8 @@ function mapCliOptionsToSDK(options: AnyRecord = {}) {
  * @param {Object} queryInstance - SDK query instance
  * @param {Object} writer - WebSocket writer for reconnect support
  * @param {Function} releaseInput - Closes the held stdin stream so the CLI can exit
+ * @param {Function} injectMessage - Adds a message to the running turn
+ * @param {Set<string>} waitingMessages - The added messages the CLI has not started on, kept current by the run
  */
 function addSession(
   sessionId: string,
@@ -483,6 +488,7 @@ function addSession(
   writer: ClaudeRuntimeWriter | null = null,
   releaseInput: (() => void) | null = null,
   injectMessage: ((command: string, options: AnyRecord) => Promise<boolean>) | null = null,
+  waitingMessages: ReadonlySet<string> | null = null,
 ) {
   const existing = activeSessions.get(sessionId);
   // A different live instance under the same key means an earlier run was
@@ -498,7 +504,7 @@ function addSession(
   if (superseding && existing) {
     supersededInstances.add(existing.instance);
     Promise.resolve()
-      .then(() => existing.instance.interrupt())
+      .then(() => interruptQuery(existing))
       .catch((error) => {
         console.error(`Error interrupting superseded run for session ${sessionId}:`, error?.message || error);
       });
@@ -517,6 +523,7 @@ function addSession(
     // and live-injection handler.
     releaseInput: releaseInput || carried?.releaseInput || null,
     injectMessage: injectMessage || carried?.injectMessage || null,
+    waitingMessages: waitingMessages || carried?.waitingMessages || null,
   });
   // The history reader reports a background agent as running or stopped by
   // whether this entry exists, and the cached history does not see this map.
@@ -538,12 +545,16 @@ function addSession(
  *
  * The stops are not awaited — each request is written to the CLI before this
  * returns, and a reply is only missing when the process has already gone.
+ *
+ * Also called by the chat gateway before it waits for the earlier run to
+ * settle, which a held run only does once it is released.
  * @param {string} sessionId - Session identifier
+ * @returns {boolean} False when the session has no live process
  */
-function releaseHeldSession(sessionId: string) {
+function releaseHeldSession(sessionId: string): boolean {
   const held = getSession(sessionId);
   if (!held) {
-    return;
+    return false;
   }
   for (const task of backgroundWork.outstanding(sessionId)) {
     // A stop that cannot be delivered changes nothing about what happens
@@ -556,6 +567,7 @@ function releaseHeldSession(sessionId: string) {
     }
   }
   held.releaseInput?.();
+  return true;
 }
 
 /**
@@ -800,7 +812,8 @@ function extractCumulativeTokenBudget(rawMessage: unknown, reportedContextWindow
 // Workflow belongs here rather than in a branch of its own: its input schema has
 // no foreground option at all, so every call returns a task id immediately and
 // reports back in a later turn.
-const DEFERRED_WORK_TOOLS = new Set(['Monitor', 'ScheduleWakeup', 'CronCreate', 'TaskCreate', 'Workflow']);
+// TaskCreate does not: despite its name it only adds an item to the to-do list.
+const DEFERRED_WORK_TOOLS = new Set(['Monitor', 'ScheduleWakeup', 'CronCreate', 'Workflow']);
 
 /**
  * Detects tool calls that keep working after the turn's `result` arrives.
@@ -1180,7 +1193,7 @@ async function queryClaudeSDK(
   // Set when the stream reports a task starting during this turn. Task events
   // are the exact word on what is still running, so when the turn produced
   // any, the tracker decides the hold; `startsBackgroundWork` is the fallback
-  // for tools that emit none (Monitor, ScheduleWakeup, CronCreate, TaskCreate)
+  // for tools that emit none (Monitor, ScheduleWakeup, CronCreate)
   // and for an SDK that does not report tasks at all.
   let sawTaskEventThisTurn = false;
   // True while the process is being held open for background work, so a later
@@ -1476,7 +1489,7 @@ async function queryClaudeSDK(
 
     // Track the query instance for abort and live-injection capability
     if (sessionKey()) {
-      addSession(sessionKey()!, queryInstance, ws, releasePromptStream, injectMessage);
+      addSession(sessionKey()!, queryInstance, ws, releasePromptStream, injectMessage, pendingInjectedUuids);
       if (startupInjector && pendingStartupInjectors.get(sessionKey()!) === startupInjector) {
         pendingStartupInjectors.delete(sessionKey()!);
       }
@@ -1495,7 +1508,7 @@ async function queryClaudeSDK(
       if (message.session_id && !capturedSessionId) {
 
         capturedSessionId = message.session_id;
-        addSession(sessionKey()!, queryInstance, ws, releasePromptStream, injectMessage);
+        addSession(sessionKey()!, queryInstance, ws, releasePromptStream, injectMessage, pendingInjectedUuids);
 
         // Set session ID on writer
         if (ws.setSessionId && typeof ws.setSessionId === 'function') {
@@ -1763,16 +1776,43 @@ async function queryClaudeSDK(
   }
 }
 
+/** How long a run gets to answer an interrupt before its process is closed. */
+const INTERRUPT_PATIENCE_MS = 5_000;
+
+/**
+ * Interrupts a run, and closes a CLI that hangs: its answer would never come, leaving the Stop button without effect.
+ *
+ * Messages added to the turn are withdrawn first. They wait inside the CLI,
+ * which otherwise starts on them once the turn is interrupted and works through
+ * them unseen.
+ */
+async function interruptQuery(
+  { instance, waitingMessages }: Pick<ActiveSession, 'instance' | 'waitingMessages'>,
+  patienceMs = INTERRUPT_PATIENCE_MS,
+): Promise<void> {
+  for (const uuid of waitingMessages ?? []) {
+    void instance.cancelAsyncMessage?.(uuid).catch(() => undefined);
+  }
+  const answered = await Promise.race([
+    instance.interrupt().then(() => true),
+    delay(patienceMs, false, { ref: false }),
+  ]);
+  if (!answered) {
+    console.warn('[Claude] A stopped run did not answer; closing its process.');
+    instance.close?.();
+  }
+}
+
 /**
  * Aborts an active SDK session
  * @param {string} sessionId - Session identifier
+ * @param {number} patienceMs - How long to wait for the CLI to confirm; tests shorten it
  * @returns {boolean} True if session was aborted, false if not found
  */
-async function abortClaudeSDKSession(sessionId: string) {
+async function abortClaudeSDKSession(sessionId: string, patienceMs?: number) {
   const session = getSession(sessionId);
 
   if (!session) {
-    console.log(`Session ${sessionId} not found`);
     return false;
   }
 
@@ -1783,8 +1823,7 @@ async function abortClaudeSDKSession(sessionId: string) {
     // terminal complete (the abort handler sends the aborted one).
     abortedSessionIds.add(sessionId);
 
-    // Call interrupt() on the query instance
-    await session.instance.interrupt();
+    await interruptQuery(session, patienceMs);
 
     // Release the held stdin stream; without this the CLI stays up for the rest
     // of the post-turn hold even though the user cancelled.
@@ -1934,6 +1973,7 @@ export const claudeRuntime = {
   },
   listBackgroundWork: listClaudeSDKBackgroundWork,
   stopBackgroundTask: stopClaudeSDKTask,
+  releaseHeldSession,
 };
 
 // Export public API

@@ -131,3 +131,13 @@ test('a poll that changes what it says about a listed task is not dropped as a r
   assert.equal(listed?.nested, true);
   assert.equal(listed?.description, 'Audit the whole frontend');
 });
+
+test('subscribing just after a send cannot cancel its activity while the run starts', () => {
+  const { result } = renderHook(() => useSessionProtection());
+  act(() => result.current.markSessionProcessing('session-1'));
+  const startedAt = result.current.getSessionActivity('session-1')!.startedAt;
+  act(() => result.current.markSessionIdle('session-1', { ifStartedBefore: startedAt + 50 }));
+  assert.equal(result.current.isSessionProcessing('session-1'), true);
+  act(() => result.current.markSessionIdle('session-1'));
+  assert.equal(result.current.isSessionProcessing('session-1'), false);
+});

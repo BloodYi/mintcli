@@ -33,3 +33,25 @@ test('an unavailable official catalog reports failure without cached or bundled 
   try { await assert.rejects(readOfficialCatalog(root, { CODEX_HOME: root }), error => error instanceof Error && /503/.test(error.message) && !error.message.includes('FAKE-PRIVATE')); }
   finally { globalThis.fetch = original; }
 });
+
+test('a turn starts with the last answer for this authorization while a picker asks again', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'codex-turn-catalog-'));
+  const authorize = (token: string) => writeFile(path.join(root, 'auth.json'), JSON.stringify({ tokens: { access_token: token } }));
+  let asked = 0;
+  t.mock.method(globalThis, 'fetch', async () => { asked += 1; return Response.json({ models: [{ slug: `model-${asked}`, visibility: 'list' }] }); });
+  const read = async (maxAgeMs?: number) => (await readOfficialCatalog(root, { CODEX_HOME: root }, maxAgeMs)).DEFAULT;
+  const hour = 60 * 60_000;
+  await authorize('A');
+  assert.equal(await read(hour), 'model-1');
+
+  let now = Date.now() + 10 * 60_000;
+  t.mock.method(Date, 'now', () => now);
+  assert.equal(await read(hour), 'model-1');
+  assert.equal(await read(), 'model-2');
+  assert.equal(await read(hour), 'model-2');
+  now += hour;
+  assert.equal(await read(hour), 'model-3');
+  // Another authorization never sees the list of the one before it.
+  await authorize('B');
+  assert.equal(await read(hour), 'model-4');
+});

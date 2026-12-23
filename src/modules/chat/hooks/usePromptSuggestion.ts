@@ -1,11 +1,29 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/shared/api';
 import type { ChatMessage } from '@/shared/types';
 
+/** The end of the last exchange in a transcript: what a follow-up is suggested from. */
+function readLastExchange(messages: ChatMessage[]): { assistantText: string; userText: string } {
+  const newestFirst = [...messages].reverse();
+  const lastAssistant = newestFirst
+    .find((message) => message.type === 'assistant' && typeof message.content === 'string' && message.content.trim().length > 12);
+  const lastUser = newestFirst
+    .find((message) => message.type === 'user' && typeof (message.displayText || message.content) === 'string');
+
+  return {
+    assistantText: String(lastAssistant?.content ?? '').slice(-2500),
+    userText: String(lastUser?.displayText || lastUser?.content || '').slice(-600),
+  };
+}
+
 /**
  * Generates a lightweight contextual follow-up prompt suggestion once an assistant
  * turn settles and the composer is empty. Users can press Tab or click the chip to accept.
+ *
+ * A suggestion may cost a model call, so it is asked for once per exchange: the
+ * exchange is told by its text, not by the transcript around it, which keeps
+ * changing while older messages load.
  */
 export function usePromptSuggestion(params: {
   enabled: boolean;
@@ -16,71 +34,51 @@ export function usePromptSuggestion(params: {
   messages: ChatMessage[];
 }) {
   const { enabled, sessionId, provider, isProcessing, input, messages } = params;
-  const [suggestionState, setSuggestionState] = useState<{ key: string; text: string }>({ key: '', text: '' });
-  const [dismissedKey, setDismissedKey] = useState('');
-  const lastFetchedKeyRef = useRef('');
+  // Suggestions by the exchange they belong to, so that one arriving late is not
+  // shown for another reply. An empty one was accepted or dismissed.
+  const [suggestions, setSuggestions] = useState<Record<string, string>>({});
+  const requestedKeysRef = useRef(new Set<string>());
 
-  const lastAssistant = [...messages]
-    .reverse()
-    .find((m) => m.type === 'assistant' && typeof m.content === 'string' && m.content.trim().length > 12);
-  const lastUser = [...messages]
-    .reverse()
-    .find((m) => m.type === 'user' && typeof (m.displayText || m.content) === 'string');
-
-  const key = lastAssistant
-    ? `${sessionId || 'new'}:${messages.length}:${String(lastAssistant.content).slice(-40)}`
-    : '';
+  const { assistantText, userText } = useMemo(() => readLastExchange(messages), [messages]);
+  const key = assistantText ? JSON.stringify([sessionId || 'new', userText, assistantText]) : '';
+  const isWaiting = enabled && !isProcessing && !input.trim() && Boolean(key);
 
   useEffect(() => {
-    if (!enabled || isProcessing || !key || !lastAssistant?.content || input.trim().length > 0) {
+    if (!isWaiting || requestedKeysRef.current.has(key)) {
       return;
     }
-    if (key === dismissedKey || key === lastFetchedKeyRef.current) {
-      return;
-    }
-    let cancelled = false;
+
     const timer = window.setTimeout(async () => {
-      if (cancelled) return;
-      lastFetchedKeyRef.current = key;
+      requestedKeysRef.current.add(key);
       try {
         const res = await api.textGeneration.suggestFollowup({
           sessionId,
           provider,
-          lastAssistantText: String(lastAssistant.content).slice(-2500),
-          lastUserText: lastUser ? String(lastUser.displayText || lastUser.content || '').slice(-600) : undefined,
+          lastAssistantText: assistantText,
+          lastUserText: userText || undefined,
         });
-        if (!res.ok || cancelled) return;
-        const json = (await res.json()) as { suggestion?: string };
-        if (!cancelled && typeof json.suggestion === 'string' && json.suggestion.trim()) {
-          setSuggestionState({ key, text: json.suggestion.trim() });
+        if (!res.ok) return;
+        const { suggestion } = (await res.json()) as { suggestion?: string };
+        if (typeof suggestion === 'string' && suggestion.trim()) {
+          setSuggestions((current) => ({ ...current, [key]: suggestion.trim() }));
         }
       } catch {
         // Non-critical suggestion.
       }
     }, 650);
 
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [dismissedKey, enabled, input, isProcessing, key, lastAssistant?.content, lastUser, provider, sessionId]);
+    return () => window.clearTimeout(timer);
+  }, [assistantText, isWaiting, key, provider, sessionId, userText]);
 
-  const activeSuggestion =
-    enabled && !isProcessing && !input.trim() && key && key !== dismissedKey && suggestionState.key === key
-      ? suggestionState.text
-      : '';
+  const suggestion = isWaiting ? suggestions[key] ?? '' : '';
+  const dismiss = () => setSuggestions((current) => ({ ...current, [key]: '' }));
 
   return {
-    suggestion: activeSuggestion,
-    dismiss: () => {
-      setDismissedKey(key);
-      setSuggestionState({ key: '', text: '' });
-    },
+    suggestion,
+    dismiss,
     consume: () => {
-      const value = activeSuggestion;
-      setDismissedKey(key);
-      setSuggestionState({ key: '', text: '' });
-      return value;
+      dismiss();
+      return suggestion;
     },
   };
 }

@@ -33,6 +33,10 @@ type Scripted = {
   stopped: string[];
   stdinMessages: Array<Record<string, unknown>>;
   interrupted: () => number;
+  /** Requests written to the CLI, in order. */
+  requests: string[];
+  /** Stops answering interrupts, as a hung CLI does. */
+  hang: () => void;
 };
 
 /** A stand-in for the SDK query: yields what the test emits, and reads the held prompt to notice its release. */
@@ -41,7 +45,9 @@ function createScriptedQuery(): { createQuery: NonNullable<ProviderRuntimeContex
   let wake: (() => void) | null = null;
   let released = false;
   let interruptCount = 0;
+  let hanging = false;
   const stopped: string[] = [];
+  const requests: string[] = [];
   const stdinMessages: Array<Record<string, unknown>> = [];
 
   const script: Scripted = {
@@ -51,6 +57,8 @@ function createScriptedQuery(): { createQuery: NonNullable<ProviderRuntimeContex
     stopped,
     stdinMessages,
     interrupted: () => interruptCount,
+    requests,
+    hang: () => { hanging = true; },
   };
 
   const createQuery: NonNullable<ProviderRuntimeContext['createQuery']> = ({ prompt }) => {
@@ -77,7 +85,13 @@ function createScriptedQuery(): { createQuery: NonNullable<ProviderRuntimeContex
     })();
 
     return Object.assign(iterator, {
-      interrupt: async () => { interruptCount += 1; },
+      interrupt: () => {
+        interruptCount += 1;
+        requests.push('interrupt');
+        return hanging ? new Promise<void>(() => undefined) : Promise.resolve();
+      },
+      cancelAsyncMessage: async (uuid: string) => { requests.push(`cancel ${uuid}`); return true; },
+      close: () => script.end(),
       stopTask: async (taskId: string) => { stopped.push(taskId); },
     });
   };
@@ -317,6 +331,19 @@ test('a turn whose tool emits no task events still holds on the static rule', as
   });
 });
 
+test('stopping a run whose CLI hangs closes the process instead of waiting forever', async () => {
+  await withRun(async ({ script, sent, done }) => {
+    script.emit(init());
+    await waitFor(() => script.stdinMessages.length === 1);
+    script.hang();
+
+    assert.equal(await abortClaudeSDKSession(SESSION_ID, 20), true);
+    await done;
+    assert.equal(script.interrupted(), 1);
+    assert.equal(sent.some((message) => message.kind === 'error'), false);
+  });
+});
+
 test('injectClaudeSDKMessage pushes a mid-tool follow-up onto stdin without interrupting', async () => {
   await withRun(async ({ script, sent }) => {
     script.emit(init());
@@ -366,6 +393,22 @@ test('injectClaudeSDKMessage holds stdin across turn 1 result until a mid-text f
 
     assert.equal(script.released(), true);
     assert.equal(script.interrupted(), 0);
+  });
+});
+
+test('stopping a turn first withdraws the messages added to it that the CLI has not started on', async () => {
+  await withRun(async ({ script }) => {
+    script.emit(init());
+    await waitFor(() => script.stdinMessages.length === 1);
+    assert.equal(await injectClaudeSDKMessage(SESSION_ID, 'taken up'), true);
+    assert.equal(await injectClaudeSDKMessage(SESSION_ID, 'still waiting'), true);
+    await waitFor(() => script.stdinMessages.length === 3);
+    script.emit({ type: 'user', session_id: NATIVE_ID, isReplay: true, uuid: script.stdinMessages[1].uuid, message: { role: 'user', content: 'taken up' } });
+    await settle();
+
+    assert.equal(await abortClaudeSDKSession(SESSION_ID), true);
+
+    assert.deepEqual(script.requests, [`cancel ${script.stdinMessages[2].uuid}`, 'interrupt']);
   });
 });
 

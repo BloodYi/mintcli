@@ -2340,6 +2340,8 @@ print(json.dumps({"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()
       }
     } catch (err) {
       vpsSummary.error = err instanceof Error ? err.message : String(err);
+      // The nodes could not be asked: what was wrong with them still stands, and is not reported as recovered.
+      alerts.push(...Array.from(activeAlertsMap.values()).filter((alert) => alert.source === 'vps'));
     }
 
     // 2) Local host + services patrol

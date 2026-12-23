@@ -62,6 +62,12 @@ export interface IProviderRuntime {
    * settled, or the id was never one of its own.
    */
   stopBackgroundTask?(sessionId: string, taskId: string): Promise<boolean>;
+  /**
+   * Stops the background work a finished turn's process is held open for and
+   * lets that process exit. Returns false when no process is up. Only a
+   * runtime that holds processes past a turn implements it.
+   */
+  releaseHeldSession?(sessionId: string): boolean;
 }
 
 /**
@@ -123,8 +129,11 @@ export interface IProviderFork {
 export interface IProviderModels {
   /**
    * Returns the curated predefined catalog owned by this provider adapter.
+   *
+   * `maxAgeMs` is how old a list the caller can still work with. Adapters that
+   * have to ask a CLI or a server for theirs use it to answer from memory.
    */
-  getSupportedModels(): Promise<ProviderModelsDefinition>;
+  getSupportedModels(maxAgeMs?: number): Promise<ProviderModelsDefinition>;
 
   /**
    * Reads the model the provider itself believes one session is running with.
@@ -157,7 +166,7 @@ export interface IProviderAuth {
    * credential lookup (which can take seconds). The providers module's CLI
    * update service reads versions through it.
    */
-  checkInstalled(): CliVersionProbe;
+  checkInstalled(): Promise<CliVersionProbe>;
 }
 
 // ---------------------------

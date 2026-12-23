@@ -58,7 +58,8 @@ function addTokens(target: MonitorTokens, delta: MonitorTokens): void {
 
 let resolvedAgyPaths: { messagesDir: string; sessionDbDir: string } | null = null;
 
-function getAgyStoragePaths(): { messagesDir: string; sessionDbDir: string } {
+/** Used by the supplemental usage scan to find the same native conversations and stored replies. */
+export function getAgyStoragePaths(): { messagesDir: string; sessionDbDir: string } {
   if (resolvedAgyPaths) return resolvedAgyPaths;
   let messagesDir = process.env.AGY_MESSAGES_DIR?.trim() || '';
   if (!messagesDir && process.env.ANTIGRAVITY_ENV_FILE) {
@@ -226,7 +227,7 @@ async function buildAntigravityMonitorSnapshot(session: Row) {
       const step = { ...tokens };
       let reset = false;
       if (!isPerTurn && previousSnapshot) {
-        for (const key of Object.keys(step) as Exclude<keyof MonitorTokens, 'cacheWrite1h'>[]) {
+        for (const key of Object.keys(step) as Exclude<keyof MonitorTokens, 'cacheWrite1h' | 'billing'>[]) {
           step[key] -= previousSnapshot[key];
           if (step[key] < 0) reset = true;
         }

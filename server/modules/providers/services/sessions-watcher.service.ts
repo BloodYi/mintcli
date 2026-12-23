@@ -7,6 +7,7 @@ import chokidar, { type FSWatcher } from 'chokidar';
 import { sessionSynchronizerService } from '@/modules/providers/services/session-synchronizer.service.js';
 import { broadcastSessionUpsertedBatch } from '@/modules/websocket/index.js';
 import type { LLMProvider } from '@/shared/types.js';
+import { findFileWithSuffix } from '@/shared/utils.js';
 
 type WatcherEventType = 'add' | 'change';
 
@@ -28,6 +29,9 @@ const PROVIDER_WATCH_PATHS: Array<{ provider: LLMProvider; rootPath: string }> =
     rootPath: path.join(os.homedir(), '.local', 'share', 'opencode'),
   },
 ];
+
+/** How many folders below its watch root an engine keeps its transcripts, for the engines that write one file per session. */
+const TRANSCRIPT_FOLDER_DEPTH: Partial<Record<LLMProvider, number>> = { claude: 1, codex: 3 };
 
 /**
  * What the watcher never descends into or reports. These used to be glob
@@ -221,10 +225,6 @@ async function onUpdate(
       return;
     }
 
-    console.log(`Session synchronization triggered by ${eventType} event for provider "${provider}"`, {
-      filePath,
-      sessionId: result.sessionId,
-    });
     queuePendingWatcherUpdate(eventType, provider, result.sessionId);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -234,6 +234,29 @@ async function onUpdate(
       error: message,
     });
   }
+}
+
+/**
+ * Indexes the transcript of a conversation that has only just begun, which the
+ * watcher notices up to a polling interval later. Returns whether it exists.
+ *
+ * Used by sessions.service.ts when a history is read before that: after a short
+ * first turn, to take its prompt back, or to carry it over to another engine.
+ */
+export async function indexNewTranscript(provider: LLMProvider, providerSessionId: string): Promise<boolean> {
+  const depth = TRANSCRIPT_FOLDER_DEPTH[provider];
+  const rootPath = PROVIDER_WATCH_PATHS.find((watched) => watched.provider === provider)?.rootPath;
+  if (depth === undefined || !rootPath) {
+    return false;
+  }
+
+  const filePath = await findFileWithSuffix(rootPath, `${providerSessionId}.jsonl`, depth);
+  if (!filePath) {
+    return false;
+  }
+
+  await onUpdate('add', filePath, provider);
+  return true;
 }
 
 /**

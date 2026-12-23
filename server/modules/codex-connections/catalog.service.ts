@@ -6,11 +6,15 @@ import type { ProviderModelsDefinition, ProviderModelOption } from '@/shared/typ
 import { AppError, readCodexVersion } from '@/shared/index.js';
 import { refreshOfficialAccount } from './quota.service.js';
 
-const pending = new Map<string, { fingerprint: string; expires: number; value: Promise<ProviderModelsDefinition> }>();
+const CATALOG_TTL_MS = 30_000;
+const pending = new Map<string, { fingerprint: string; askedAt: number; value: Promise<ProviderModelsDefinition> }>();
 const authError = () => new AppError('此账号的官方授权已失效，请在账号管理中重新授权。', { code: 'CODEX_REAUTH_REQUIRED', statusCode: 409 });
 
-/** Used by connections and provider adapters; catalog is live, scoped to one credential home and never merged with bundled defaults. */
-export async function readOfficialCatalog(home: string, env: Record<string, string>): Promise<ProviderModelsDefinition> {
+/**
+ * Used by connections and provider adapters; catalog is live, scoped to one credential home and never merged with bundled defaults.
+ * `maxAgeMs` lets a turn start with this account's last answer instead of waiting for the network.
+ */
+export async function readOfficialCatalog(home: string, env: Record<string, string>, maxAgeMs = 0): Promise<ProviderModelsDefinition> {
   const loadAuth = async () => {
     try { return JSON.parse(await readFile(path.join(home, 'auth.json'), 'utf8')) as { tokens?: { access_token?: string; account_id?: string } }; }
     catch { throw authError(); }
@@ -20,7 +24,7 @@ export async function readOfficialCatalog(home: string, env: Record<string, stri
   if (!token) throw authError();
   const fingerprint = createHash('sha256').update(token).digest('hex');
   const cached = pending.get(home);
-  if (cached && cached.fingerprint === fingerprint && cached.expires > Date.now()) return cached.value;
+  if (cached && cached.fingerprint === fingerprint && Date.now() - cached.askedAt < Math.max(CATALOG_TTL_MS, maxAgeMs)) return cached.value;
   const value = (async () => {
     const request = async (tokens: NonNullable<typeof auth.tokens>) => egressFetch('codex', env)(`https://chatgpt.com/backend-api/codex/models?client_version=${encodeURIComponent(readCodexVersion())}`, {
       headers: { Authorization: `Bearer ${tokens.access_token}`, ...(tokens.account_id ? { 'ChatGPT-Account-Id': tokens.account_id } : {}), originator: 'codex_cli_rs' },
@@ -50,6 +54,6 @@ export async function readOfficialCatalog(home: string, env: Record<string, stri
     if (error instanceof AppError) throw error;
     throw new AppError('官方模型目录读取失败，请稍后刷新。', { code: 'CODEX_CATALOG_UNAVAILABLE', statusCode: 502 });
   });
-  pending.set(home, { fingerprint, expires: Date.now() + 30000, value });
+  pending.set(home, { fingerprint, askedAt: Date.now(), value });
   return value;
 }

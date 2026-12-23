@@ -262,8 +262,13 @@ export function useChatRealtimeHandlers({
       }
 
       // --- All other messages: route to store ---
+      // A transcript row always has an id. An event without one is news for
+      // another part of the page (a goal, a secret request, a compaction, a
+      // restart): kept as a row, it broke the merge with the saved history, and
+      // the conversation stopped updating until the page was reloaded.
       const shouldPersist =
-        msg.kind !== 'complete'
+        typeof msg.id === 'string'
+        && msg.kind !== 'complete'
         && msg.kind !== 'status'
         && msg.kind !== 'permission_request'
         && msg.kind !== 'permission_resolved'

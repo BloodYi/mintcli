@@ -542,6 +542,13 @@ export const runMigrations = (db: Database) => {
     // Existing sessions stay at standard speed until Fast is explicitly selected.
     addColumnToTableIfNotExists(db, 'sessions', getTableInfo(db, 'sessions').map(column => column.name),
       'fast_mode', 'INTEGER NOT NULL DEFAULT 0');
+    addColumnToTableIfNotExists(db, 'sessions', getTableInfo(db, 'sessions').map(column => column.name),
+      'run_settings', 'TEXT');
+    // The base schema creates this table on fresh installs; older ones lack the version column.
+    if (tableExists(db, 'monitor_lifetime_usage')) {
+      addColumnToTableIfNotExists(db, 'monitor_lifetime_usage', getTableInfo(db, 'monitor_lifetime_usage').map(column => column.name),
+        'pricing_version', 'INTEGER NOT NULL DEFAULT 1');
+    }
     addForkedFromSessionIdColumn(db);
     db.exec(SESSION_HANDOFFS_TABLE_SCHEMA_SQL);
     ensureProjectsForSessionPaths(db);

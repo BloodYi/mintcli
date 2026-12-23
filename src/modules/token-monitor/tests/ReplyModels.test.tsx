@@ -39,7 +39,7 @@ it('does not guess across colliding timestamps or use another session index', as
 it('refreshes captured names and aborts polling on unmount', async () => {
   vi.useFakeTimers();
   vi.mocked(api.tokenMonitor.replyModels).mockImplementation(async () => Response.json({ sessionId: 'session', status: 'ok', models: [row('one', null)] }));
-  const view = render(<ReplyModelProvider sessionId="session">{details('one')}</ReplyModelProvider>);
+  const view = render(<ReplyModelProvider sessionId="session" responding>{details('one')}</ReplyModelProvider>);
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   const disclosure = view.container.querySelector('details')!; disclosure.open = false;
   vi.mocked(api.tokenMonitor.replyModels).mockImplementation(async () => Response.json({ sessionId: 'session', status: 'ok', models: [row('one', 'new-captured-model')] }));
@@ -48,6 +48,40 @@ it('refreshes captured names and aborts polling on unmount', async () => {
   expect(disclosure.open).toBe(false);
   view.unmount(); await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
   expect(api.tokenMonitor.replyModels).toHaveBeenCalledTimes(2);
+});
+it('asks only for records after the ones it has, and keeps those', async () => {
+  vi.useFakeTimers();
+  vi.mocked(api.tokenMonitor.replyModels).mockImplementationOnce(async () => Response.json({ sessionId: 'session', status: 'ok', from: 0, tag: 'first', models: [row('one', 'real-one'), row('two', null)] }))
+    .mockImplementationOnce(async () => Response.json({ sessionId: 'session', status: 'ok', from: 1, tag: 'second', models: [row('two', 'real-two'), row('three', 'real-three')] }))
+    .mockImplementation(async () => Response.json({ sessionId: 'session', status: 'ok', from: 2, tag: 'second', models: [row('three', 'real-three')] }));
+  render(<ReplyModelProvider sessionId="session" responding>{details('one')}{details('two')}{details('three')}</ReplyModelProvider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(vi.mocked(api.tokenMonitor.replyModels).mock.calls.map(call => call[1])).toEqual([undefined, 'first', 'second']);
+  for (const name of ['real-one', 'real-two', 'real-three']) expect(screen.getByText(name)).toBeTruthy();
+});
+it('asks less often while nothing is responding or the page is hidden, and at once when it is shown again', async () => {
+  vi.useFakeTimers();
+  vi.mocked(api.tokenMonitor.replyModels).mockImplementation(async () => Response.json({ sessionId: 'session', status: 'ok', models: [] }));
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const view = render(<ReplyModelProvider sessionId="session">{details('one')}</ReplyModelProvider>);
+  const calls = async (afterMs: number) => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(afterMs); });
+    return vi.mocked(api.tokenMonitor.replyModels).mock.calls.length;
+  };
+  expect(await calls(14_000)).toBe(1);
+  expect(await calls(1_000)).toBe(2);
+  // The end of a response brings its last records, so a change of state asks right away.
+  view.rerender(<ReplyModelProvider sessionId="session" responding>{details('one')}</ReplyModelProvider>);
+  expect(await calls(0)).toBe(3);
+  hidden.mockReturnValue(true);
+  expect(await calls(3_000)).toBe(4);
+  expect(await calls(57_000)).toBe(4);
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(await calls(0)).toBe(5);
+  hidden.mockRestore();
 });
 it('uses Claude row response fields when available without copying a chosen model into the real label', () => {
   render(<ReplyModelDetails sessionId={null} timestamp="" model="claude-reported" provider="claude" />);

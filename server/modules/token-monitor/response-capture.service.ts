@@ -53,6 +53,7 @@ export async function startResponseCapture(upstream: string, sessionId: string |
       const decoder = new TextDecoder();
       let pending = '', oversized = false;
       const models = new Map<string, string>();
+      const tiers = new Map<string, string>();
       const observe = (text: string) => {
         try {
           const event = JSON.parse(text);
@@ -62,13 +63,16 @@ export async function startResponseCapture(upstream: string, sessionId: string |
             && typeof event.item?.id === 'string' && event.item.id.length <= 256) {
             const responseId = typeof event.response_id === 'string' ? event.response_id : [...models.keys()].at(-1);
             if (responseId && models.has(responseId)) persist({ kind: 'response', id: responseId,
-              model: models.get(responseId), itemIds: [event.item.id] });
+              model: models.get(responseId), itemIds: [event.item.id],
+              ...(tiers.has(responseId) ? { serviceTier: tiers.get(responseId) } : {}) });
           }
           const data = event.response || (event.object === 'response' ? event : null);
           if (!data || typeof data.id !== 'string' || data.id.length > 256) return;
           const model = typeof data.model === 'string' && data.model.trim() && data.model.length <= 256 ? data.model : models.get(data.id) || null;
           if (model) models.set(data.id, model);
-          persist({ kind: 'response', id: data.id, model,
+          // Fast (priority) requests cost more; only the tier the response reports counts, not the requested one.
+          if (typeof data.service_tier === 'string' && /^[a-z_]{1,32}$/.test(data.service_tier)) tiers.set(data.id, data.service_tier);
+          persist({ kind: 'response', id: data.id, model, ...(tiers.has(data.id) ? { serviceTier: tiers.get(data.id) } : {}),
             itemIds: Array.isArray(data.output) ? data.output.map((item: { id?: unknown }) => item.id).filter((id: unknown) => typeof id === 'string').slice(0, 256) : [] });
         } catch { /* An unsupported provider event never changes the response stream. */ }
       };
@@ -120,7 +124,7 @@ export async function startResponseCapture(upstream: string, sessionId: string |
 
 /** Used by the snapshot service to join bounded response metadata with native transcripts. */
 export async function readResponseCapture(sessionId: string) {
-  const records: { timestamp: string; turnId: string; kind: string; id?: string; model: string | null; itemIds?: string[] }[] = [];
+  const records: { timestamp: string; turnId: string; kind: string; id?: string; model: string | null; itemIds?: string[]; serviceTier?: string }[] = [];
   try {
     const file = await open(responseCapturePath(sessionId), 'r');
     let text: string;

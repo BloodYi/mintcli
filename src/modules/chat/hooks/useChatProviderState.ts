@@ -228,7 +228,17 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     const refresh = () => { void loadProviderModels(); };
     window.addEventListener('codex-account-updated', refresh);
     return () => window.removeEventListener('codex-account-updated', refresh);
-  }, [loadProviderModels, codexConnectionId]);
+  }, [loadProviderModels]);
+
+  // An account's models can differ from the previous account's. The first
+  // account to be known is the one the lists above were already read for.
+  const knownConnectionIdRef = useRef(codexConnectionId);
+  useEffect(() => {
+    const previous = knownConnectionIdRef.current;
+    if (!codexConnectionId || codexConnectionId === previous) return;
+    knownConnectionIdRef.current = codexConnectionId;
+    if (previous) void loadProviderModels();
+  }, [codexConnectionId, loadProviderModels]);
 
   useEffect(() => {
     let cancelled = false;

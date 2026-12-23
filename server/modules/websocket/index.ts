@@ -9,4 +9,11 @@ export { broadcastSessionUpserted, broadcastSessionUpsertedBatch } from './servi
 // runDetachedChatTurn / queueOrRunDetachedChatTurn: used by scheduled messages
 // and cross-provider subagent wake-ups when no browser socket initiated the turn.
 export { queueOrRunDetachedChatTurn, runDetachedChatTurn } from './services/chat-websocket.service.js';
+// lastTurnSettings: used by the modules that start such turns in an existing session.
+export { lastTurnSettings } from './services/turn-settings.service.js';
+// abortChatRun: used by providers (recall), orchestrator (cancelled sub-agents)
+// and external-mcp (abort tool) to stop a turn exactly as the Stop button does.
+export { abortChatRun } from './services/chat-websocket.service.js';
+// waitForRunToClose: used by providers (recall) once such a turn has been stopped.
+export { waitForRunToClose } from './services/chat-websocket.service.js';
 export type { ProviderRuntimeGateway } from './services/chat-websocket.service.js';

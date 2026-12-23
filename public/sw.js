@@ -6,6 +6,19 @@ const urlsToCache = [
   '/manifest.json'
 ];
 
+// Assets are named by content, so every new build adds files and replaces none.
+// Room for more than a whole build; what is dropped can be fetched again.
+const MAX_CACHED_ASSETS = 300;
+let assetsTrimmed = false;
+
+// Drops the assets stored longest ago, once per start of this worker.
+async function trimAssets(cache) {
+  if (assetsTrimmed) return;
+  assetsTrimmed = true;
+  const assets = (await cache.keys()).filter(({ url }) => new URL(url).pathname.startsWith('/assets/'));
+  await Promise.all(assets.slice(0, -MAX_CACHED_ASSETS).map(asset => cache.delete(asset)));
+}
+
 // Install event
 self.addEventListener('install', event => {
   event.waitUntil(
@@ -21,10 +34,17 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).catch(() => new Response(
-      '<h1>Offline</h1><p>Please check your connection.</p>',
-      { headers: { 'Content-Type': 'text/html' } }
-    )));
+    event.respondWith((async () => {
+      try {
+        // The browser asks for the page while it is still starting this worker.
+        return await event.preloadResponse || await fetch(request);
+      } catch {
+        return new Response(
+          '<h1>Offline</h1><p>Please check your connection.</p>',
+          { headers: { 'Content-Type': 'text/html' } }
+        );
+      }
+    })());
     return;
   }
   if (url.pathname === '/manifest.json') {
@@ -42,15 +62,16 @@ self.addEventListener('fetch', event => {
     // A missing chunk can return a transient error or the SPA's HTML fallback.
     if (cache && response.status === 200 && !response.redirected &&
         !response.headers.get('content-type')?.includes('text/html')) {
-      event.waitUntil(cache.put(request, response.clone()).catch(() => undefined));
+      event.waitUntil(cache.put(request, response.clone()).then(() => trimAssets(cache)).catch(() => undefined));
     }
     return response;
   })());
 });
 
-// Activate event — purge old caches
+// Activate event — purge old caches, and let page requests start before the worker does
 self.addEventListener('activate', event => {
-  event.waitUntil(
+  event.waitUntil(Promise.all([
+    self.registration.navigationPreload?.enable().catch(() => undefined),
     caches.keys().then(cacheNames =>
       Promise.all(
         cacheNames
@@ -58,7 +79,7 @@ self.addEventListener('activate', event => {
           .map(name => caches.delete(name))
       )
     )
-  );
+  ]));
   self.clients.claim();
 });
 

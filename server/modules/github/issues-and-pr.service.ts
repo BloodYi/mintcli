@@ -221,6 +221,18 @@ function buildGhEnv(token: string | null): NodeJS.ProcessEnv {
   return token ? { ...process.env, GH_TOKEN: token } : process.env;
 }
 
+/** Runs the GitHub CLI in a project. When it refuses ("no git remotes found", not signed in), its reason is what the user gets to read. */
+async function runGh(args: string[], projectPath: string, token: string | null, timeout = 20_000): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync('gh', args, { cwd: projectPath, env: buildGhEnv(token), timeout });
+    return stdout;
+  } catch (error) {
+    const { code, message, stderr } = error as { code?: unknown; message: string; stderr?: string };
+    const reason = code === 'ENOENT' ? '服务器上没有安装 gh。' : (stderr?.trim().split('\n')[0] || message);
+    throw new AppError(`GitHub CLI：${reason}`, { code: 'GH_FAILED', statusCode: 400 });
+  }
+}
+
 export const githubIssuesAndPrService = {
   async generatePrDraft(projectPath: string, requestedBaseBranch?: string): Promise<PrDraftResult> {
     if (!projectPath) {
@@ -381,11 +393,7 @@ export const githubIssuesAndPrService = {
     // Fallback to `gh pr create`
     const args = ['pr', 'create', '--title', input.title.trim(), '--body', input.body?.trim() || '', '--base', baseBranch, '--head', headBranch];
     if (input.draft) args.push('--draft');
-    const { stdout } = await execFileAsync('gh', args, {
-      cwd: input.projectPath,
-      env: buildGhEnv(token),
-      timeout: 30_000,
-    });
+    const stdout = await runGh(args, input.projectPath, token, 30_000);
     const url = stdout.trim().split('\n').find((line) => /^https?:\/\//.test(line.trim()))?.trim() || stdout.trim();
     const numMatch = /\/pull\/(\d+)/.exec(url);
     return {
@@ -457,11 +465,7 @@ export const githubIssuesAndPrService = {
     if (input.q?.trim()) {
       args.push('--search', input.q.trim());
     }
-    const { stdout } = await execFileAsync('gh', args, {
-      cwd: input.projectPath,
-      env: buildGhEnv(token),
-      timeout: 20_000,
-    });
+    const stdout = await runGh(args, input.projectPath, token);
     const raw = JSON.parse(stdout || '[]') as Array<Record<string, unknown>>;
     return raw.map((item) => ({
       number: Number(item.number) || 0,
@@ -514,10 +518,10 @@ export const githubIssuesAndPrService = {
       };
     }
 
-    const { stdout } = await execFileAsync(
-      'gh',
+    const stdout = await runGh(
       ['issue', 'view', String(input.issueNumber), '--json', 'number,title,state,url,author,labels,assignees,body,comments,updatedAt,createdAt'],
-      { cwd: input.projectPath, env: buildGhEnv(token), timeout: 20_000 },
+      input.projectPath,
+      token,
     );
     const item = JSON.parse(stdout || '{}') as Record<string, unknown>;
     const comments = Array.isArray(item.comments) ? (item.comments as Array<Record<string, unknown>>) : [];
@@ -564,11 +568,7 @@ export const githubIssuesAndPrService = {
       });
       return { ok: true };
     }
-    await execFileAsync('gh', ['issue', 'comment', String(input.issueNumber), '--body', body], {
-      cwd: input.projectPath,
-      env: buildGhEnv(token),
-      timeout: 20_000,
-    });
+    await runGh(['issue', 'comment', String(input.issueNumber), '--body', body], input.projectPath, token);
     return { ok: true };
   },
 

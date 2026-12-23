@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { getGlobalImageAssetsDir } from '@/shared/image-attachments.js';
 import { resolveManagedCli } from '@/shared/index.js';
 import { probeCliVersion } from '@/shared/utils.js';
@@ -85,6 +86,37 @@ function readAgyModelLabel(message: AnyRecord): string | undefined {
   return model || undefined;
 }
 
+/** What the bridge writes at the end of a reply that failed or that the user stopped. */
+const STOPPED_NOTE = '_Stopped: Response cancelled_';
+const CLOSING_NOTES = /(?:^|\n\n)_(?:Error: [\s\S]*|Stopped: Response cancelled)_\s*$/;
+
+/**
+ * Separates what the agent said from the closing notes, for `normalizeAgy`.
+ * `text` is the whole reply or one of its steps: a reply without any text gets
+ * the notes as a text step of its own.
+ */
+function splitClosingNotes(message: AnyRecord, text: string): { said: string; notes: string } {
+  const notes = message.status === 'error' || message.status === 'stopped' ? CLOSING_NOTES.exec(text)?.[0] ?? '' : '';
+  return { said: text.slice(0, text.length - notes.length), notes };
+}
+
+/**
+ * Reads how a reply ended, for `normalizeAgy`. The bridge holds the closing
+ * notes in `errorText` only while the turn runs; in the saved conversation they
+ * are just the last lines of `content`, so a failure used to turn into ordinary
+ * text, or into nothing, after a reload.
+ */
+function readReplyEnding(message: AnyRecord): { failure: string; stopped: boolean } {
+  const notes = String(message.errorText || splitClosingNotes(message, String(message.content || '')).notes);
+  return {
+    failure: notes.replace(STOPPED_NOTE, '').trim()
+      .split(/\n\n(?=_Error: )/)
+      .map((note) => note.replace(/^_Error: ([\s\S]*)_$/, '$1'))
+      .join('\n\n'),
+    stopped: notes.includes(STOPPED_NOTE),
+  };
+}
+
 /** Same normalization for live native snapshots and old transcripts. Stable ids prevent duplicate rows. */
 export function normalizeAgy(
   message: AnyRecord,
@@ -97,7 +129,16 @@ export function normalizeAgy(
   const id = String(message.id || randomUUID());
   const isLiveStreaming = options?.streaming ?? message.status === 'streaming';
   const model = message.role === 'assistant' ? readAgyModelLabel(message) : undefined;
+  const { failure, stopped } = readReplyEnding(message);
   const result: NormalizedMessage[] = [];
+  const pushEnding = (endedAt: string) => {
+    if (failure) result.push(createNormalizedMessage({ ...base, timestamp: endedAt, id: id + ':error', kind: 'error', content: failure }));
+    if (stopped) {
+      result.push(createNormalizedMessage({
+        ...base, timestamp: endedAt, id: id + ':stopped', kind: 'task_notification', summary: 'Turn interrupted', status: 'info',
+      }));
+    }
+  };
 
   if (message.role === 'assistant' && Array.isArray(message.steps) && message.steps.length > 0) {
     const steps = message.steps as AnyRecord[];
@@ -121,7 +162,7 @@ export function normalizeAgy(
           }));
         }
       } else if (step.type === 'text') {
-        const content = String(step.content || '');
+        const content = splitClosingNotes(message, String(step.content || '')).said;
         if (content.trim()) {
           result.push(createNormalizedMessage({
             ...base,
@@ -159,7 +200,8 @@ export function normalizeAgy(
         }));
       }
     }
-    if (message.errorText) result.push(createNormalizedMessage({ ...base, id: id + ':error', kind: 'error', content: String(message.errorText) }));
+    // Dated like the last step: rows are sorted by time, and the reply's own time is that of its beginning.
+    pushEnding(result.at(-1)?.timestamp ?? timestamp);
     return result;
   }
 
@@ -172,13 +214,14 @@ export function normalizeAgy(
       ...(isLiveStreaming && !message.content ? { isStreaming: true } : {}),
     }));
   }
-  if (message.content || message.attachments?.length) {
+  const { said } = splitClosingNotes(message, String(message.content || ''));
+  if (said || message.attachments?.length) {
     result.push(createNormalizedMessage({
       ...base,
       id,
       kind: 'text',
       role: message.role,
-      content: String(message.content || ''),
+      content: said,
       ...(model ? { model } : {}),
       ...(isLiveStreaming && message.role === 'assistant' ? { isStreaming: true } : {}),
       ...(message.role === 'user' ? { transcriptAnchorId: id } : {}),
@@ -186,7 +229,7 @@ export function normalizeAgy(
       files: message.attachments?.filter((item: AnyRecord) => !item.mimeType?.startsWith('image/')),
     }));
   }
-  if (message.errorText) result.push(createNormalizedMessage({ ...base, id: id + ':error', kind: 'error', content: String(message.errorText) }));
+  pushEnding(timestamp);
   return result;
 }
 
@@ -396,8 +439,13 @@ type RunningAgyTurn = {
   turnId: string;
   controller: AbortController;
   ready: Promise<boolean>;
+  /** Whether the bridge has the turn, so a stop has to be confirmed by it. */
+  started: boolean;
   sendUser: (message: AnyRecord) => void;
 };
+
+/** How long a turn resumed after a restart waits for the bridge, which may be starting too. */
+const BRIDGE_START_PATIENCE_MS = 30_000;
 
 function userMessageId(clientMessageId: unknown): string {
   // The Claude bridge also uses the ID as an SDK UUID for live injections.
@@ -425,6 +473,108 @@ async function uploadNativeAttachments(attachments: AnyRecord[]): Promise<AnyRec
 }
 
 const running = new Map<string, RunningAgyTurn>();
+
+/** Reads a conversation's saved messages and active turn, waiting up to `patienceMs` for a bridge that is not up. */
+async function readConversation(cid: string, patienceMs: number, signal: AbortSignal): Promise<AnyRecord> {
+  const giveUpAt = Date.now() + patienceMs;
+  for (;;) {
+    try {
+      return await json(await antigravityBridge.request('GET', endpoint(cid), undefined, signal));
+    } catch (error) {
+      const starting = error instanceof AppError && error.code === 'ANTIGRAVITY_UNAVAILABLE';
+      if (!starting || Date.now() >= giveUpAt) throw error;
+      await delay(1_000, undefined, { signal });
+    }
+  }
+}
+
+/** Whether the turn that was going at `since` ran to its end while mintcli was away. */
+function finishedSince(messages: AnyRecord[], since: number): boolean {
+  const last = messages.at(-1);
+  return last?.role === 'assistant' && last.status === 'complete' && Number(last.created_at) * 1000 >= since;
+}
+
+/** Hands a message to the turn the bridge is generating. False when that turn does not take it. */
+async function injectIntoTurn(
+  sessionId: string,
+  turn: RunningAgyTurn,
+  command: string,
+  options: AnyRecord,
+): Promise<boolean> {
+  const attachments: AnyRecord[] = Array.isArray(options.attachments) ? options.attachments : [];
+  let nativeAttachments: AnyRecord[] = [];
+  try {
+    nativeAttachments = await uploadNativeAttachments(attachments);
+  } catch {
+    return false;
+  }
+  if (turn.controller.signal.aborted || running.get(sessionId) !== turn) {
+    return false;
+  }
+  const user = {
+    id: userMessageId(options.clientMessageId),
+    role: 'user',
+    content: command,
+    attachments,
+    timestamp: new Date().toISOString(),
+  };
+  const response = await antigravityBridge.request(
+    'POST',
+    '/api/turns/' + turn.turnId + '/messages',
+    {
+      content: command,
+      attachments: nativeAttachments,
+      client_attachments: attachments,
+      message_id: user.id,
+    },
+    turn.controller.signal,
+  ).catch(() => null);
+  if (!response?.ok) return false;
+
+  if (user.id === options.clientMessageId) {
+    const result = readObjectRecord(await response.json().catch(() => null));
+    const timestamp = result?.timestamp;
+    turn.sendUser({
+      ...user,
+      timestamp: typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp)) ? timestamp : user.timestamp,
+    });
+  }
+  return true;
+}
+
+/** The MCP servers a run brings along, in the shapes the bridge's native and Claude engines take. */
+function extraMcpPayload(options: AnyRecord): AnyRecord | undefined {
+  const raw = options.extraMcpServers;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const acp: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }> = [];
+  const claude: Record<string, { type: 'stdio'; command: string; args: string[]; env: Record<string, string> }> = {};
+  const allowedTools: string[] = [];
+  for (const [name, def] of Object.entries(raw as Record<string, AnyRecord>)) {
+    if (!def || typeof def !== 'object' || typeof def.command !== 'string' || !def.command.trim()) continue;
+    const args = Array.isArray(def.args) ? def.args.map(String) : [];
+    const envMap: Record<string, string> = {};
+    if (def.env && typeof def.env === 'object') {
+      for (const [k, v] of Object.entries(def.env as Record<string, unknown>)) {
+        if (v !== undefined && v !== null) envMap[k] = String(v);
+      }
+    }
+    acp.push({
+      name,
+      command: def.command,
+      args,
+      env: Object.entries(envMap).map(([k, v]) => ({ name: k, value: v })),
+    });
+    claude[name] = { type: 'stdio', command: def.command, args, env: envMap };
+    if (
+      (options.orchestratorAutoAllow === true && name === 'mintcli_orchestrator')
+      || (options.browserUseAutoAllow === true && name === 'mintcli-browser')
+    ) {
+      allowedTools.push(`mcp__${name}__*`);
+    }
+  }
+  return acp.length > 0 ? { acp, claude, allowed_tools: allowedTools } : undefined;
+}
+
 const runtime: IProviderRuntime = {
   async run(command, options, writer, context) {
     const appId = String(options.sessionId);
@@ -433,7 +583,7 @@ const runtime: IProviderRuntime = {
     let resolveReady!: (ok: boolean) => void;
     const ready = new Promise<boolean>((resolve) => { resolveReady = resolve; });
     const runEntry: RunningAgyTurn = {
-      turnId, controller, ready,
+      turnId, controller, ready, started: false,
       sendUser: (user) => {
         for (const row of normalizeAgy(user, appId)) writer.send(row);
       },
@@ -495,69 +645,60 @@ const runtime: IProviderRuntime = {
     try {
       const api = connectionService.apiForAgent('antigravity', options.connectionId);
       if (api) await validateConnectionEndpoint(api.baseUrl!);
-      const history = cid ? await json(await antigravityBridge.request('GET', endpoint(cid))) : { messages: [], revision: null };
-      if (history.active_turn?.status === 'running') throw new AppError('这段聊天仍在生成，请等待完成后再发送', { code: 'AGY_BUSY', statusCode: 409 });
-      const attachments: AnyRecord[] = options.attachments || [];
-      const nativeAttachments = await uploadNativeAttachments(attachments);
-      const user = {
-        id: userMessageId(options.clientMessageId),
-        role: 'user',
-        content: command,
-        attachments,
-        timestamp: new Date().toISOString(),
-      };
-      if (api?.protocol === 'chat_completions') relay = await startApiRelay('antigravity', { ...api, model: options.model || api.model });
-      const extraMcpPayload = (() => {
-        const raw = options.extraMcpServers;
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
-        const acp: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }> = [];
-        const claude: Record<string, { type: 'stdio'; command: string; args: string[]; env: Record<string, string> }> = {};
-        const allowedTools: string[] = [];
-        for (const [name, def] of Object.entries(raw as Record<string, AnyRecord>)) {
-          if (!def || typeof def !== 'object' || typeof def.command !== 'string' || !def.command.trim()) continue;
-          const args = Array.isArray(def.args) ? def.args.map(String) : [];
-          const envMap: Record<string, string> = {};
-          if (def.env && typeof def.env === 'object') {
-            for (const [k, v] of Object.entries(def.env as Record<string, unknown>)) {
-              if (v !== undefined && v !== null) envMap[k] = String(v);
-            }
-          }
-          acp.push({
-            name,
-            command: def.command,
-            args,
-            env: Object.entries(envMap).map(([k, v]) => ({ name: k, value: v })),
-          });
-          claude[name] = { type: 'stdio', command: def.command, args, env: envMap };
-          if (
-            (options.orchestratorAutoAllow === true && name === 'mintcli_orchestrator')
-            || (options.browserUseAutoAllow === true && name === 'mintcli-browser')
-          ) {
-            allowedTools.push(`mcp__${name}__*`);
-          }
+      // Set when mintcli restarted during this session's turn. The bridge is a
+      // service of its own and goes on generating meanwhile.
+      const interruptedAt = Date.parse(String(options.interruptedRunStartedAt ?? ''));
+      const resuming = Number.isFinite(interruptedAt);
+      const history = cid
+        ? await readConversation(cid, resuming ? BRIDGE_START_PATIENCE_MS : 0, controller.signal)
+        : { messages: [], revision: null };
+      if (resuming && finishedSince(history.messages, interruptedAt)) { done = true; return; }
+      let stream: ReadableStream<Uint8Array> | null = null;
+      if (history.active_turn?.status === 'running') {
+        // A turn this process did not start, or lost track of: follow it from
+        // here. A resumed run has nothing to add; any other message joins in.
+        runEntry.turnId = String(history.active_turn.id);
+        for (const row of history.messages as AnyRecord[]) {
+          if (row.role === 'assistant' && row.turnId === runEntry.turnId) turnAssistants.set(String(row.id), row);
         }
-        return acp.length > 0 ? { acp, claude, allowed_tools: allowedTools } : undefined;
-      })();
-      const payload = {
-        messages: [{ ...user, attachments: nativeAttachments }], message_snapshot: [...history.messages, user], conversation_id: cid,
-        history_revision: cid ? history.revision : undefined,
-        model: options.model || api?.model, model_label: options.model || api?.model,
-        cwd: options.cwd || options.projectPath, turn_id: turnId, continue_conversation: false,
-        ...(options.useClaudeAgy === true ? { use_claude_agy: true } : {}),
-        ...(options.useArmor === true || options.armor === true ? { use_armor: true } : {}),
-        ...(options.useTransam === true || options.transam === true ? { use_transam: true } : {}),
-        ...(options.useAgyFast === true || options.agyFast === true ? { use_agy_fast: true } : {}),
-        ...(extraMcpPayload ? { extra_mcp_servers: extraMcpPayload } : {}),
-        ...(api ? { api_connection: { base_url: relay?.baseUrl || api.baseUrl!.replace(/\/v1(?:beta)?$/, ''), api_key: relay?.apiKey || api.apiKey,
-          proxy_port: relay ? 0 : Number(api.env.MINTCLI_SELECTED_EGRESS_PORT || 0), chat_compat: Boolean(relay) } } : {}),
-      };
-      const response = api
-        ? await antigravityBridge.request('POST', '/api/chat', payload, controller.signal)
-        : await antigravityBridge.startChatForAccount(options.connectionId, payload, controller.signal);
-      if (!response.ok) { resolveReady(false); await json(response); return; }
-      if (!response.body) { resolveReady(false); throw new Error('agy 回复流为空'); }
-      // Older clients show an uncorrelated local echo until they refresh history.
-      if (user.id === options.clientMessageId) runEntry.sendUser(user);
+        if (!resuming && !await injectIntoTurn(appId, runEntry, command, options)) {
+          throw new AppError('这段聊天仍在生成，请等待完成后再发送', { code: 'AGY_BUSY', statusCode: 409 });
+        }
+      } else {
+        const attachments: AnyRecord[] = options.attachments || [];
+        const nativeAttachments = await uploadNativeAttachments(attachments);
+        const user = {
+          id: userMessageId(options.clientMessageId),
+          role: 'user',
+          content: command,
+          attachments,
+          timestamp: new Date().toISOString(),
+        };
+        if (api?.protocol === 'chat_completions') relay = await startApiRelay('antigravity', { ...api, model: options.model || api.model });
+        const extraMcpServers = extraMcpPayload(options);
+        const payload = {
+          messages: [{ ...user, attachments: nativeAttachments }], message_snapshot: [...history.messages, user], conversation_id: cid,
+          history_revision: cid ? history.revision : undefined,
+          model: options.model || api?.model, model_label: options.model || api?.model,
+          cwd: options.cwd || options.projectPath, turn_id: turnId, continue_conversation: false,
+          ...(options.useClaudeAgy === true ? { use_claude_agy: true } : {}),
+          ...(options.useArmor === true || options.armor === true ? { use_armor: true } : {}),
+          ...(options.useTransam === true || options.transam === true ? { use_transam: true } : {}),
+          ...(options.useAgyFast === true || options.agyFast === true ? { use_agy_fast: true } : {}),
+          ...(extraMcpServers ? { extra_mcp_servers: extraMcpServers } : {}),
+          ...(api ? { api_connection: { base_url: relay?.baseUrl || api.baseUrl!.replace(/\/v1(?:beta)?$/, ''), api_key: relay?.apiKey || api.apiKey,
+            proxy_port: relay ? 0 : Number(api.env.MINTCLI_SELECTED_EGRESS_PORT || 0), chat_compat: Boolean(relay) } } : {}),
+        };
+        const response = api
+          ? await antigravityBridge.request('POST', '/api/chat', payload, controller.signal)
+          : await antigravityBridge.startChatForAccount(options.connectionId, payload, controller.signal);
+        if (!response.ok) await json(response);
+        if (!response.body) throw new Error('agy 回复流为空');
+        // Older clients show an uncorrelated local echo until they refresh history.
+        if (user.id === options.clientMessageId) runEntry.sendUser(user);
+        stream = response.body;
+      }
+      runEntry.started = true;
       resolveReady(true);
       let pending = '', cursor = 0;
       const decoder = new TextDecoder();
@@ -646,16 +787,21 @@ const runtime: IProviderRuntime = {
           }
         } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
       };
-      await consume(response.body).catch(error => { if (controller.signal.aborted) throw error; });
+      if (stream) await consume(stream).catch(error => { if (controller.signal.aborted) throw error; });
       // Native tasks continue when a subscriber drops. Reattach without resending the prompt.
       for (let retry = 0; !done && !controller.signal.aborted && retry < 3; retry++) {
-        const replay = await antigravityBridge.request('GET', '/api/turns/' + turnId + '/events?cursor=' + cursor, undefined, controller.signal);
+        const replay = await antigravityBridge.request('GET', '/api/turns/' + runEntry.turnId + '/events?cursor=' + cursor, undefined, controller.signal);
         if (!replay.ok || !replay.body) break;
         await consume(replay.body).catch(error => { if (controller.signal.aborted) throw error; });
       }
       if (!done && !controller.signal.aborted) throw new Error('agy 连接中断；原生任务可能仍在生成，请刷新聊天同步结果');
     } catch (error) {
-      if (!controller.signal.aborted) { failed = true; throw error; }
+      if (!controller.signal.aborted) {
+        failed = true;
+        // The turn ends with the `complete` below, so nobody else can report this in the chat.
+        send(createNormalizedMessage({ provider, kind: 'error', sessionId: appId, content: error instanceof Error ? error.message : String(error) }));
+        throw error;
+      }
     } finally {
       resolveReady(false);
       if (!done) {
@@ -689,48 +835,12 @@ const runtime: IProviderRuntime = {
     if (!isReady || turn.controller.signal.aborted || running.get(sessionId) !== turn) {
       return false;
     }
-    const attachments: AnyRecord[] = Array.isArray(options.attachments) ? options.attachments : [];
-    let nativeAttachments: AnyRecord[] = [];
-    try {
-      nativeAttachments = await uploadNativeAttachments(attachments);
-    } catch {
-      return false;
-    }
-    if (turn.controller.signal.aborted || running.get(sessionId) !== turn) {
-      return false;
-    }
-    const user = {
-      id: userMessageId(options.clientMessageId),
-      role: 'user',
-      content: command,
-      attachments,
-      timestamp: new Date().toISOString(),
-    };
-    const response = await antigravityBridge.request(
-      'POST',
-      '/api/turns/' + turn.turnId + '/messages',
-      {
-        content: command,
-        attachments: nativeAttachments,
-        client_attachments: attachments,
-        message_id: user.id,
-      },
-      turn.controller.signal,
-    ).catch(() => null);
-    if (!response?.ok) return false;
-
-    if (user.id === options.clientMessageId) {
-      const result = readObjectRecord(await response.json().catch(() => null));
-      const timestamp = result?.timestamp;
-      turn.sendUser({
-        ...user,
-        timestamp: typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp)) ? timestamp : user.timestamp,
-      });
-    }
-    return true;
+    return injectIntoTurn(sessionId, turn, command, options);
   },
   async abort(sessionId) {
     const turn = running.get(sessionId); if (!turn) return false;
+    // The bridge refuses a turn that was stopped before it started.
+    if (!turn.started) turn.controller.abort();
     const response = await antigravityBridge.request('POST', '/api/turns/' + turn.turnId + '/stop');
     if (!response.ok) return false;
     turn.controller.abort(); return true;
@@ -748,7 +858,7 @@ export class AntigravityProvider implements IProvider {
   };
   readonly auth = {
     // Managed bridges use mintcli's own executable; legacy remote bridges expose no local version.
-    checkInstalled(): CliVersionProbe { const command = resolveManagedCli('antigravity'); return command ? probeCliVersion(command) : { installed: true, exitCode: null, version: null }; },
+    async checkInstalled(): Promise<CliVersionProbe> { const command = resolveManagedCli('antigravity'); return command ? probeCliVersion(command) : { installed: true, exitCode: null, version: null }; },
     async getStatus(): Promise<ProviderAuthStatus> { try { const api = connectionService.apiForAgent('antigravity'); if (api) return { provider, installedVersion: null, installed: true, authenticated: Boolean(api.apiKey), email: null, method: 'api-key' }; const data = await json(await antigravityBridge.request('GET', '/api/accounts')); const active = data.accounts?.find((item: AnyRecord) => item.active); return { provider, installedVersion: null, installed: true, authenticated: Boolean(active), email: active?.email || null, method: 'native' }; } catch { return { provider, installedVersion: null, installed: false, authenticated: false, email: null, method: null }; } } };
   readonly sessions = {
     normalizeMessage(raw: unknown, id: string | null) { return normalizeAgy(raw as AnyRecord, id); },

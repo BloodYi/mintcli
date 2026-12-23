@@ -3,6 +3,7 @@ import { getConnection, sessionsDb, scheduledMessagesDb, sessionDraftsDb } from 
 import type { QueuedSessionMessageRecord, ScheduledMessageRow } from '@/modules/database/index.js';
 import { announceScheduledMessagesChanged } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { idleCompactionService } from '@/modules/scheduled-messages/services/idle-compaction.service.js';
+import { restartContinuationService } from '@/modules/scheduled-messages/services/restart-continuation.service.js';
 import { chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import { readQueuedChatMessage } from '@/shared/utils.js';
@@ -17,6 +18,8 @@ import { readQueuedChatMessage } from '@/shared/utils.js';
 const POLL_INTERVAL_MS = 30_000;
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
+// The runtime the poll sends through; null while it is not running.
+let polledRuntime: ProviderRuntimeGateway | null = null;
 const MAX_SESSIONS = 4;
 const running = new Set<string>();
 // Only retry before a provider run has started. A new queue value starts a fresh allowance.
@@ -148,6 +151,19 @@ export async function dispatchQueuedMessages(runtime: ProviderRuntimeGateway): P
   return claimed;
 }
 
+/**
+ * Sends the messages queued behind a turn right after it, not at the next poll.
+ *
+ * Used by the server's turn-end hook, which runs while the gateway is still
+ * settling that turn; follow-ups the gateway holds itself go first.
+ */
+export function dispatchQueuedMessagesSoon(): void {
+  setImmediate(() => {
+    if (!polledRuntime) return;
+    dispatchQueuedMessages(polledRuntime).catch((error: unknown) => console.error('[ScheduledMessages]', error));
+  });
+}
+
 /** Records why a claimed message did not go, and shows it on its session's banner. */
 function recordFailure(row: ScheduledMessageRow, reason: string): void {
   scheduledMessagesDb.markFailed(row.id, reason);
@@ -250,11 +266,13 @@ export function initializeScheduledMessageDispatcher(runtime: ProviderRuntimeGat
       dispatchDueScheduledMessages,
       dispatchQueuedMessages,
       (rt: ProviderRuntimeGateway) => idleCompactionService.dispatchDueIdleCompactions(rt),
+      async () => restartContinuationService.noteActiveRuns(),
     ]) {
       void dispatch(runtime).catch((error: unknown) => console.error('[ScheduledMessages]', error));
     }
   };
 
+  polledRuntime = runtime;
   pollTimer = setInterval(poll, POLL_INTERVAL_MS);
   // Never keep the process alive just to poll for scheduled messages.
   pollTimer.unref?.();
@@ -267,6 +285,7 @@ export function closeScheduledMessageDispatcher(): void {
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
+    polledRuntime = null;
     unavailable.clear();
   }
 }

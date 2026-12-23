@@ -62,6 +62,9 @@ vi.mock('@/modules/code-editor/utils/editorToolbarPanel', () => ({
 }));
 
 const { default: EditorSidebar } = await import('@/modules/code-editor/EditorSidebar');
+// EditorSidebar loads the editor when it is first drawn. Loading that large module
+// graph here keeps its time out of the first test's wait, which a busy machine exceeded.
+await import('@/modules/code-editor/CodeEditor');
 
 const file: CodeEditorFile = { name: 'a.txt', path: '/repo/a.txt', projectId: 'p1' };
 
@@ -105,8 +108,7 @@ const renderSidebar = async (isMobile = false) => {
   containerWidth = 1400;
   toolbarPanels.length = 0;
   const view = render(sidebar(isMobile));
-  // First render now includes loading and transforming the editor's dynamic module graph.
-  const editor = await screen.findByTestId<HTMLTextAreaElement>('editor', {}, {timeout: 4000});
+  const editor = await screen.findByTestId<HTMLTextAreaElement>('editor');
   await waitFor(() => assert.equal(editor.value, 'hello'));
   return { ...view, editor };
 };

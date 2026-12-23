@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,10 +18,18 @@ function createFakeSocket() {
     readyState: number;
     frames: Array<Record<string, unknown>>;
     send: (data: string) => void;
+    receive: (frame: Record<string, unknown>) => Promise<void>;
   };
   socket.readyState = 1;
   socket.frames = [];
   socket.send = (data: string) => socket.frames.push(JSON.parse(data) as Record<string, unknown>);
+  // EventEmitter.emit discards the async handler's promise. Await it so slow
+  // transcript reads cannot race assertions or the fixture teardown.
+  socket.receive = async (frame) => {
+    const listeners = socket.listeners('message');
+    assert.equal(listeners.length, 1);
+    await listeners[0].call(socket, JSON.stringify(frame));
+  };
   return socket;
 }
 
@@ -104,6 +112,7 @@ async function withGateway(
           hasRuntime: () => true,
           run: async (runProvider: string, command: string, options: Record<string, unknown>) => {
             runs.push({ provider: runProvider, command, options });
+            socket.emit('run-started');
             if (holdRun) {
               await holdRun;
             }
@@ -129,18 +138,14 @@ async function withGateway(
   }
 }
 
-/** The handler is async and the socket listener does not await it. */
-const settle = () => new Promise((resolve) => { setTimeout(resolve, 30); });
-
 test('an edit resumes through the turn before the one being replaced', async () => {
   await withGateway('claude', async ({ socket, runs }) => {
-    socket.emit('message', JSON.stringify({
+    await socket.receive({
       type: 'chat.edit-send',
       sessionId: SESSION_ID,
       anchorId: 'e-u2',
       content: 'a better second prompt',
-    }));
-    await settle();
+    });
 
     assert.equal(runs.length, 1);
     assert.equal(runs[0].command, 'a better second prompt');
@@ -152,13 +157,12 @@ test('an edit resumes through the turn before the one being replaced', async () 
 
 test('editing the first prompt starts the conversation over', async () => {
   await withGateway('claude', async ({ socket, runs }) => {
-    socket.emit('message', JSON.stringify({
+    await socket.receive({
       type: 'chat.edit-send',
       sessionId: SESSION_ID,
       anchorId: 'e-u1',
       content: 'a better first prompt',
-    }));
-    await settle();
+    });
 
     assert.equal(runs.length, 1);
     assert.equal(runs[0].options.resumeAnchorId, undefined);
@@ -168,13 +172,12 @@ test('editing the first prompt starts the conversation over', async () => {
 
 test('every subscribed client is told to drop the superseded turns', async () => {
   await withGateway('claude', async ({ socket }) => {
-    socket.emit('message', JSON.stringify({
+    await socket.receive({
       type: 'chat.edit-send',
       sessionId: SESSION_ID,
       anchorId: 'e-u2',
       content: 'replacement',
-    }));
-    await settle();
+    });
 
     const truncation = socket.frames.find((frame) => frame.kind === 'history_truncated');
     assert.ok(truncation, 'a history_truncated frame is emitted');
@@ -187,12 +190,11 @@ test('every subscribed client is told to drop the superseded turns', async () =>
 
 test('an edit without an anchor is refused', async () => {
   await withGateway('claude', async ({ socket, runs }) => {
-    socket.emit('message', JSON.stringify({
+    await socket.receive({
       type: 'chat.edit-send',
       sessionId: SESSION_ID,
       content: 'no anchor',
-    }));
-    await settle();
+    });
 
     assert.equal(runs.length, 0);
     assert.equal(socket.frames.at(-1)?.code, 'ANCHOR_REQUIRED');
@@ -201,13 +203,12 @@ test('an edit without an anchor is refused', async () => {
 
 test('an anchor the transcript does not hold is refused', async () => {
   await withGateway('claude', async ({ socket, runs }) => {
-    socket.emit('message', JSON.stringify({
+    await socket.receive({
       type: 'chat.edit-send',
       sessionId: SESSION_ID,
       anchorId: 'not-in-transcript',
       content: 'replacement',
-    }));
-    await settle();
+    });
 
     assert.equal(runs.length, 0);
     assert.equal(socket.frames.at(-1)?.code, 'ANCHOR_NOT_FOUND');
@@ -216,13 +217,12 @@ test('an anchor the transcript does not hold is refused', async () => {
 
 test('a provider that cannot re-run from a point is refused rather than sending a new message', async () => {
   await withGateway('cursor', async ({ socket, runs }) => {
-    socket.emit('message', JSON.stringify({
+    await socket.receive({
       type: 'chat.edit-send',
       sessionId: SESSION_ID,
       anchorId: 'e-u2',
       content: 'replacement',
-    }));
-    await settle();
+    });
 
     assert.equal(runs.length, 0);
     assert.equal(socket.frames.at(-1)?.code, 'EDIT_NOT_SUPPORTED');
@@ -241,21 +241,21 @@ test('a refused send never rewinds the conversation', async () => {
     holdTheNextRun();
 
     try {
-      socket.emit('message', JSON.stringify({
+      const started = once(socket, 'run-started');
+      void socket.receive({
         type: 'chat.send',
         sessionId: SESSION_ID,
         content: 'a turn that is already running',
-      }));
-      await settle();
+      });
+      await started;
       assert.equal(runs.length, 1);
 
-      socket.emit('message', JSON.stringify({
+      await socket.receive({
         type: 'chat.edit-send',
         sessionId: SESSION_ID,
         anchorId: 'turn-b',
         content: 'an edit that arrives too late',
-      }));
-      await settle();
+      });
     } finally {
       sessionsService.rewindSessionForEdit = realRewind;
     }
@@ -281,13 +281,12 @@ test('a provider that has to branch to rewind is rewound before the run, not dur
     };
 
     try {
-      socket.emit('message', JSON.stringify({
+      await socket.receive({
         type: 'chat.edit-send',
         sessionId: SESSION_ID,
         anchorId: 'turn-b',
         content: 'a better second prompt',
-      }));
-      await settle();
+      });
     } finally {
       sessionsService.rewindSessionForEdit = realRewind;
     }
@@ -312,15 +311,12 @@ test('a provider that has to branch to rewind is rewound before the run, not dur
 test('Codex sends inherit saved Fast mode and explicit standard mode resets it', async () => {
   await withGateway('codex', async ({ socket, runs }) => {
     sessionsDb.setSessionFastMode(SESSION_ID, true);
-    socket.emit('message', JSON.stringify({ type: 'chat.send', sessionId: SESSION_ID, content: 'saved fast' }));
-    await settle();
+    await socket.receive({ type: 'chat.send', sessionId: SESSION_ID, content: 'saved fast' });
     assert.equal(runs[0]?.options.fastMode, true);
-    socket.emit('message', JSON.stringify({ type: 'chat.send', sessionId: SESSION_ID, content: 'standard', options: { fastMode: false } }));
-    await settle();
+    await socket.receive({ type: 'chat.send', sessionId: SESSION_ID, content: 'standard', options: { fastMode: false } });
     assert.equal(runs[1]?.options.fastMode, false);
     assert.equal(sessionsDb.getSessionById(SESSION_ID)?.fast_mode, 0);
-    socket.emit('message', JSON.stringify({ type: 'chat.send', sessionId: SESSION_ID, content: 'fast', options: { fastMode: true } }));
-    await settle();
+    await socket.receive({ type: 'chat.send', sessionId: SESSION_ID, content: 'fast', options: { fastMode: true } });
     assert.equal(runs[2]?.options.fastMode, true);
     assert.equal(sessionsDb.getSessionById(SESSION_ID)?.fast_mode, 1);
   }, CODEX_TRANSCRIPT_ROWS);

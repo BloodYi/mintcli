@@ -6,6 +6,7 @@ import { secretRequestsService } from '@/modules/secrets/index.js';
 import {
   chatRunRegistry,
   connectedClients,
+  lastTurnSettings,
   queueOrRunDetachedChatTurn,
   WS_OPEN_STATE,
 } from '@/modules/websocket/index.js';
@@ -69,6 +70,7 @@ const initializedDbs = new WeakSet<Database.Database>();
 const memoryRuns = new Map<string, InterruptedRunRecord>();
 let memoryConfig: RestartContinuationConfig = { ...DEFAULT_RESTART_CONTINUATION_CONFIG };
 let startupTimer: ReturnType<typeof setTimeout> | null = null;
+let shuttingDown = false;
 
 function shouldUseMemoryOnly(): boolean {
   const isNodeTest =
@@ -190,6 +192,33 @@ function getRecord(sessionId: string): InterruptedRunRecord | null {
   return row ? rowToRecord(row) : null;
 }
 
+function listRunningRecords(): InterruptedRunRecord[] {
+  const db = openDb();
+  if (!db) {
+    return Array.from(memoryRuns.values()).filter((item) => item.status === 'running');
+  }
+  const rows = db
+    .prepare(`SELECT * FROM interrupted_runs WHERE status = 'running' ORDER BY updated_at DESC`)
+    .all() as InterruptedRunRow[];
+  return rows.map(rowToRecord);
+}
+
+/** The turn that carries on `record`'s run: the same settings, and the run's start for runtimes that outlive mintcli. */
+function continueRun(record: InterruptedRunRecord) {
+  return queueOrRunDetachedChatTurn(
+    {
+      sessionId: record.sessionId,
+      userId: record.userId ?? 1,
+      content: buildRestartContinuationPrompt(record.lastCommandPreview),
+      options: {
+        ...lastTurnSettings(record.sessionId, { permissions: true }),
+        interruptedRunStartedAt: record.startedAt,
+      },
+    },
+    { runtime: providerRuntimeService },
+  );
+}
+
 function broadcastEvent(record: InterruptedRunRecord): void {
   const payload = JSON.stringify({
     kind: 'restart_continuation_updated',
@@ -228,13 +257,9 @@ export function evaluateRestartContinuationCandidate(
     isArchived?: boolean;
     isSnoozed?: boolean;
     hasPendingSecret?: boolean;
-    isAlreadyRunning?: boolean;
   } = {},
 ): { eligible: boolean; reason?: string } {
   const nowMs = context.nowMs ?? Date.now();
-  if (context.isAlreadyRunning) {
-    return { eligible: false, reason: 'Session is already running.' };
-  }
   if (context.isArchived) {
     return { eligible: false, reason: 'Session is archived.' };
   }
@@ -295,6 +320,9 @@ export const restartContinuationService = {
     if (!input.sessionId) return;
     const now = new Date().toISOString();
     const existing = getRecord(input.sessionId);
+    // A continuation stays the run it carries on: a second restart must find
+    // the user's request and the time it started, not the restart notice.
+    const continued = existing?.status === 'resumed' ? existing : null;
     const config = this.getConfig();
     const withinWindow = existing?.lastResumeAt
       ? (Date.now() - Date.parse(existing.lastResumeAt)) <= config.windowMinutes * 60_000
@@ -304,19 +332,24 @@ export const restartContinuationService = {
       provider: input.provider,
       userId: input.userId,
       projectPath: input.projectPath ?? existing?.projectPath ?? null,
-      lastCommandPreview: (input.command || existing?.lastCommandPreview || '').trim().slice(0, 320),
+      lastCommandPreview: (continued?.lastCommandPreview || input.command || existing?.lastCommandPreview || '').trim().slice(0, 320),
       status: 'running',
       autoResumeCount: withinWindow ? (existing?.autoResumeCount ?? 0) : 0,
       lastResumeAt: withinWindow ? (existing?.lastResumeAt ?? null) : null,
       reason: null,
-      startedAt: now,
+      startedAt: continued?.startedAt ?? now,
       updatedAt: now,
     };
     upsertRecord(record);
   },
 
+  /**
+   * Records that a session's turn is over. Ignored while the session's next
+   * turn is already going, and once the server is stopping: systemd stops the
+   * agent processes along with it, which looks like a turn ending.
+   */
   recordRunEnd(sessionId: string, aborted = false): void {
-    if (!sessionId) return;
+    if (shuttingDown || chatRunRegistry.isProcessing(sessionId)) return;
     const existing = getRecord(sessionId);
     if (!existing) return;
     upsertRecord({
@@ -325,6 +358,33 @@ export const restartContinuationService = {
       reason: aborted ? 'Stopped by user.' : null,
       updatedAt: new Date().toISOString(),
     });
+  },
+
+  /** Records the user's stop at once, so a turn that is slow to end does not come back after a restart. */
+  recordUserStop(sessionId: string): void {
+    const existing = getRecord(sessionId);
+    if (!existing) return;
+    upsertRecord({
+      ...existing,
+      status: 'aborted',
+      reason: 'Stopped by user.',
+      updatedAt: new Date().toISOString(),
+    });
+  },
+
+  /**
+   * Notes which turns are still going. Called with every poll and at shutdown,
+   * so the age limit counts from when a turn was cut off, not from when it
+   * started. A finished turn whose process stays up for background work is not
+   * cut off by a restart. A row without a run was left by the last shutdown.
+   */
+  noteActiveRuns(): void {
+    for (const record of listRunningRecords()) {
+      const run = chatRunRegistry.getRun(record.sessionId);
+      if (run) {
+        upsertRecord({ ...record, status: run.status, updatedAt: new Date().toISOString() });
+      }
+    }
   },
 
   listRecent(limit = 25): InterruptedRunRecord[] {
@@ -385,15 +445,7 @@ export const restartContinuationService = {
     upsertRecord(record);
     broadcastEvent(record);
 
-    await queueOrRunDetachedChatTurn(
-      {
-        sessionId,
-        userId: record.userId ?? 1,
-        content: buildRestartContinuationPrompt(record.lastCommandPreview),
-        options: {},
-      },
-      { runtime: providerRuntimeService },
-    );
+    await continueRun(record);
     return record;
   },
 
@@ -403,10 +455,10 @@ export const restartContinuationService = {
     skipped: Array<{ sessionId: string; reason: string }>;
   }> {
     const config = this.getConfig();
-    const db = openDb();
-    const candidates: InterruptedRunRecord[] = db
-      ? (db.prepare(`SELECT * FROM interrupted_runs WHERE status = 'running' ORDER BY updated_at DESC`).all() as InterruptedRunRow[]).map(rowToRecord)
-      : Array.from(memoryRuns.values()).filter((item) => item.status === 'running');
+    // A turn that began since this start was not cut off by it. Its record has to
+    // stay, or the turn would not be continued after the next restart.
+    const candidates = listRunningRecords()
+      .filter(({ sessionId }) => !chatRunRegistry.isProcessing(sessionId));
 
     const resumed: string[] = [];
     const skipped: Array<{ sessionId: string; reason: string }> = [];
@@ -418,7 +470,6 @@ export const restartContinuationService = {
         ? Boolean(usageLimitRecoveryService.getSessionRecoveryState(candidate.userId, candidate.sessionId).snooze)
         : false;
       const hasPendingSecret = secretRequestsService.listPendingForSession(candidate.sessionId).length > 0;
-      const isAlreadyRunning = chatRunRegistry.isProcessing(candidate.sessionId);
 
       if (!config.enabled) {
         const marked: InterruptedRunRecord = {
@@ -437,7 +488,6 @@ export const restartContinuationService = {
         isArchived,
         isSnoozed,
         hasPendingSecret,
-        isAlreadyRunning,
       });
 
       if (!evaluation.eligible) {
@@ -467,15 +517,7 @@ export const restartContinuationService = {
       resumed.push(candidate.sessionId);
 
       try {
-        await queueOrRunDetachedChatTurn(
-          {
-            sessionId: candidate.sessionId,
-            userId: candidate.userId ?? 1,
-            content: buildRestartContinuationPrompt(candidate.lastCommandPreview),
-            options: {},
-          },
-          { runtime: providerRuntimeService },
-        );
+        await continueRun(updated);
       } catch (error) {
         const failed: InterruptedRunRecord = {
           ...updated,
@@ -511,10 +553,17 @@ export const restartContinuationService = {
       clearTimeout(startupTimer);
       startupTimer = null;
     }
+    try {
+      this.noteActiveRuns();
+    } catch (error) {
+      console.warn('[RestartContinuation] Could not note the active runs:', error);
+    }
+    shuttingDown = true;
   },
 
   resetForTests(): void {
     this.close();
+    shuttingDown = false;
     memoryRuns.clear();
     memoryConfig = { ...DEFAULT_RESTART_CONTINUATION_CONFIG };
   },

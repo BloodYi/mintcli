@@ -659,7 +659,7 @@ export const webhooksService = {
 
     const sessionId = crypto.randomUUID();
     try {
-      sessionsDb.createSession(
+      sessionsDb.createAppSession(
         sessionId,
         webhook.provider,
         targetPath,

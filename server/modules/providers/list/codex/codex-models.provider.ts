@@ -8,8 +8,8 @@ import { readObjectRecord, readOptionalString } from '@/shared/utils.js';
 
 /** Provider registry adapter uses the selected account's live catalog; fixed and stale cached catalogs are not availability evidence. */
 export class CodexProviderModels implements IProviderModels {
-  async getSupportedModels(): Promise<ProviderModelsDefinition> {
-    return getCodexModelCatalog();
+  async getSupportedModels(maxAgeMs?: number): Promise<ProviderModelsDefinition> {
+    return getCodexModelCatalog(undefined, maxAgeMs);
   }
   async getCurrentActiveModel(): Promise<ProviderCurrentActiveModel> {
     const item = resolveCodexConnection();

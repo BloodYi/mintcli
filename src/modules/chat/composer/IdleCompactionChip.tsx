@@ -62,7 +62,7 @@ export default function IdleCompactionChip({
     };
 
     void fetchHint();
-    const timer = window.setInterval(() => void fetchHint(), 60_000);
+    const timer = window.setInterval(() => { if (!document.hidden) void fetchHint(); }, 60_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

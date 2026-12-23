@@ -33,7 +33,7 @@ export class ClaudeProviderAuth implements IProviderAuth {
    * Checks whether the Claude Code CLI that chats run is available on this
    * host, and which version it is.
    */
-  checkInstalled(): CliVersionProbe {
+  async checkInstalled(): Promise<CliVersionProbe> {
     const cliPath = resolveClaudeCodeExecutablePath(process.env.CLAUDE_CLI_PATH);
     if (!cliPath) {
       // Windows with no resolvable CLI: the SDK falls back to the binary it
@@ -47,7 +47,7 @@ export class ClaudeProviderAuth implements IProviderAuth {
    * Returns Claude installation and credential status using Claude Code's auth priority.
    */
   async getStatus(): Promise<ProviderAuthStatus> {
-    const { installed, version: installedVersion } = this.checkInstalled();
+    const { installed, version: installedVersion } = await this.checkInstalled();
 
     if (!installed) {
       return {

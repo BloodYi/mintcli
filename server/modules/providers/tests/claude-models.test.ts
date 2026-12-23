@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
+import { claudeAccounts } from '@/modules/claude-accounts/index.js';
+import { connectionService } from '@/modules/codex-connections/index.js';
 import {
   buildClaudeModelsDefinition,
   CLAUDE_PREDEFINED_MODELS,
+  ClaudeProviderModels,
   extractClaudeEventModel,
 } from '@/modules/providers/list/claude/claude-models.provider.js';
 
@@ -142,6 +148,46 @@ test('CLAUDE_PREDEFINED_MODELS excludes removed aliases and includes current mod
     assert.ok(!values.includes(removed), `expected ${removed} to be removed`);
   }
   assert.equal(CLAUDE_PREDEFINED_MODELS.OPTIONS.find((item) => item.value === 'fable')?.label, 'Fable 5.2');
-  assert.equal(CLAUDE_PREDEFINED_MODELS.OPTIONS.find((item) => item.value === 'opus')?.label, 'Opus 5.5');
+  assert.equal(CLAUDE_PREDEFINED_MODELS.OPTIONS.find((item) => item.value === 'opus')?.label, 'Opus 5.6');
   assert.ok(CLAUDE_PREDEFINED_MODELS.OPTIONS.find((item) => item.value === 'haiku')?.effort?.values.length);
+});
+
+test('reading the model list sends no message, and a turn reuses the last list', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-model-list-'));
+  const received = path.join(root, 'received.jsonl');
+  // Stands in for the CLI: notes every line it gets and answers `initialize`.
+  const cli = path.join(root, 'cli.mjs');
+  fs.writeFileSync(cli, `import fs from 'node:fs'; import readline from 'node:readline';
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  fs.appendFileSync(${JSON.stringify(received)}, line + '\\n');
+  const message = JSON.parse(line);
+  if (message.type === 'control_request') process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id,
+    response: { commands: [], agents: [], output_style: 'default', available_output_styles: [], models: [{ value: 'opus', displayName: 'Live Opus', description: '' }], account: {} } } }) + '\\n');
+}).on('close', () => process.exit(0));
+`);
+  const lines = () => fs.readFileSync(received, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { type: string });
+  const previous = { NODE_ENV: process.env.NODE_ENV, CLAUDE_CLI_PATH: process.env.CLAUDE_CLI_PATH };
+  t.mock.method(connectionService, 'apiForAgent', () => null);
+  t.mock.method(claudeAccounts, 'list', () => ({ activeId: 'account-1', accounts: [{ id: 'account-1', authorized: true }] }));
+  t.mock.method(claudeAccounts, 'env', () => ({ PATH: process.env.PATH, HOME: root, CLAUDE_CONFIG_DIR: root }));
+  process.env.NODE_ENV = 'production';
+  process.env.CLAUDE_CLI_PATH = cli;
+  try {
+    const models = new ClaudeProviderModels();
+    assert.equal((await models.getSupportedModels()).OPTIONS[0].label, 'Live Opus');
+    assert.deepEqual(lines().map((line) => line.type), ['control_request']);
+
+    // Six minutes on, a turn still works with that list; a picker reads it again.
+    const later = Date.now() + 6 * 60_000;
+    t.mock.method(Date, 'now', () => later);
+    await models.getSupportedModels(60 * 60_000);
+    assert.equal(lines().length, 1);
+    await models.getSupportedModels();
+    assert.equal(lines().length, 2);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

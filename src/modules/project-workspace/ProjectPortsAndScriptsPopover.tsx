@@ -266,14 +266,14 @@ export default function ProjectPortsAndScriptsPopover({
         title="本地运行端口扫描与项目脚本 (.mintcli.json / t3.json)"
         aria-label="端口与项目脚本"
         aria-expanded={open}
-        className={`relative flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors ${
+        className={`relative flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-xs transition-colors ${
           open
             ? 'border-primary/40 bg-primary/10 text-primary'
             : 'border-border/60 bg-background/80 text-muted-foreground hover:bg-accent hover:text-foreground'
         }`}
       >
         <Radio className={`h-3.5 w-3.5 ${matchedPortsCount > 0 ? 'text-emerald-500' : ''}`} />
-        <span className="hidden xl:inline text-[11px]">端口/脚本</span>
+        <span className="workspace-header-label hidden xl:inline text-[11px]">端口/脚本</span>
         {matchedPortsCount > 0 && (
           <span className="rounded-full bg-emerald-500 px-1.5 text-[10px] font-semibold text-white">
             {matchedPortsCount}

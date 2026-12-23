@@ -109,15 +109,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
     resetChatDrafts();
   }, []);
 
-  // Preferences live in auth.db, so they can only be fetched once there is a
-  // user to fetch them for. Until this resolves, every reader falls back to the
-  // localStorage mirror of the last known server state.
+  // Drafts live in auth.db, so they can only be fetched once there is a user to
+  // fetch them for. The composer shows the localStorage mirror until they are in.
   const userKey = user ? String(user.id ?? user.username) : null;
   useEffect(() => {
     if (!userKey) {
       return;
     }
-    void hydrateUserPreferences();
     void hydrateChatDrafts(userKey);
   }, [userKey]);
 
@@ -136,6 +134,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setHasCompletedOnboarding(true);
     }
   }, []);
+
+  // What the workspace needs to know about a user before it is shown. The chat
+  // reads the chosen engine once, as it mounts, and an opened session writes its
+  // own back: with this device's copy of the settings, a new chat could go to
+  // another engine than the one chosen elsewhere. A failed read keeps that copy.
+  const loadUserState = useCallback(async () => {
+    await Promise.all([checkOnboardingStatus(), hydrateUserPreferences()]);
+  }, [checkOnboardingStatus]);
 
   const refreshOnboardingStatus = useCallback(async () => {
     await checkOnboardingStatus();
@@ -232,27 +238,27 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
 
       setUser(userPayload.user);
-      await checkOnboardingStatus();
+      await loadUserState();
     } catch (caughtError) {
       console.error('[Auth] Auth status check failed:', caughtError);
       setError(tRef.current(AUTH_ERROR_MESSAGES.authStatusCheckFailed));
     } finally {
       setIsLoading(false);
     }
-  }, [checkOnboardingStatus, clearSession]);
+  }, [clearSession, loadUserState]);
 
   useEffect(() => {
     if (IS_PLATFORM) {
       setUser({ username: 'platform-user' });
       setNeedsSetup(false);
-      void checkOnboardingStatus().finally(() => {
+      void loadUserState().finally(() => {
         setIsLoading(false);
       });
       return;
     }
 
     void checkAuthStatus();
-  }, [checkAuthStatus, checkOnboardingStatus]);
+  }, [checkAuthStatus, loadUserState]);
 
   useEffect(() => {
     if (IS_PLATFORM || !token || !user) {
@@ -292,14 +298,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
   // onboarding status is settled before the user is published; otherwise a
   // user who still has to onboard would see the workspace mount for a whole
   // round trip before Onboarding replaced it. The token is stored first
-  // because that request reads it from storage.
+  // because these requests read it from storage.
   const publishSession = useCallback(async (nextUser: AuthUser, nextToken: string) => {
     persistToken(nextToken);
-    await checkOnboardingStatus();
+    await loadUserState();
     setUser(nextUser);
     setToken(nextToken);
     setNeedsSetup(false);
-  }, [checkOnboardingStatus]);
+  }, [loadUserState]);
 
   const login = useCallback<AuthContextValue['login']>(
     async (username, password) => {

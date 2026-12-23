@@ -1,6 +1,6 @@
 import { connectionService } from '@/modules/codex-connections/index.js';
 import { appConfigDb, sessionsDb } from '@/modules/database/index.js';
-import { chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
+import { chatRunRegistry, lastTurnSettings, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
 import { usageLimitRecoveryService } from './usage-limit-recovery.service.js';
 
@@ -331,11 +331,7 @@ export const idleCompactionService = {
             sessionId,
             userId: observation.userId,
             content: '/compact',
-            options: {
-              ...(session.model ? { model: session.model } : {}),
-              ...(session.effort ? { effort: session.effort } : {}),
-              idleCompaction: true,
-            },
+            options: { ...lastTurnSettings(sessionId, { permissions: false }), idleCompaction: true },
             interruptActiveRun: false,
           },
           { runtime },

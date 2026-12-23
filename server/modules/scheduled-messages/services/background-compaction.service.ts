@@ -5,6 +5,7 @@ import { providerRuntimeService, sessionsService } from '@/modules/providers/ind
 import { textGenerationService } from '@/modules/text-generation/index.js';
 import {
   connectedClients,
+  lastTurnSettings,
   queueOrRunDetachedChatTurn,
   WS_OPEN_STATE,
 } from '@/modules/websocket/index.js';
@@ -62,6 +63,10 @@ CREATE TABLE IF NOT EXISTS background_compactions (
 const initializedDbs = new WeakSet<Database.Database>();
 const memoryCompactions = new Map<string, BackgroundCompactionRecord>();
 const inFlightSessions = new Set<string>();
+/** How full each running turn last reported its context to be; null for a turn that compacts it. */
+const contextUse = new Map<string, { provider: LLMProvider; used: number; total: number; percent: number } | null>();
+/** Sessions that went on after their summary was written. */
+const outdatedSummaries = new Set<string>();
 let memoryConfig: BackgroundCompactionConfig = { ...DEFAULT_BACKGROUND_COMPACTION_CONFIG };
 
 function shouldUseMemoryOnly(): boolean {
@@ -161,6 +166,11 @@ function readRecord(sessionId: string): BackgroundCompactionRecord | null {
     .prepare('SELECT * FROM background_compactions WHERE session_id = ?')
     .get(sessionId) as Row | undefined;
   return row ? rowToRecord(row) : null;
+}
+
+function deleteRecord(sessionId: string): void {
+  memoryCompactions.delete(sessionId);
+  openDb()?.prepare('DELETE FROM background_compactions WHERE session_id = ?').run(sessionId);
 }
 
 function normalizeConfig(raw: unknown): BackgroundCompactionConfig {
@@ -272,32 +282,69 @@ export const backgroundCompactionService = {
   },
 
   getSessionState(sessionId: string): BackgroundCompactionRecord | null {
-    return readRecord(sessionId);
+    const record = readRecord(sessionId);
+    if (record?.status === 'preparing' && !inFlightSessions.has(sessionId)) {
+      // The server stopped while it was preparing this one.
+      return { ...record, status: record.summary ? 'ready' : 'failed' };
+    }
+    return record;
   },
 
+  /** Called by the app's turn hooks when a turn begins, to tell a turn that compacts the context from the others. */
+  observeTurnStart(sessionId: string, command: string): void {
+    if (/^\/compact(?:\s|$)/i.test(command.trim())) {
+      contextUse.set(sessionId, null);
+    } else {
+      contextUse.delete(sessionId);
+    }
+  },
+
+  /** Called by the app's turn hooks for every context report of a running turn; `observeTurnEnd` acts on the last one. */
   observeTokenBudget(
     sessionId: string,
     provider: LLMProvider,
     tokenBudget: Record<string, unknown>,
   ): void {
+    if (contextUse.get(sessionId) !== null) {
+      contextUse.set(sessionId, { provider, ...extractTokenUsageFromBudget(tokenBudget) });
+    }
+  },
+
+  /**
+   * Called by the app's turn hooks when a turn ends. A full context gets a
+   * summary now rather than during the turn, so that it covers the whole turn
+   * and a long one does not cost a model call every few minutes. A context that
+   * is no longer full (it was compacted) loses the summary it had.
+   */
+  observeTurnEnd(sessionId: string): void {
+    const use = contextUse.get(sessionId);
+    contextUse.delete(sessionId);
+    if (use === undefined) return;
+
     const config = this.getConfig();
-    if (!config.enabled || !sessionId) return;
-    const { used, total, percent } = extractTokenUsageFromBudget(tokenBudget);
-    if (percent < config.thresholdPercent || used < config.minTokens) {
+    const existing = readRecord(sessionId);
+    if (!use || use.percent < config.thresholdPercent || use.used < config.minTokens) {
+      if (existing) {
+        deleteRecord(sessionId);
+        outdatedSummaries.delete(sessionId);
+        broadcastUpdated(null, sessionId);
+      }
       return;
     }
-    if (inFlightSessions.has(sessionId)) return;
+    if (!config.enabled) return;
 
-    const existing = readRecord(sessionId);
-    if (existing && (existing.status === 'preparing' || existing.status === 'ready')) {
-      const updatedMs = Date.parse(existing.updatedAt);
-      if (Number.isFinite(updatedMs) && (Date.now() - updatedMs) < config.cooldownMinutes * 60_000) {
-        return;
-      }
+    const isRecent = existing && existing.status !== 'failed'
+      && Date.now() - Date.parse(existing.updatedAt) < config.cooldownMinutes * 60_000;
+    if (isRecent || inFlightSessions.has(sessionId)) {
+      outdatedSummaries.add(sessionId);
+      return;
     }
-
-    void this.prepareForSession(sessionId, { provider, tokenUsed: used, tokenTotal: total, tokenPercent: percent })
-      .catch(() => undefined);
+    void this.prepareForSession(sessionId, {
+      provider: use.provider,
+      tokenUsed: use.used,
+      tokenTotal: use.total,
+      tokenPercent: use.percent,
+    }).catch(() => undefined);
   },
 
   async prepareForSession(
@@ -308,6 +355,7 @@ export const backgroundCompactionService = {
       throw new AppError('sessionId is required.', { code: 'SESSION_ID_REQUIRED', statusCode: 400 });
     }
     inFlightSessions.add(sessionId);
+    outdatedSummaries.delete(sessionId);
     const now = new Date().toISOString();
     const existing = readRecord(sessionId);
     const provider = telemetry?.provider ?? existing?.provider ?? 'claude';
@@ -385,22 +433,25 @@ export const backgroundCompactionService = {
 
   async applyForSession(sessionId: string, userId: number): Promise<BackgroundCompactionRecord> {
     let record = readRecord(sessionId);
-    if (!record || !record.summary) {
+    if (!record || !record.summary || outdatedSummaries.has(sessionId)) {
       record = await this.prepareForSession(sessionId);
     }
     const command = record.provider === 'claude'
       ? `/compact Preserve the following pre-computed engineering summary:\n\n${record.summary.slice(0, 3000)}`
       : `Compact context checkpoint (use this summary as the authoritative state and acknowledge briefly):\n\n${record.summary.slice(0, 3500)}`;
 
-    await queueOrRunDetachedChatTurn(
+    const outcome = await queueOrRunDetachedChatTurn(
       {
         sessionId,
         userId,
         content: command,
-        options: {},
+        options: lastTurnSettings(sessionId, { permissions: false }),
       },
       { runtime: providerRuntimeService },
     );
+    if (outcome.error) {
+      throw new AppError(outcome.error, { code: 'COMPACTION_NOT_STARTED', statusCode: 409 });
+    }
 
     const applied: BackgroundCompactionRecord = {
       ...record,
@@ -414,6 +465,8 @@ export const backgroundCompactionService = {
 
   resetForTests(): void {
     inFlightSessions.clear();
+    contextUse.clear();
+    outdatedSummaries.clear();
     memoryCompactions.clear();
     memoryConfig = { ...DEFAULT_BACKGROUND_COMPACTION_CONFIG };
   },

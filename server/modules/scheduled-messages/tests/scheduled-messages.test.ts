@@ -5,7 +5,13 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { closeConnection, initializeDatabase, scheduledMessagesDb, sessionDraftsDb, sessionsDb, userDb } from '@/modules/database/index.js';
-import { dispatchDueScheduledMessages, dispatchQueuedMessages } from '@/modules/scheduled-messages/services/scheduled-message-dispatcher.service.js';
+import {
+  closeScheduledMessageDispatcher,
+  dispatchDueScheduledMessages,
+  dispatchQueuedMessages,
+  dispatchQueuedMessagesSoon,
+  initializeScheduledMessageDispatcher,
+} from '@/modules/scheduled-messages/services/scheduled-message-dispatcher.service.js';
 import { scheduledMessagesService } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { chatRunRegistry, connectedClients } from '@/modules/websocket/index.js';
 
@@ -98,6 +104,33 @@ test('a message due in the past is sent on the next pass, not skipped', async ()
     assert.equal(runs.length, 1);
     assert.equal(runs[0].command, 'run the nightly checks');
     assert.equal(scheduledMessagesDb.listForSession(userId, SESSION_ID)[0].status, 'sent');
+  });
+});
+
+test('a message queued behind a turn goes when that turn ends, not at the next poll', async () => {
+  await withIsolatedDatabase(async (userId) => {
+    const runs: RunCall[] = [];
+    let backgroundWork = true;
+    const settle = () => new Promise((resolve) => { setTimeout(resolve, 30); });
+    initializeScheduledMessageDispatcher(createRuntime(runs, 'ok', [], () => backgroundWork));
+    try {
+      sessionDraftsDb.appendQueuedMessage(userId, SESSION_ID, { content: 'then deploy', attachments: [] });
+      dispatchQueuedMessagesSoon();
+      await settle();
+      assert.equal(runs.length, 0, 'the background work is still going');
+
+      backgroundWork = false;
+      dispatchQueuedMessagesSoon();
+      await settle();
+      assert.deepEqual(runs.map((run) => run.command), ['then deploy']);
+    } finally {
+      closeScheduledMessageDispatcher();
+    }
+
+    sessionDraftsDb.appendQueuedMessage(userId, SESSION_ID, { content: 'too late', attachments: [] });
+    dispatchQueuedMessagesSoon();
+    await settle();
+    assert.equal(runs.length, 1, 'nothing is sent while the server shuts down');
   });
 });
 

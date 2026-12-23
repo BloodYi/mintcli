@@ -341,6 +341,32 @@ it('retires the Codex echo on session re-entry when the client clock runs ahead'
   assert.deepEqual(result.current.getSessionSlot('session-1')?.realtimeMessages, []);
 });
 
+it('shows a prompt the server sent once, whether the page was open before or after it was saved', async () => {
+  const { result } = await loadedStore();
+  // A scheduled message, echoed by the gateway with the server's clock. The
+  // same words were already sent a few seconds earlier.
+  const echo = {
+    ...row('6', 'second prompt', 'new'),
+    id: 'local_scheduled', provider: 'codex' as const, transcriptAnchorId: undefined, seq: 2,
+  };
+  const saved = { ...row('7', 'second prompt', 'codex-turn'), provider: 'codex' as const };
+  const partial = { ...row('8', 'working on it'), provider: 'codex' as const };
+  const messages = [...HISTORY, saved, partial];
+
+  act(() => result.current.appendRealtime('session-1', echo));
+  assert.deepEqual(result.current.getMessages('session-1').map(m => m.id), [...HISTORY, echo].map(m => m.id));
+
+  sessionMessages.mockResolvedValueOnce(Response.json({
+    data: { messages, total: messages.length, hasMore: false },
+  }));
+  await act(async () => { await result.current.refreshLatestFromServer('session-1'); });
+  assert.deepEqual(result.current.getMessages('session-1').map(m => m.id), messages.map(m => m.id));
+
+  // A page opened now loads that history first, and then replays the turn from its start.
+  act(() => result.current.appendRealtime('session-1', echo));
+  assert.deepEqual(result.current.getMessages('session-1').map(m => m.id), messages.map(m => m.id));
+});
+
 it('keeps partial replies separate through navigation and background completion', async () => {
   const { result } = await loadedStore();
   const store = result.current;
@@ -410,4 +436,37 @@ it('keeps a slow-clock send and its stream after history through stale and fresh
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('shows the steps of a finished Codex turn once, and keeps what the transcript does not have yet', async () => {
+  const { result } = await loadedStore();
+  const codex = (message: Partial<NormalizedMessage> & { id: string }, second: number): NormalizedMessage => ({
+    provider: 'codex', sessionId: 'session-1', timestamp: `2026-01-01T00:00:0${second}.000Z`, ...message,
+  } as NormalizedMessage);
+  // Codex names its live steps itself; the transcript knows them by call id.
+  const live = [
+    codex({ id: 'run:item_0', kind: 'thinking', content: 'Looking' }, 6),
+    codex({ id: 'run:item_1', kind: 'tool_use', toolName: 'Bash', toolId: 'run:item_1', toolInput: { command: 'ls' } }, 6),
+    codex({ id: 'run:item_1_result', kind: 'tool_result', toolId: 'run:item_1', content: 'a.ts' }, 6),
+    codex({ id: 'run:item_2', kind: 'text', role: 'assistant', content: 'One file.' }, 7),
+    codex({ id: 'run:item_3', kind: 'tool_use', toolName: 'Bash', toolId: 'run:item_3', toolInput: { command: 'wc a.ts' } }, 8),
+    codex({ id: 'failed', kind: 'error', content: 'Quota used up' }, 9),
+  ];
+  const prompt = codex({ id: 'saved-0', kind: 'text', role: 'user', content: 'Which files?' }, 5);
+  const saved = [
+    prompt,
+    codex({ id: 'saved-1', kind: 'thinking', content: 'Looking' }, 6),
+    codex({ id: 'saved-2', kind: 'tool_use', toolName: 'Bash', toolId: 'call-1', toolInput: '{"command":"ls"}' }, 6),
+    codex({ id: 'saved-3', kind: 'text', role: 'assistant', content: 'One file.' }, 7),
+  ];
+  act(() => { for (const message of [prompt, ...live]) result.current.appendRealtime('session-1', message); });
+
+  sessionMessages.mockResolvedValueOnce(Response.json({
+    data: { messages: [...HISTORY, ...saved], total: HISTORY.length + saved.length, hasMore: false },
+  }));
+  await act(async () => { await result.current.refreshLatestFromServer('session-1'); });
+  assert.deepEqual(
+    result.current.getMessages('session-1').slice(HISTORY.length).map((message) => message.id),
+    ['saved-0', 'saved-1', 'saved-2', 'saved-3', 'run:item_3', 'failed'],
+  );
 });

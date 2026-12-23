@@ -610,3 +610,48 @@ test('Codex history restores user prompts from typed item_completed rows', { con
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('Codex history rows keep their ids while the transcript grows', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'codex-row-ids-'));
+  const workspacePath = path.join(tempRoot, 'workspace');
+  await mkdir(workspacePath, { recursive: true });
+  const restoreHomeDir = patchHomeDir(tempRoot);
+
+  try {
+    const providerSessionId = 'codex-row-ids-1';
+    const transcriptPath = await writeCodexTranscript(tempRoot, providerSessionId, workspacePath);
+    const line = (second: number, type: string, payload: Record<string, unknown>) =>
+      JSON.stringify({ timestamp: `2026-07-07T10:00:0${second}.000Z`, type, payload });
+    const reply = (second: number, text: string) =>
+      line(second, 'response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] });
+    const firstTurn = [
+      line(0, 'session_meta', { id: providerSessionId, cwd: workspacePath }),
+      line(1, 'event_msg', { type: 'user_message', message: 'go on' }),
+      line(2, 'response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'call-1', input: 'await tools.exec_command({"cmd":"npm test"});' }),
+      line(3, 'response_item', { type: 'custom_tool_call_output', call_id: 'call-1', output: 'ok' }),
+      // Two rows of one kind can be written within the same millisecond.
+      reply(4, 'one'),
+      reply(4, 'two'),
+    ];
+    const secondTurn = [line(6, 'event_msg', { type: 'user_message', message: 'go on' }), reply(7, 'three')];
+
+    await withIsolatedDatabase(async () => {
+      sessionsDb.createAppSession('app-row-ids-1', 'codex', workspacePath);
+      sessionsDb.assignProviderSessionId('app-row-ids-1', providerSessionId);
+      await writeFile(transcriptPath, `${firstTurn.join('\n')}\n`, 'utf8');
+      await new CodexSessionSynchronizer().synchronize();
+      const provider = new CodexSessionsProvider();
+      const before = (await provider.fetchHistory('app-row-ids-1')).messages;
+      await writeFile(transcriptPath, `${[...firstTurn, ...secondTurn].join('\n')}\n`, 'utf8');
+      const after = (await provider.fetchHistory('app-row-ids-1')).messages;
+
+      assert.deepEqual(before.map((message) => message.content ?? message.toolName), ['go on', 'Bash', 'one', 'two']);
+      assert.deepEqual(after.slice(0, before.length), before);
+      assert.equal(after.length, 6);
+      assert.equal(new Set(after.map((message) => message.id)).size, after.length);
+    });
+  } finally {
+    restoreHomeDir();
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
