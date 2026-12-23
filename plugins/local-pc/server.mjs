@@ -56,98 +56,131 @@ async function readBody(req, limit = 4 * 1024 * 1024) {
   }
 }
 
+const readText = (...parts) => fs.readFileSync(path.join(HERE, ...parts), 'utf8');
+const crlf = (lines) => `${lines.join('\r\n')}\r\n`;
+const companionVersion = () => /AGENT_VERSION = '([^']+)'/.exec(readText('companion', 'pc-agent.mjs'))?.[1] || '';
+
+function badRequest(message) {
+  return Object.assign(new Error(message), { statusCode: 400 });
+}
+
+function walkFiles(dir, rel = '') {
+  return fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((entry) => {
+    const next = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) return walkFiles(dir, next);
+    return entry.name === 'default-config.json' ? [] : [{ rel: next, data: fs.readFileSync(path.join(dir, next)) }];
+  });
+}
+
+function companionEntries(companionSecret, prefix) {
+  const winBat = (title, args) => crlf(['@echo off', 'chcp 65001 >nul', 'cd /d "%~dp0"', `echo ${title}`, `node pc-agent.mjs${args}`, 'pause']);
+  return [
+    { name: `${prefix}/pc-agent.mjs`, data: readText('companion', 'pc-agent.mjs') },
+    { name: `${prefix}/config.json`, data: JSON.stringify({ port: 18471, secret: companionSecret, allowWrite: false, allowExec: false }, null, 2) },
+    { name: `${prefix}/start-windows-readonly.bat`, data: winBat('Starting mintcli Local PC Companion (read-only mode)...', '') },
+    { name: `${prefix}/start-windows-full.bat`, data: winBat('Starting mintcli Local PC Companion (read + write + exec)...', ' --allow-write --allow-exec') },
+    { name: `${prefix}/start-mac-linux.sh`, data: ['#!/usr/bin/env bash', 'set -euo pipefail', 'cd "$(dirname "$0")"', 'exec node pc-agent.mjs "$@"', ''].join('\n'), mode: 0o755 },
+  ];
+}
+
+/** The extension only ever runs on, and talks to, the mintcli site it was downloaded from. */
+function localPcExtensionEntries(companionSecret, origin, prefix) {
+  let site;
+  try { site = new URL(origin); } catch { throw badRequest('缺少 mintcli 网址，请从网页上的下载按钮下载'); }
+  if (!/^https?:$/.test(site.protocol) || site.origin !== origin) throw badRequest('mintcli 网址无效');
+  const match = `${site.protocol}//${site.hostname}/*`;
+  const manifest = JSON.parse(readText('extension', 'manifest.json'));
+  manifest.host_permissions = [...new Set(['http://127.0.0.1/*', match])];
+  manifest.content_scripts[0].matches = [match];
+  return [
+    ...walkFiles(path.join(HERE, 'extension')).map(({ rel, data }) => ({
+      name: `${prefix}/${rel}`,
+      data: rel === 'manifest.json' ? JSON.stringify(manifest, null, 2) : data,
+    })),
+    { name: `${prefix}/default-config.json`, data: JSON.stringify({ companionSecret, companionUrl: 'http://127.0.0.1:18471', originHint: origin }, null, 2) },
+  ];
+}
+
+/** Files of the separate 「我的 Chrome」 extension, so one download updates everything. Empty if that plugin is absent. */
+function chromeBridgeEntries(myChromeDir, myChromeData, prefix) {
+  const config = readJson(path.join(myChromeData, 'config.json'), {}) || {};
+  const extDir = path.join(myChromeDir, 'extension');
+  if (!config.token || !fs.existsSync(path.join(extDir, 'manifest.json'))) return [];
+  const url = config.publicUrl || `ws://127.0.0.1:${config.bridgePort || 18470}/bridge`;
+  const code = `mcb1:${Buffer.from(JSON.stringify({ u: url, t: config.token, i: config.issuedAt })).toString('base64url')}`;
+  return [
+    ...walkFiles(extDir).map(({ rel, data }) => ({ name: `${prefix}/${rel}`, data })),
+    { name: `${prefix}/default-config.json`, data: JSON.stringify({ code }) },
+  ];
+}
+
 function buildCompanionZip(companionSecret) {
-  const agentSource = fs.readFileSync(path.join(HERE, 'companion', 'pc-agent.mjs'), 'utf8');
-  const agentConfig = JSON.stringify({
-    port: 18471,
-    secret: companionSecret,
-    allowWrite: false,
-    allowExec: false,
-  }, null, 2);
+  return buildZip(companionEntries(companionSecret, 'mintcli-local-pc-companion'));
+}
 
-  const winBat = [
+function buildExtensionZip(companionSecret, origin) {
+  return buildZip(localPcExtensionEntries(companionSecret, origin, 'mintcli-local-pc-extension'));
+}
+
+function buildKitZip(companionSecret, origin, { myChromeDir, myChromeData }) {
+  const bat = (args) => crlf([
     '@echo off',
     'chcp 65001 >nul',
     'cd /d "%~dp0"',
-    'echo Starting mintcli Local PC Companion (read-only mode)...',
-    'node pc-agent.mjs',
+    'if not exist companion\\pc-agent.mjs (',
+    '  echo Please extract the whole zip first, then run this file from the extracted folder.',
+    '  pause',
+    '  exit /b 1',
+    ')',
+    'where node >nul 2>nul',
+    'if errorlevel 1 (',
+    '  echo Node.js 18 or newer is required: https://nodejs.org',
+    '  pause',
+    '  exit /b 1',
+    ')',
+    `node companion\\pc-agent.mjs ${args}`,
     'pause',
+  ]);
+  const root = 'mintcli-pc-kit';
+  const chrome = chromeBridgeEntries(myChromeDir, myChromeData, `${root}/extensions/mintcli-chrome-bridge`);
+  const readme = crlf([
+    'mintcli 电脑端安装包（Windows）',
+    '================================',
     '',
-  ].join('\r\n');
-
-  const winBatFull = [
-    '@echo off',
-    'chcp 65001 >nul',
-    'cd /d "%~dp0"',
-    'echo Starting mintcli Local PC Companion (read + write + exec)...',
-    'node pc-agent.mjs --allow-write --allow-exec',
-    'pause',
+    '1. 先把整个压缩包解压出来（需要已安装 Node.js 18 或更新版本）。',
+    '2. 双击其中一个：',
+    '     install-full.bat      允许读取、写入文件和执行命令',
+    '     install-readonly.bat  只允许读取文件',
+    '   它会装到「用户文件夹\\mintcli-pc」，在后台运行，并在登录 Windows 时自动启动。',
+    '   要换权限，再运行另一个即可。',
+    '3. 打开 chrome://extensions，移除旧的 mintcli Chrome Bridge 和 mintcli Local PC Bridge，',
+    '   打开「开发者模式」，点「加载已解压的扩展程序」，依次选择：',
+    ...(chrome.length ? ['     用户文件夹\\mintcli-pc\\extensions\\mintcli-chrome-bridge'] : []),
+    '     用户文件夹\\mintcli-pc\\extensions\\mintcli-local-pc',
+    '4. 打开（或刷新）一次 mintcli 网页。',
     '',
-  ].join('\r\n');
-
-  const unixSh = [
-    '#!/usr/bin/env bash',
-    'set -euo pipefail',
-    'cd "$(dirname "$0")"',
-    'exec node pc-agent.mjs "$@"',
+    '取消开机自启并停止：双击 uninstall.bat。',
+    'macOS / Linux：运行 companion/start-mac-linux.sh（没有自动开机启动），扩展在 extensions 文件夹里。',
     '',
-  ].join('\n');
-
-  const readme = [
-    'mintcli 本机全能伴侣 (Local PC Companion)',
-    '==========================================',
-    '',
-    '1. 依赖要求: 本机已安装 Node.js 18+ (无需 npm install)。',
-    '2. 启动方式:',
-    '   - Windows 只读启动: 双击 start-windows-readonly.bat',
-    '   - Windows 读写+命令启动: 双击 start-windows-full.bat',
-    '   - macOS / Linux 启动: bash start-mac-linux.sh (或加 --allow-write --allow-exec)',
-    '   - 指定授权目录: node pc-agent.mjs --root "D:\\Projects" --allow-write',
-    '3. 连接方式: 启动后在电脑浏览器打开 mintcli 网页中的「我的电脑 · Local PC」标签页即可自动配对。',
-    '4. 本程序仅监听 127.0.0.1:18471，不对外网开放；浏览器标签页关闭即自动断开。',
-    '',
-  ].join('\n');
-
+    '压缩包里有你的配对密钥，不要发给别人。伴侣只监听 127.0.0.1，不对外开放。',
+  ]);
   return buildZip([
-    { name: 'mintcli-local-pc-companion/pc-agent.mjs', data: agentSource },
-    { name: 'mintcli-local-pc-companion/config.json', data: agentConfig },
-    { name: 'mintcli-local-pc-companion/start-windows-readonly.bat', data: winBat },
-    { name: 'mintcli-local-pc-companion/start-windows-full.bat', data: winBatFull },
-    { name: 'mintcli-local-pc-companion/start-mac-linux.sh', data: unixSh, mode: 0o755 },
-    { name: 'mintcli-local-pc-companion/README.txt', data: readme },
+    { name: `${root}/README.txt`, data: `\ufeff${readme}` },
+    { name: `${root}/install-full.bat`, data: bat('--install --allow-write --allow-exec') },
+    { name: `${root}/install-readonly.bat`, data: bat('--install') },
+    { name: `${root}/uninstall.bat`, data: bat('--uninstall') },
+    ...companionEntries(companionSecret, `${root}/companion`),
+    ...localPcExtensionEntries(companionSecret, origin, `${root}/extensions/mintcli-local-pc`),
+    ...chrome,
   ]);
 }
 
-function buildExtensionZip(companionSecret, originHint = '') {
-  const extDir = path.join(HERE, 'extension');
-  const entries = [];
-  const walk = (rel) => {
-    const fullDir = path.join(extDir, rel);
-    for (const entry of fs.readdirSync(fullDir, { withFileTypes: true })) {
-      const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        walk(nextRel);
-      } else if (entry.name !== 'default-config.json') {
-        entries.push({
-          name: `mintcli-local-pc-extension/${nextRel}`,
-          data: fs.readFileSync(path.join(extDir, nextRel)),
-        });
-      }
-    }
-  };
-  walk('');
-  entries.push({
-    name: 'mintcli-local-pc-extension/default-config.json',
-    data: JSON.stringify({
-      companionSecret,
-      companionUrl: 'http://127.0.0.1:18471',
-      originHint: String(originHint || '').slice(0, 300),
-    }, null, 2),
-  });
-  return buildZip(entries);
-}
-
-export function createPluginServer({ dataDir = DEFAULT_DATA_DIR } = {}) {
+export function createPluginServer({
+  dataDir = DEFAULT_DATA_DIR,
+  myChromeDir = path.join(HERE, '..', 'my-chrome'),
+  myChromeData = path.join(dataDir, '..', 'my-chrome'),
+  routerOptions = {},
+} = {}) {
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const configPath = path.join(dataDir, 'config.json');
   const config = {
@@ -168,7 +201,13 @@ export function createPluginServer({ dataDir = DEFAULT_DATA_DIR } = {}) {
   }
 
   const controlSecret = randomBytes(32).toString('base64url');
-  const router = createDeviceRouter({ log });
+  const pinPath = path.join(dataDir, 'pinned-device.json');
+  const router = createDeviceRouter({
+    log,
+    savedPin: readJson(pinPath, null),
+    savePin: (pin) => { if (pin) writeJsonAtomic(pinPath, pin); else fs.rmSync(pinPath, { force: true }); },
+    ...routerOptions,
+  });
 
   const server = http.createServer(async (req, res) => {
     const send = (obj, status = 200) => {
@@ -202,6 +241,7 @@ export function createPluginServer({ dataDir = DEFAULT_DATA_DIR } = {}) {
           ok: true,
           companionSecret: config.companionSecret,
           issuedAt: config.issuedAt,
+          companionVersion: companionVersion(),
           ...router.getStatus(),
         });
       }
@@ -239,6 +279,11 @@ export function createPluginServer({ dataDir = DEFAULT_DATA_DIR } = {}) {
         } catch (err) {
           return send({ ok: false, code: err.code || 'error', error: err.message || String(err) });
         }
+      }
+
+      if (route === 'GET /kit-zip') {
+        const buf = buildKitZip(config.companionSecret, url.searchParams.get('origin') || '', { myChromeDir, myChromeData });
+        return send({ ok: true, filename: `mintcli-pc-kit-${companionVersion()}.zip`, base64: buf.toString('base64') });
       }
 
       if (route === 'GET /companion-zip') {

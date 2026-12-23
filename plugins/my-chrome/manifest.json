@@ -1,7 +1,7 @@
 {
   "name": "my-chrome",
   "displayName": "我的 Chrome",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "让 mintcli 里的 agent 直接操作你电脑上的 Chrome（带着你自己的登录状态）：看标签页、读页面、点击、输入、截图。浏览器里装一个小扩展，经你自己的域名连回来，不经过第三方。agent 用 mychrome 命令调用。",
   "author": "mintcli",
   "icon": "icon.svg",

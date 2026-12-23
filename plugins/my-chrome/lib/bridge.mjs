@@ -12,17 +12,36 @@ export class BridgeError extends Error {
 }
 
 export class Bridge extends EventEmitter {
-  constructor({ getToken, log = () => {} }) {
+  // The extension pings every 20 s; after staleMs without a byte from it, the browser is gone.
+  constructor({ getToken, log = () => {}, staleMs = 50000, checkMs = 5000 }) {
     super();
     this.getToken = getToken; this.log = log;
     this.conn = null; this.pending = new Map(); this.seq = 0; this.unauthed = new Set();
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 96 * 1024 * 1024, perMessageDeflate: { threshold: 2048 } });
+    this.reaper = setInterval(() => this.#dropIfStale(staleMs), checkMs);
+    this.reaper.unref?.();
+  }
+
+  #dropIfStale(staleMs) {
+    const conn = this.conn;
+    if (!conn) return;
+    // Count raw bytes, not messages: one large screenshot can take longer than staleMs to arrive.
+    const bytes = conn.ws._socket ? conn.ws._socket.bytesRead : conn.bytes;
+    if (bytes !== conn.bytes) { conn.bytes = bytes; conn.lastByte = Date.now(); return; }
+    if (Date.now() - conn.lastByte <= staleMs) return;
+    this.log('bridge: browser stopped responding, dropping it');
+    this.conn = null;
+    this.#failAll('browser_offline', '浏览器没有响应（电脑可能休眠或断网了）');
+    // terminate, not close: a 4409/4401 would tell the extension to stay away, and it should come back.
+    conn.ws.terminate();
+    this.emit('offline');
   }
 
   /** Attach to an http.Server: only GET /bridge upgrades are accepted. */
   listen(httpServer) {
     httpServer.on('upgrade', (req, socket, head) => {
-      const path = new URL(req.url || '/', 'http://x').pathname;
+      let path = '';
+      try { path = new URL(req.url || '/', 'http://x').pathname; } catch {}
       if (path !== '/bridge' || this.unauthed.size >= 16) { socket.destroy(); return; }
       this.wss.handleUpgrade(req, socket, head, (ws) => this.#accept(ws, req));
     });
@@ -51,7 +70,7 @@ export class Bridge extends EventEmitter {
   #adopt(ws, info) {
     const old = this.conn;
     if (old) { this.conn = null; this.#failAll('browser_offline', '浏览器连接被新的连接替换'); try { old.ws.close(4409, 'replaced'); } catch {} }
-    const conn = { ws, info, since: Date.now(), lastSeen: Date.now() };
+    const conn = { ws, info, since: Date.now(), lastSeen: Date.now(), lastByte: Date.now(), bytes: 0 };
     this.conn = conn;
     ws.on('message', (data) => this.#onMessage(conn, data));
     ws.on('close', () => {

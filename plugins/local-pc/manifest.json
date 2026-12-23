@@ -1,7 +1,7 @@
 {
   "name": "local-pc",
   "displayName": "我的电脑 · Local PC",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "无论你在哪里打开 mintcli 网页，都能让任意模型或 Agent 查看当前电脑上的文件；支持浏览器零安装挂载文件夹，也支持本机全能伴侣读写与执行命令。",
   "author": "mintcli",
   "icon": "icon.svg",

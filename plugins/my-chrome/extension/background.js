@@ -2,7 +2,7 @@
 // Thin on purpose: tab management + Chrome DevTools Protocol passthrough. All page logic
 // (snapshots, clicking, typing) lives on the server, so this file rarely needs updating.
 const VERSION = chrome.runtime.getManifest().version;
-const DEFAULT_CFG = { url: '', token: '', issuedAt: 0, enabled: true, paused: false, scope: 'all', blockedHosts: [] };
+const DEFAULT_CFG = { url: '', token: '', issuedAt: 0, enabled: true, paused: false, scope: 'all', blockedHosts: [], halted: '' };
 // Browser-wide powers the agent never gets: other targets, all-profile cookies, cache wipes.
 const DENY_PREFIXES = ['Browser.', 'Target.', 'Storage.', 'SystemInfo.', 'Tethering.', 'Extensions.', 'Cast.'];
 const DENY_METHODS = new Set(['Network.getAllCookies', 'Network.getCookies', 'Network.setCookie', 'Network.setCookies',
@@ -11,7 +11,7 @@ const ALWAYS_EVENTS = new Set(['Page.javascriptDialogOpening', 'Page.javascriptD
 const GROUP_TITLE = 'mintcli';
 
 let cfg = { ...DEFAULT_CFG };
-let ws = null, state = 'off', lastError = '', retryMs = 1000, retryTimer = null, pingTimer = null, lastPong = 0, connectedAt = 0, halted = false;
+let ws = null, state = 'off', lastError = '', retryMs = 1000, retryTimer = null, pingTimer = null, lastPong = 0, connectedAt = 0;
 const attached = new Set();
 // Per-tab in-flight network requests, counted here so the server can ask "has the page gone quiet?"
 // in one round trip instead of streaming every network event across the internet.
@@ -23,6 +23,10 @@ const subscribed = new Set();
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const saveCfg = () => chrome.storage.local.set({ cfg });
+// cfg.halted is why we stopped connecting until the user acts. Stored, because Chrome stops this worker
+// when idle: a flag in memory would be forgotten and the next alarm would connect again.
+function halt(reason) { cfg.halted = reason; saveCfg(); setState('error', reason); }
+function unhalt() { if (cfg.halted) { cfg.halted = ''; saveCfg(); } }
 const saveOwned = () => chrome.storage.session.set({ owned: [...owned] }).catch(() => {});
 
 function parseCode(code) {
@@ -43,7 +47,7 @@ async function init() {
     const baked = await (await fetch(chrome.runtime.getURL('default-config.json'))).json();
     if (baked && baked.code) {
       const p = parseCode(baked.code);
-      if (p.issuedAt > (cfg.issuedAt || 0)) { cfg = { ...cfg, ...p }; await saveCfg(); }
+      if (p.issuedAt > (cfg.issuedAt || 0)) { cfg = { ...cfg, ...p, halted: '' }; await saveCfg(); }
     }
   } catch {}
   chrome.alarms.create('tick', { periodInMinutes: 0.5 });
@@ -67,6 +71,7 @@ function send(obj) {
 function connect() {
   clearTimeout(retryTimer); retryTimer = null;
   if (!cfg.enabled || !cfg.url || !cfg.token) { setState('off'); return; }
+  if (cfg.halted) { setState('error', cfg.halted); return; }
   if (ws && ws.readyState <= 1) return;
   setState('connecting');
   let sock;
@@ -79,8 +84,9 @@ function connect() {
     if (ws !== sock) return;
     ws = null; clearInterval(pingTimer); pingTimer = null;
     detachAll();
-    if (ev.code === 4401) { halted = true; setState('error', '令牌无效：请到 mintcli 插件页复制新的连接码'); return; }
-    if (ev.code === 4409) { halted = true; setState('error', '另一个浏览器接管了连接；要换回这个浏览器，请点「重新连接」'); return; }
+    // 'hello timeout' is only a slow network: keep retrying.
+    if (ev.code === 4401 && ev.reason !== 'hello timeout') { halt('令牌无效：请到 mintcli 插件页复制新的连接码'); return; }
+    if (ev.code === 4409) { halt(ev.reason === 'replaced' ? '另一个浏览器接管了连接；要换回这个浏览器，请点「重新连接」' : '已在 mintcli 插件页断开；要恢复请点「重新连接」'); return; }
     if (!cfg.enabled) { setState('off'); return; }
     setState('connecting', state === 'online' ? '连接断开，正在重连…' : '连不上服务器，正在重试…');
     retryTimer = setTimeout(connect, retryMs);
@@ -101,7 +107,7 @@ function onMessage(sock, raw) {
   let m;
   try { m = JSON.parse(raw); } catch { return; }
   if (m.type === 'welcome') {
-    retryMs = 1000; halted = false; lastPong = Date.now(); connectedAt = Date.now();
+    retryMs = 1000; lastPong = Date.now(); connectedAt = Date.now();
     setState('online');
     clearInterval(pingTimer);
     pingTimer = setInterval(() => {
@@ -340,7 +346,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   }
 });
 chrome.alarms.onAlarm.addListener(() => {
-  ready.then(() => { if (cfg.enabled && !halted && !ws && !retryTimer) connect(); });
+  ready.then(() => { if (cfg.enabled && !cfg.halted && !ws && !retryTimer) connect(); });
 });
 chrome.runtime.onStartup.addListener(() => {});
 chrome.runtime.onInstalled.addListener(() => {});
@@ -358,16 +364,16 @@ const POPUP = {
   async getState() { return popupState(); },
   async saveCode({ code }) {
     const p = parseCode(code);
-    cfg = { ...cfg, ...p, enabled: true, paused: false };
-    await saveCfg(); halted = false; disconnect(); connect();
+    cfg = { ...cfg, ...p, enabled: true, paused: false, halted: '' };
+    await saveCfg(); disconnect(); connect();
     return popupState();
   },
   async setEnabled({ enabled }) {
-    cfg.enabled = !!enabled; await saveCfg(); halted = false;
+    cfg.enabled = !!enabled; cfg.halted = ''; await saveCfg();
     if (cfg.enabled) connect(); else disconnect();
     return popupState();
   },
-  async reconnect() { halted = false; disconnect(); connect(); return popupState(); },
+  async reconnect() { unhalt(); disconnect(); connect(); return popupState(); },
   async setPaused({ paused }) {
     cfg.paused = !!paused; await saveCfg();
     if (cfg.paused) detachAll();

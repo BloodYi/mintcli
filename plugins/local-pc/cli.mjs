@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 // CLI wrapper for mintcli-local-pc so any shell/Bash-capable agent or user script
 // can also interact with the currently connected computer.
+import path from 'node:path';
 import { callPluginServer } from './mcp-server.mjs';
+
+function takeOption(list, name) {
+  const i = list.indexOf(name);
+  return i >= 0 && list[i + 1] !== undefined ? list.splice(i, 2)[1] : undefined;
+}
 
 function help() {
   console.log(`localpc — control the computer currently connected in the user's mintcli browser
@@ -11,9 +17,11 @@ Usage:
   localpc select <deviceId|auto>
   localpc list [path] [--recursive] [--depth N] [--device ID]
   localpc search <query> [--path DIR] [--glob PATTERN] [--names-only] [--device ID]
-  localpc read <path> [startLine] [endLine] [--device ID]
+  localpc read <path> [startLine] [endLine] [--tail N] [--encoding gbk] [--device ID]
   localpc stat <path> [--device ID]
-  localpc write <path> <content> [--stdin] [--no-overwrite] [--device ID]
+  localpc write <path> <content> [--stdin] [--no-overwrite] [--encoding gbk] [--device ID]
+  localpc pull <path> [savePath] [--overwrite] [--device ID]      copy any file from the computer to this server
+  localpc push <localPath> <path> [--overwrite] [--device ID]     copy any file from this server to the computer
   localpc exec <command> [--cwd DIR] [--timeout SEC] [--device ID]
 `);
 }
@@ -69,18 +77,31 @@ async function main() {
       else if (!args.query) args.query = rest[i];
     }
   } else if (cmd === 'read' || cmd === 'cat') {
+    const tailLines = takeOption(rest, '--tail');
+    const encoding = takeOption(rest, '--encoding');
     if (!rest[0]) throw new Error('Usage: localpc read <path> [startLine] [endLine]');
     tool = 'pc_read';
     args = {
       path: rest[0],
       ...(rest[1] ? { startLine: Number(rest[1]) } : {}),
       ...(rest[2] ? { endLine: Number(rest[2]) } : {}),
+      ...(tailLines ? { tailLines: Number(tailLines) } : {}),
+      ...(encoding ? { encoding } : {}),
     };
+  } else if (cmd === 'pull' || cmd === 'push') {
+    const overwrite = rest.includes('--overwrite');
+    const [from, to] = rest.filter((a) => a !== '--overwrite');
+    if (!from || (cmd === 'push' && !to)) throw new Error('Usage: localpc pull <path> [savePath] | localpc push <localPath> <path>');
+    tool = `pc_${cmd}`;
+    args = cmd === 'pull'
+      ? { path: from, overwrite, ...(to ? { savePath: path.resolve(to) } : {}) }
+      : { localPath: path.resolve(from), path: to, overwrite };
   } else if (cmd === 'stat') {
     tool = 'pc_stat';
     args = { path: rest[0] || '.' };
   } else if (cmd === 'write') {
     tool = 'pc_write';
+    const encoding = takeOption(rest, '--encoding');
     let useStdin = false;
     let overwrite = true;
     const positional = [];
@@ -91,7 +112,7 @@ async function main() {
     }
     if (!positional[0]) throw new Error('Usage: localpc write <path> <content> [--stdin] [--no-overwrite]');
     const content = useStdin ? await readStdin() : positional.slice(1).join(' ');
-    args = { path: positional[0], content, overwrite };
+    args = { path: positional[0], content, overwrite, ...(encoding ? { encoding } : {}) };
   } else if (cmd === 'exec') {
     tool = 'pc_exec';
     let cwd = '.';

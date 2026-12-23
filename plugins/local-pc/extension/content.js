@@ -1,6 +1,6 @@
 // Reads the signed-in mintcli JWT on the paired mintcli origin so the
 // extension background worker can keep the local PC bridged even on the Chat tab.
-// Intentionally read-only on localStorage (never mutates third-party sites).
+// The manifest in the downloaded zip limits this script to that one site.
 (() => {
   const sendSession = () => {
     const token = localStorage.getItem('auth-token');

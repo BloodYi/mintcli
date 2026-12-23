@@ -41,15 +41,24 @@ export class PureWebSocket extends EventEmitter {
     this.fragmentedBytes = 0;
 
     socket.on('data', (chunk) => this.#onData(chunk));
-    socket.on('close', () => {
-      if (this.readyState !== 3) {
-        this.readyState = 3;
-        this.emit('close', 1006, '');
-      }
+    socket.on('close', () => this.#closed(1006, ''));
+    // HTTP server sockets are half-open capable: a peer that vanishes without a close frame only
+    // produces 'end', so finish the socket ourselves or the drop would go unnoticed.
+    socket.on('end', () => {
+      this.#closed(1006, '');
+      socket.destroy();
     });
     socket.on('error', (err) => {
       this.emit('error', err);
     });
+  }
+
+  /** Emits 'close' exactly once, whichever way the connection ended. */
+  #closed(code, reason) {
+    this.readyState = 3;
+    if (this.closeEmitted) return;
+    this.closeEmitted = true;
+    this.emit('close', code, reason);
   }
 
   send(data) {
@@ -92,16 +101,14 @@ export class PureWebSocket extends EventEmitter {
       this.socket.destroy();
     }
     setTimeout(() => {
-      if (this.readyState !== 3) {
-        this.readyState = 3;
-        this.socket.destroy();
-      }
+      this.socket.destroy();
+      this.#closed(1006, '');
     }, 500).unref();
   }
 
   terminate() {
-    this.readyState = 3;
     this.socket.destroy();
+    this.#closed(1006, '');
   }
 
   #onData(chunk) {
@@ -161,8 +168,7 @@ export class PureWebSocket extends EventEmitter {
         if (this.readyState === 1) {
           this.close(closeCode, closeReason);
         }
-        this.readyState = 3;
-        this.emit('close', closeCode, closeReason);
+        this.#closed(closeCode, closeReason);
         return;
       }
 

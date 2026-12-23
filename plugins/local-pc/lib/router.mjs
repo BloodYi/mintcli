@@ -2,8 +2,15 @@ import { randomUUID } from 'node:crypto';
 
 const MAX_ACTIVITY = 50;
 const DEFAULT_CALL_TIMEOUT_MS = 30_000;
+const SEARCH_TIMEOUT_MS = 55_000;
+// Clients that answer server pings (proto 2) are declared gone quickly. Older pages only send their own
+// pings, which Chrome slows to one a minute in hidden tabs, so they keep the long limit.
 const DEFAULT_STALE_TIMEOUT_MS = 65_000;
-const ALLOWED_RPC_TOOLS = new Set(['pc_list', 'pc_stat', 'pc_read', 'pc_search', 'pc_write', 'pc_exec']);
+const PROTO2_STALE_TIMEOUT_MS = 30_000;
+const PING_INTERVAL_MS = 10_000;
+const ALLOWED_RPC_TOOLS = new Set(['pc_list', 'pc_stat', 'pc_read', 'pc_search', 'pc_write', 'pc_exec', 'pc_download', 'pc_upload']);
+const WRITE_TOOLS = new Set(['pc_write', 'pc_upload']);
+const OUTDATED = '这台电脑上的伴侣或网页版本太旧，不支持这个功能。请在「我的电脑 · Local PC」页面重新下载安装包并刷新网页。';
 
 export class LocalPcError extends Error {
   constructor(code, message) {
@@ -16,6 +23,7 @@ function summarizeArgs(tool, args) {
   if (!args || typeof args !== 'object') return '';
   if (tool === 'pc_read') return `${args.path || ''}${args.startLine ? `:${args.startLine}-${args.endLine || ''}` : ''}`;
   if (tool === 'pc_write') return `${args.path || ''} (${String(args.content || '').length} chars)`;
+  if (tool === 'pc_download' || tool === 'pc_upload') return String(args.path || '');
   if (tool === 'pc_list' || tool === 'pc_stat') return String(args.path || '.');
   if (tool === 'pc_search') return `${args.query || args.glob || '*'} @ ${args.path || '.'}`;
   if (tool === 'pc_exec') return String(args.command || '').slice(0, 140);
@@ -40,13 +48,20 @@ function normalizeRoots(raw) {
     .slice(0, 20);
 }
 
-export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_STALE_TIMEOUT_MS } = {}) {
+export function createDeviceRouter({
+  log = () => {},
+  staleTimeoutMs = DEFAULT_STALE_TIMEOUT_MS,
+  proto2StaleTimeoutMs = PROTO2_STALE_TIMEOUT_MS,
+  pingIntervalMs = PING_INTERVAL_MS,
+  savedPin = null,
+  savePin = () => {},
+} = {}) {
   /** @type {Map<string, any>} */
   const devices = new Map();
   /** @type {Array<any>} */
   const activity = [];
-  let selectionMode = 'auto';
-  let pinnedDeviceId = null;
+  // The pin survives a server restart: forgetting it would silently send work to another computer.
+  let pinned = savedPin && typeof savedPin.deviceId === 'string' ? savedPin : null;
   let seq = 0;
 
   function sendKickAndClose(dev, code = 4409, reason = 'disconnected by user') {
@@ -64,20 +79,27 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
     }
   }
 
-  const reapTimer = staleTimeoutMs > 0
-    ? setInterval(() => {
-      const now = Date.now();
-      for (const dev of [...devices.values()]) {
-        if (now - dev.lastSeenAt > staleTimeoutMs) {
-          devices.delete(dev.deviceId);
-          failAllPending(dev, 'pc_offline', `电脑「${dev.label}」心跳超时，已断开连接`);
-          log(`device heartbeat timeout: ${dev.deviceId}`);
-          try { dev.ws.close(4408, 'heartbeat timeout'); } catch {}
-        }
+  /** Forget a device right away instead of waiting for its socket to finish closing. */
+  function dropDevice(dev, code, message) {
+    if (devices.get(dev.deviceId) === dev) devices.delete(dev.deviceId);
+    failAllPending(dev, code, message);
+  }
+
+  const heartbeatTimer = setInterval(() => {
+    const now = Date.now();
+    for (const dev of [...devices.values()]) {
+      // A large reply may hold up the pong behind it, so a device that is busy answering gets the long limit.
+      const limit = dev.proto >= 2 && dev.pending.size === 0 ? proto2StaleTimeoutMs : staleTimeoutMs;
+      if (now - dev.lastSeenAt > limit) {
+        dropDevice(dev, 'pc_offline', `电脑「${dev.label}」心跳超时，已断开连接`);
+        log(`device heartbeat timeout: ${dev.deviceId}`);
+        try { dev.ws.close(4408, 'heartbeat timeout'); } catch {}
+      } else if (dev.proto >= 2) {
+        try { dev.ws.send('{"type":"ping"}'); } catch {}
       }
-    }, Math.min(15_000, Math.max(1_000, Math.floor(staleTimeoutMs / 3))))
-    : null;
-  reapTimer?.unref?.();
+    }
+  }, pingIntervalMs);
+  heartbeatTimer.unref?.();
 
   function recordActivity(entry) {
     activity.unshift({
@@ -105,10 +127,26 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
       lastSeenAt: device.lastSeenAt,
       lastFocusedAt: device.lastFocusedAt,
       companionConnected: device.companionConnected,
+      machineId: device.machineId,
+      agentVersion: device.agentVersion,
     };
   }
 
-  function resolveTargetDevice(requestedDeviceId = null) {
+  function byActivity(a, b) {
+    if (a.focused !== b.focused) return a.focused ? -1 : 1;
+    if (a.lastFocusedAt !== b.lastFocusedAt) return b.lastFocusedAt - a.lastFocusedAt;
+    return b.lastSeenAt - a.lastSeenAt;
+  }
+  const canExec = (dev) => dev.companionConnected && dev.permissions.exec;
+
+  /** Connections of the pinned computer: the pinned one, or another bridge to the same machine (page / extension). */
+  function pinnedConnections() {
+    if (!pinned) return [];
+    const list = [...devices.values()].filter((d) => d.deviceId === pinned.deviceId || (pinned.machineId && d.machineId === pinned.machineId));
+    return list.sort((a, b) => Number(b.deviceId === pinned.deviceId) - Number(a.deviceId === pinned.deviceId) || byActivity(a, b));
+  }
+
+  function resolveTargetDevice(requestedDeviceId = null, toolName = '') {
     if (requestedDeviceId && typeof requestedDeviceId === 'string') {
       const target = devices.get(requestedDeviceId.trim());
       if (!target) {
@@ -117,9 +155,16 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
       return target;
     }
 
-    if (selectionMode === 'pinned' && pinnedDeviceId) {
-      const pinned = devices.get(pinnedDeviceId);
-      if (pinned) return pinned;
+    if (pinned) {
+      const list = pinnedConnections();
+      if (list.length === 0) {
+        // Never fall back to a different computer: a write or command would land on the wrong machine.
+        throw new LocalPcError(
+          'pinned_offline',
+          `固定的电脑「${pinned.label || pinned.deviceId}」不在线，操作没有执行，也没有转到其他电脑。等它重新连接，或先用 pc_select_device 选择其他电脑（"auto" 为自动跟随）。`,
+        );
+      }
+      return (toolName === 'pc_exec' && list.find(canExec)) || list[0];
     }
 
     if (devices.size === 0) {
@@ -129,13 +174,19 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
       );
     }
 
-    const candidates = [...devices.values()];
-    candidates.sort((a, b) => {
-      if (a.focused !== b.focused) return a.focused ? -1 : 1;
-      if (a.lastFocusedAt !== b.lastFocusedAt) return b.lastFocusedAt - a.lastFocusedAt;
-      return b.lastSeenAt - a.lastSeenAt;
-    });
-    return candidates[0];
+    const candidates = [...devices.values()].sort(byActivity);
+    const best = candidates[0];
+    if (toolName === 'pc_exec' && !canExec(best)) {
+      const able = candidates.filter(canExec);
+      const sameMachine = best.machineId ? able.find((d) => d.machineId === best.machineId) : null;
+      if (sameMachine) return sameMachine;
+      const machines = new Set(able.map((d) => d.machineId || d.deviceId));
+      if (machines.size === 1) return able[0];
+      if (machines.size > 1) {
+        throw new LocalPcError('ambiguous_device', `有多台电脑可以执行命令，请用 deviceId 指定一台：${able.map((d) => `${d.label} (${d.deviceId})`).join('、')}`);
+      }
+    }
+    return best;
   }
 
   function failAllPending(device, code, message) {
@@ -169,8 +220,7 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
         const deviceId = String(msg.deviceId || '').trim() || `pc-${randomUUID().slice(0, 8)}`;
         const previous = devices.get(deviceId);
         if (previous) {
-          failAllPending(previous, 'pc_replaced', '该设备建立了新的连接，旧连接已替换');
-          devices.delete(deviceId);
+          dropDevice(previous, 'pc_replaced', '该设备建立了新的连接，旧连接已替换');
           sendKickAndClose(previous, 4409, '该设备已在其他标签页或客户端重新连接');
         }
 
@@ -191,6 +241,10 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
           lastSeenAt: now,
           lastFocusedAt: msg.focused !== false ? now : 0,
           pending: new Map(),
+          proto: Number(msg.proto) || 1,
+          machineId: String(msg.machineId || '').slice(0, 64),
+          agentVersion: String(msg.agentVersion || '').slice(0, 20),
+          features: new Set(Array.isArray(msg.features) ? msg.features.map(String).slice(0, 20) : []),
         };
         devices.set(deviceId, device);
         ws.send(JSON.stringify({ type: 'welcome', deviceId, serverTime: now }));
@@ -222,6 +276,9 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
         if (typeof msg.companionConnected === 'boolean') {
           device.companionConnected = msg.companionConnected;
         }
+        if (typeof msg.machineId === 'string') device.machineId = msg.machineId.slice(0, 64);
+        if (typeof msg.agentVersion === 'string') device.agentVersion = msg.agentVersion.slice(0, 20);
+        if (Array.isArray(msg.features)) device.features = new Set(msg.features.map(String).slice(0, 20));
         if (typeof msg.focused === 'boolean') {
           const becameFocused = !device.focused && msg.focused;
           device.focused = msg.focused;
@@ -294,9 +351,10 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
     }
     return {
       connected: list.length > 0,
-      selectionMode,
-      pinnedDeviceId,
-      pinnedDeviceOnline: selectionMode === 'pinned' ? Boolean(pinnedDeviceId && devices.has(pinnedDeviceId)) : null,
+      selectionMode: pinned ? 'pinned' : 'auto',
+      pinnedDeviceId: pinned?.deviceId ?? null,
+      pinnedLabel: pinned?.label ?? null,
+      pinnedDeviceOnline: pinned ? pinnedConnections().length > 0 : null,
       activeDevice,
       devices: list,
       activity: [...activity],
@@ -305,15 +363,16 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
 
   function selectDevice(deviceId) {
     if (!deviceId || deviceId === 'auto') {
-      selectionMode = 'auto';
-      pinnedDeviceId = null;
+      pinned = null;
+      savePin(null);
       return getStatus();
     }
-    if (!devices.has(deviceId)) {
+    const dev = devices.get(deviceId);
+    if (!dev) {
       throw new LocalPcError('device_not_found', `设备 ${deviceId} 不在线`);
     }
-    selectionMode = 'pinned';
-    pinnedDeviceId = deviceId;
+    pinned = { deviceId, label: dev.label, machineId: dev.machineId };
+    savePin(pinned);
     return getStatus();
   }
 
@@ -340,7 +399,7 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
       }
 
       const targetId = typeof safeArgs.deviceId === 'string' && safeArgs.deviceId.trim() ? safeArgs.deviceId.trim() : null;
-      const device = resolveTargetDevice(targetId);
+      const device = resolveTargetDevice(targetId, toolName);
 
       if (!device.permissions.read && toolName !== 'pc_exec') {
         throw new LocalPcError(
@@ -349,7 +408,7 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
         );
       }
 
-      if (toolName === 'pc_write' && !device.permissions.write) {
+      if (WRITE_TOOLS.has(toolName) && !device.permissions.write) {
         throw new LocalPcError(
           'permission_denied',
           `当前电脑「${device.label}」处于只读模式。如需允许写入文件，请在电脑的 Local PC 面板或本机伴侣开启写入权限。`,
@@ -371,12 +430,21 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
         }
       }
 
+      // Older versions would ignore these arguments and return or write the wrong thing.
+      if ((toolName === 'pc_read' && (safeArgs.tailLines || safeArgs.encoding) && !device.features.has('readRange'))
+        || (toolName === 'pc_write' && safeArgs.encoding && !device.features.has('writeEncoding'))
+        || ((toolName === 'pc_download' || toolName === 'pc_upload') && !device.features.has('transfer'))) {
+        throw new LocalPcError('client_outdated', OUTDATED);
+      }
+
       const timeoutMs = toolName === 'pc_exec'
         ? Math.min(125_000, Math.max(5_000, (Number(safeArgs.timeoutSec) || 30) * 1000 + 5_000))
-        : DEFAULT_CALL_TIMEOUT_MS;
+        : toolName === 'pc_search' ? SEARCH_TIMEOUT_MS : DEFAULT_CALL_TIMEOUT_MS;
 
       const result = await callDevice(device, toolName, safeArgs, timeoutMs);
-      recordActivity({
+      // One entry per transfer, not one per chunk.
+      const middleChunk = (toolName === 'pc_download' || toolName === 'pc_upload') && Number(safeArgs.offset) > 0;
+      if (!middleChunk) recordActivity({
         tool: toolName,
         deviceLabel: device.label,
         summary,
@@ -399,29 +467,26 @@ export function createDeviceRouter({ log = () => {}, staleTimeoutMs = DEFAULT_ST
     }
   }
 
-  function kickDevice(deviceId, reason = '已被用户手动断开') {
-    if (!deviceId) {
-      for (const dev of [...devices.values()]) {
-        sendKickAndClose(dev, 4409, reason);
-      }
-      return;
-    }
-    const dev = devices.get(deviceId);
-    if (dev) {
-      sendKickAndClose(dev, 4409, reason);
+  function kickOne(dev, reason) {
+    dropDevice(dev, 'pc_offline', `电脑「${dev.label}」已断开连接`);
+    log(`device kicked: ${dev.deviceId}`);
+    sendKickAndClose(dev, 4409, reason);
+  }
+
+  function kickDevice(deviceId, reason = '已在 mintcli 网页上手动断开；要恢复请点「重新连接」') {
+    for (const dev of [...devices.values()]) {
+      if (!deviceId || dev.deviceId === deviceId) kickOne(dev, reason);
     }
   }
 
   function kickCompanions(reason = '配对密钥已重置，请更新伴侣或扩展密钥') {
     for (const dev of [...devices.values()]) {
-      if (dev.companionConnected) {
-        sendKickAndClose(dev, 4409, reason);
-      }
+      if (dev.companionConnected) kickOne(dev, reason);
     }
   }
 
   function destroy() {
-    if (reapTimer) clearInterval(reapTimer);
+    clearInterval(heartbeatTimer);
   }
 
   return {

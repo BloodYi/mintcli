@@ -35,6 +35,190 @@ const THEMES = {
 };
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', '__pycache__', '.next', 'dist', 'build', 'target']);
+// <shared-text> — identical in companion/pc-agent.mjs and index.js (both must stay single files; a test compares them)
+const MAX_READ_BYTES = 512 * 1024;
+const MAX_CHUNK_BYTES = 2 * 1024 * 1024;
+const COUNT_LINES_LIMIT = 256 * 1024 * 1024; // above this, stop reading once the requested lines are found
+const TAIL_WINDOW = 8 * 1024 * 1024;
+const SEARCH_BUDGET_MS = 40_000;
+const SEARCH_MAX_FILES = 300_000;
+const SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024;
+const fail = (code, message) => Object.assign(new Error(message), { code });
+
+/** Encoding of a text buffer (utf-8 / utf-16le / utf-16be / gb18030), or null when it is binary. */
+function detectEncoding(buf) {
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return 'utf-8';
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return 'utf-16le';
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return 'utf-16be';
+  const head = buf.subarray(0, 64 * 1024);
+  if (head.includes(0)) {
+    const zeros = [0, 0];
+    for (let i = 0; i < head.length; i += 1) if (head[i] === 0) zeros[i & 1] += 1;
+    const half = Math.max(1, head.length / 2);
+    if (zeros[1] / half > 0.3 && zeros[0] / half < 0.05) return 'utf-16le';
+    if (zeros[0] / half > 0.3 && zeros[1] / half < 0.05) return 'utf-16be';
+    return null;
+  }
+  // stream:true keeps a character cut off at the end of the buffer from counting as damage.
+  const text = new TextDecoder('utf-8').decode(buf, { stream: true });
+  let bad = 0;
+  let wide = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c > 0x7f) { wide += 1; if (c === 0xfffd) bad += 1; }
+  }
+  return bad === 0 || bad * 10 < wide ? 'utf-8' : 'gb18030';
+}
+
+function normalizeEncoding(name) {
+  const key = String(name || '').trim().toLowerCase().replace(/_/g, '-');
+  if (!key || key === 'auto') return null;
+  if (key === 'utf8' || key === 'utf-8') return 'utf-8';
+  if (['gbk', 'gb2312', 'gb18030', 'cp936', 'ansi'].includes(key)) return 'gb18030';
+  if (key === 'utf16' || key === 'utf-16' || key === 'utf16le' || key === 'utf-16le') return 'utf-16le';
+  if (key === 'utf16be' || key === 'utf-16be') return 'utf-16be';
+  throw fail('bad_encoding', `不支持的编码: ${name}（可用 utf-8 / gbk / utf-16le / utf-16be）`);
+}
+
+let gbkTable = null;
+function encodeGbk(text) {
+  if (!gbkTable) {
+    gbkTable = new Map();
+    const dec = new TextDecoder('gbk');
+    for (let hi = 0x81; hi <= 0xfe; hi += 1) {
+      for (let lo = 0x40; lo <= 0xfe; lo += 1) {
+        if (lo === 0x7f) continue;
+        const ch = dec.decode(Uint8Array.of(hi, lo));
+        if (ch.length === 1 && ch !== '\ufffd' && !gbkTable.has(ch)) gbkTable.set(ch, (hi << 8) | lo);
+      }
+    }
+  }
+  const out = [];
+  for (const ch of text) {
+    const code = ch.codePointAt(0);
+    if (code < 0x80) { out.push(code); continue; }
+    const pair = gbkTable.get(ch);
+    if (pair === undefined) throw fail('unencodable', `字符 ${JSON.stringify(ch)} 无法用 GBK 表示，请改用 utf-8`);
+    out.push(pair >> 8, pair & 0xff);
+  }
+  return Uint8Array.from(out);
+}
+
+function encodeUtf16(text, littleEndian) {
+  const body = `\ufeff${text.replace(/^\ufeff/, '')}`;
+  const view = new DataView(new ArrayBuffer(body.length * 2));
+  for (let i = 0; i < body.length; i += 1) view.setUint16(i * 2, body.charCodeAt(i), littleEndian);
+  return new Uint8Array(view.buffer);
+}
+
+function encodeText(text, encoding) {
+  if (encoding === 'gb18030') return encodeGbk(text);
+  if (encoding.startsWith('utf-16')) return encodeUtf16(text, encoding === 'utf-16le');
+  return new TextEncoder().encode(text);
+}
+
+async function sniffEncoding(readAt, size) {
+  const head = await readAt(0, Math.min(size, 4 * 1024 * 1024));
+  const first = detectEncoding(head);
+  // Plain-ASCII start: a GBK log may only show its Chinese further down, so look at the end as well.
+  if (first !== 'utf-8' || size <= head.length || head.some((b) => b > 0x7f)) return first;
+  const length = Math.min(size - head.length, 1024 * 1024);
+  const tail = await readAt(size - length, length);
+  const nl = tail.indexOf(0x0a);
+  return detectEncoding(nl >= 0 ? tail.subarray(nl) : tail) || first;
+}
+
+/** Reads any line range of a file of any size; only the returned text is limited to maxBytes. */
+async function readTextRange(readAt, size, args) {
+  const maxBytes = Math.min(MAX_READ_BYTES, Math.max(1024, Number(args.maxBytes) || MAX_READ_BYTES));
+  const tailLines = Math.min(20_000, Math.max(0, Math.floor(Number(args.tailLines) || 0)));
+  const startLine = Math.max(1, Math.floor(Number(args.startLine) || 1));
+  const wantedEnd = Number(args.endLine) > 0 ? Math.floor(Number(args.endLine)) : Infinity;
+  const encoding = normalizeEncoding(args.encoding) || await sniffEncoding(readAt, size);
+  if (!encoding) return { binary: true, size, content: `[二进制文件，大小 ${size} 字节；用 pc_pull 取回服务器再查看]` };
+
+  let position = tailLines ? Math.max(0, size - TAIL_WINDOW) : 0;
+  if (encoding.startsWith('utf-16')) position -= position % 2;
+  const partialFile = position > 0; // started mid-file: the first line is incomplete
+  let dropFirst = partialFile;
+  const decoder = new TextDecoder(encoding);
+  const utf8 = new TextEncoder();
+  const lines = [];
+  let bytes = 0;
+  let lineNo = 0;
+  let full = false;
+  let cutLine = false;
+  let current = '';
+  let stoppedEarly = false;
+
+  const finishLine = () => {
+    const line = current.endsWith('\r') ? current.slice(0, -1) : current;
+    current = '';
+    if (dropFirst) { dropFirst = false; return; }
+    lineNo += 1;
+    if (tailLines) {
+      lines.push(line);
+      bytes += utf8.encode(line).length + 1;
+      while (lines.length > 1 && (lines.length > tailLines || bytes > maxBytes)) {
+        if (lines.length <= tailLines) full = true;
+        bytes -= utf8.encode(lines.shift()).length + 1;
+      }
+      return;
+    }
+    if (lineNo < startLine || lineNo > wantedEnd || full) return;
+    const length = utf8.encode(line).length + 1;
+    if (lines.length && bytes + length > maxBytes) { full = true; return; }
+    lines.push(line);
+    bytes += length;
+  };
+  const addText = (text) => {
+    // A single enormous line must not grow without limit.
+    const room = maxBytes - current.length;
+    if (text.length > room) cutLine = true;
+    current += room > 0 ? text.slice(0, room) : '';
+  };
+  const feed = (text) => {
+    let from = 0;
+    for (;;) {
+      const nl = text.indexOf('\n', from);
+      if (nl < 0) { if (from < text.length) addText(text.slice(from)); return; }
+      if (nl > from) addText(text.slice(from, nl));
+      finishLine();
+      from = nl + 1;
+    }
+  };
+  while (position < size) {
+    const chunk = await readAt(position, Math.min(512 * 1024, size - position));
+    if (!chunk.length) break;
+    position += chunk.length;
+    feed(decoder.decode(chunk, { stream: true }));
+    if (!tailLines && size > COUNT_LINES_LIMIT && (full || lineNo >= wantedEnd)) { stoppedEarly = true; break; }
+  }
+  if (!stoppedEarly) { feed(decoder.decode()); finishLine(); }
+
+  const last = tailLines ? lineNo : startLine + lines.length - 1;
+  const result = {
+    binary: false,
+    encoding: encoding === 'gb18030' ? 'gbk' : encoding,
+    size,
+    totalLines: stoppedEarly || partialFile ? null : lineNo,
+    startLine: partialFile ? null : tailLines ? lineNo - lines.length + 1 : startLine,
+    endLine: partialFile ? null : last,
+    truncatedByBytes: full || cutLine,
+    content: lines.join('\n'),
+  };
+  if (full && !tailLines) result.nextStartLine = last + 1;
+  if (cutLine) result.note = '有超长的行，只保留了开头部分';
+  if (!tailLines && !lines.length) result.note = `文件只有 ${lineNo} 行，没有第 ${startLine} 行`;
+  return result;
+}
+
+function globToRegex(glob) {
+  return new RegExp(`^${glob.replace(/\*+/g, '*').replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
+}
+// </shared-text>
+
+const FEATURES = ['readRange', 'writeEncoding', 'transfer'];
 const COMPANION_URL = 'http://127.0.0.1:18471';
 const DEVICE_ID_KEY = 'mintcli-local-pc-device-id';
 const DEVICE_LABEL_KEY = 'mintcli-local-pc-device-label';
@@ -187,36 +371,53 @@ async function browserFsRead(rootHandle, args = {}) {
   const target = await resolveHandlePath(rootHandle, args.path);
   if (target.kind !== 'file') throw new Error(`不是文件: ${target.path}`);
   const file = await target.handle.getFile();
-  const maxBytes = Math.min(512 * 1024, Math.max(1024, Number(args.maxBytes) || 512 * 1024));
-  const slice = file.slice(0, maxBytes);
-  const buf = new Uint8Array(await slice.arrayBuffer());
-  for (let i = 0; i < Math.min(buf.length, 4096); i += 1) {
-    if (buf[i] === 0) {
-      return {
-        path: `${rootHandle.name}/${target.path}`,
-        binary: true,
-        size: file.size,
-        content: `[二进制文件，大小 ${file.size} 字节]`,
-      };
-    }
+  const readAt = async (position, length) => new Uint8Array(await file.slice(position, position + length).arrayBuffer());
+  return { path: `${rootHandle.name}/${target.path}`, ...await readTextRange(readAt, file.size, args) };
+}
+
+function toBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function browserFsDownload(rootHandle, args = {}) {
+  if (!args.path) throw new Error('path is required');
+  const target = await resolveHandlePath(rootHandle, args.path);
+  if (target.kind !== 'file') throw new Error(`不是文件: ${target.path}`);
+  const file = await target.handle.getFile();
+  const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+  const length = Math.min(MAX_CHUNK_BYTES, Math.max(1, Math.floor(Number(args.length) || MAX_CHUNK_BYTES)));
+  const bytes = new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
+  return { path: `${rootHandle.name}/${target.path}`, size: file.size, mtimeMs: file.lastModified, offset, bytes: bytes.length, eof: offset + bytes.length >= file.size, data: toBase64(bytes) };
+}
+
+// createWritable() writes to a side file that replaces the target on close(), so a broken transfer never damages it.
+const uploads = new Map();
+async function browserFsUpload(rootHandle, args = {}, allowWrite = false) {
+  if (!allowWrite) throw fail('permission_denied', '浏览器挂载的文件夹当前为只读模式');
+  const id = String(args.uploadId || '');
+  if (!args.path || !id) throw new Error('path and uploadId are required');
+  const drop = async () => { const u = uploads.get(id); uploads.delete(id); if (u) { clearTimeout(u.timer); await u.writable.abort().catch(() => {}); } };
+  if (args.abort) { await drop(); return { path: args.path, aborted: true }; }
+  const offset = Number(args.offset) || 0;
+  if (offset === 0) {
+    await drop();
+    let exists = true;
+    try { await resolveHandlePath(rootHandle, args.path); } catch (err) { if (err?.name !== 'NotFoundError') throw err; exists = false; }
+    if (exists && args.overwrite === false) throw fail('exists', `文件已存在: ${args.path}`);
+    const target = await resolveHandlePath(rootHandle, args.path, { createFile: true });
+    uploads.set(id, { writable: await target.handle.createWritable(), received: 0, path: `${rootHandle.name}/${target.path}` });
   }
-  const text = new TextDecoder('utf-8').decode(buf);
-  const lines = text.split(/\r?\n/);
-  const totalLines = lines.length;
-  const startLine = Math.max(1, Number(args.startLine) || 1);
-  const rawEnd = args.endLine != null ? Number(args.endLine) : totalLines;
-  const endLine = Math.min(totalLines, Number.isFinite(rawEnd) && rawEnd > 0 ? rawEnd : totalLines);
-  const content = startLine <= endLine ? lines.slice(startLine - 1, endLine).join('\n') : '';
-  return {
-    path: `${rootHandle.name}/${target.path}`,
-    binary: false,
-    size: file.size,
-    totalLines,
-    startLine,
-    endLine,
-    truncatedByBytes: file.size > maxBytes,
-    content,
-  };
+  const up = uploads.get(id);
+  if (!up || up.received !== offset) { await drop(); throw fail('bad_offset', '上传不连续，请重试'); }
+  clearTimeout(up.timer);
+  up.timer = setTimeout(() => { void drop(); }, 180_000);
+  const bytes = Uint8Array.from(atob(String(args.data || '')), (c) => c.charCodeAt(0));
+  await up.writable.write(bytes);
+  up.received += bytes.length;
+  if (args.final) { clearTimeout(up.timer); uploads.delete(id); await up.writable.close(); }
+  return { path: up.path, received: up.received, done: Boolean(args.final) };
 }
 
 async function browserFsSearch(rootHandle, args = {}) {
@@ -227,63 +428,63 @@ async function browserFsSearch(rootHandle, args = {}) {
   const glob = typeof args.glob === 'string' ? args.glob.trim() : '';
   const contentSearch = args.contentSearch !== false && Boolean(query);
   const maxResults = Math.min(100, Math.max(1, Number(args.maxResults) || 40));
-  const globRegex = glob
-    ? new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i')
-    : null;
+  const globRegex = glob ? globToRegex(glob) : null;
 
+  const deadline = Date.now() + SEARCH_BUDGET_MS;
   const matches = [];
+  const skipped = new Set();
   let scannedFiles = 0;
-  const MAX_SCAN = 1500;
-
-  async function walk(dirHandle, prefix) {
-    if (matches.length >= maxResults || scannedFiles >= MAX_SCAN) return;
-    for await (const [name, handle] of dirHandle.entries()) {
-      if (matches.length >= maxResults || scannedFiles >= MAX_SCAN) break;
-      const rel = prefix ? `${prefix}/${name}` : name;
-      if (handle.kind === 'directory') {
-        if (!SKIP_DIRS.has(name.toLowerCase())) await walk(handle, rel);
-        continue;
-      }
-      scannedFiles += 1;
-      if (globRegex && !globRegex.test(name) && !globRegex.test(rel)) continue;
-      if (!contentSearch) {
+  let skippedLargeFiles = 0;
+  let stoppedBy = null;
+  // Breadth-first: files near the top are found before any deep folder can use up the time.
+  const queue = [[target.handle, target.path === '.' ? '' : target.path]];
+  scan: for (let head = 0; head < queue.length; head += 1) {
+    const [dirHandle, prefix] = queue[head];
+    queue[head] = null;
+    try {
+      for await (const [name, handle] of dirHandle.entries()) {
+        if (Date.now() > deadline) { stoppedBy = 'time'; break scan; }
+        const rel = prefix ? `${prefix}/${name}` : name;
+        if (handle.kind === 'directory') {
+          if (SKIP_DIRS.has(name.toLowerCase())) skipped.add(name); else queue.push([handle, rel]);
+          continue;
+        }
+        if (scannedFiles >= SEARCH_MAX_FILES) { stoppedBy = 'files'; break scan; }
+        scannedFiles += 1;
+        if (globRegex && !globRegex.test(name) && !globRegex.test(rel)) continue;
         if (!queryLower || rel.toLowerCase().includes(queryLower)) {
           matches.push({ path: rel, matchType: 'filename' });
+          if (matches.length >= maxResults) { stoppedBy = 'maxResults'; break scan; }
         }
-        continue;
-      }
-      if (queryLower && rel.toLowerCase().includes(queryLower)) {
-        matches.push({ path: rel, matchType: 'filename' });
-        if (matches.length >= maxResults) break;
-      }
-      try {
-        const file = await handle.getFile();
-        if (file.size === 0 || file.size > 256 * 1024) continue;
-        const text = await file.text();
-        if (text.includes('\u0000')) continue;
-        const lines = text.split(/\r?\n/);
-        for (let idx = 0; idx < lines.length; idx += 1) {
-          if (lines[idx].toLowerCase().includes(queryLower)) {
-            matches.push({
-              path: rel,
-              matchType: 'content',
-              line: idx + 1,
-              preview: lines[idx].trim().slice(0, 200),
-            });
-            break;
-          }
+        if (!contentSearch) continue;
+        try {
+          const file = await handle.getFile();
+          if (file.size === 0) continue;
+          if (file.size > SEARCH_MAX_FILE_BYTES) { skippedLargeFiles += 1; continue; }
+          const raw = new Uint8Array(await file.arrayBuffer());
+          const encoding = detectEncoding(raw);
+          if (!encoding) continue;
+          const lines = new TextDecoder(encoding).decode(raw).split(/\r?\n/);
+          const idx = lines.findIndex((line) => line.toLowerCase().includes(queryLower));
+          if (idx < 0) continue;
+          matches.push({ path: rel, matchType: 'content', line: idx + 1, preview: lines[idx].trim().slice(0, 200) });
+          if (matches.length >= maxResults) { stoppedBy = 'maxResults'; break scan; }
+        } catch {
+          // ignore unreadable
         }
-      } catch {
-        // ignore unreadable
       }
+    } catch {
+      // ignore unreadable folders
     }
   }
-
-  await walk(target.handle, target.path === '.' ? '' : target.path);
   return {
     root: rootHandle.name,
     scannedFiles,
-    truncated: matches.length >= maxResults || scannedFiles >= MAX_SCAN,
+    truncated: Boolean(stoppedBy),
+    ...(stoppedBy ? { stoppedBy } : {}),
+    ...(stoppedBy === 'time' || stoppedBy === 'files' ? { note: '目录太大，没有搜完；请用 path 指定更小的范围' } : {}),
+    ...(skipped.size ? { skippedDirs: [...skipped].slice(0, 20) } : {}),
+    ...(skippedLargeFiles ? { skippedLargeFiles } : {}),
     matches,
   };
 }
@@ -300,13 +501,14 @@ async function browserFsWrite(rootHandle, args = {}, allowWrite = false) {
       if (e.message && e.message.includes('overwrite=false')) throw e;
     }
   }
+  const data = encodeText(args.content, normalizeEncoding(args.encoding) || 'utf-8');
   const target = await resolveHandlePath(rootHandle, args.path, { createFile: true });
   const writable = await target.handle.createWritable();
-  await writable.write(args.content);
+  await writable.write(data);
   await writable.close();
   return {
     path: `${rootHandle.name}/${target.path}`,
-    bytesWritten: new TextEncoder().encode(args.content).length,
+    bytesWritten: data.length,
     ok: true,
   };
 }
@@ -359,6 +561,11 @@ function getBridge() {
         write: Boolean((hasComp && comp.permissions?.write) || (hasDir && state.dirWrite)),
         exec: Boolean(hasComp && comp.permissions?.exec),
       },
+      proto: 2,
+      machineId: comp?.machineId || '',
+      agentVersion: comp?.version || '',
+      // With an old companion, calls are forwarded to it, so only claim what it can do.
+      features: hasComp ? (comp.features || []) : FEATURES,
       focused: !document.hidden,
       userAgent: navigator.userAgent,
     };
@@ -450,6 +657,8 @@ function getBridge() {
         case 'pc_read': return browserFsRead(state.dirHandle, browserParams);
         case 'pc_search': return browserFsSearch(state.dirHandle, browserParams);
         case 'pc_write': return browserFsWrite(state.dirHandle, browserParams, state.dirWrite);
+        case 'pc_download': return browserFsDownload(state.dirHandle, browserParams);
+        case 'pc_upload': return browserFsUpload(state.dirHandle, browserParams, state.dirWrite);
         default: throw new Error(`不支持的操作: ${method}`);
       }
     }
@@ -467,6 +676,8 @@ function getBridge() {
       case 'pc_read': return browserFsRead(state.dirHandle, params);
       case 'pc_search': return browserFsSearch(state.dirHandle, params);
       case 'pc_write': return browserFsWrite(state.dirHandle, params, state.dirWrite);
+      case 'pc_download': return browserFsDownload(state.dirHandle, params);
+      case 'pc_upload': return browserFsUpload(state.dirHandle, params, state.dirWrite);
       default: throw new Error(`不支持的操作: ${method}`);
     }
   }
@@ -521,7 +732,11 @@ function getBridge() {
       } catch {
         return;
       }
-      if (!msg || typeof msg !== 'object') return;
+      if (!msg || typeof msg !== 'object' || state.ws !== ws) return;
+      if (msg.type === 'ping') {
+        ws.send('{"type":"pong"}');
+        return;
+      }
       if (msg.type === 'kicked') {
         state.kicked = true;
         state.wsError = msg.reason || '连接被替换或已手动断开';
@@ -761,7 +976,7 @@ export async function mount(el, api) {
   <h3><span class="dot ${b.wsState === 'connected' ? 'on' : ''}"></span>当前浏览器连接状态：${b.wsState === 'connected' ? '已连接' : b.wsState === 'connecting' ? '连接中…' : '未连接'} ${b.wsState === 'disconnected' && (b.dirHandle || b.companionInfo) ? '<button id="lpc-reconnect" style="margin-left:auto">重新连接</button>' : ''}</h3>
   <div class="kv"><div>当前电脑名称</div><div><input id="lpc-label" type="text" value="${esc(draftLabel)}" style="width:220px" /> <button id="lpc-save-label">保存</button></div></div>
   <div class="kv"><div>浏览器挂载目录</div><div>${b.dirHandle ? `<span class="ok">${esc(b.dirHandle.name)}</span> (${b.dirWrite ? '读写' : '只读'})${b.companionInfo ? ' · 混合模式路径前缀 <code>@browser/</code>' : ''}` : '<span class="mute">未挂载</span>'}</div></div>
-  <div class="kv"><div>本机全能伴侣 (127.0.0.1:18471)</div><div>${b.companionInfo ? `<span class="ok">已检测到 · ${esc(b.companionInfo.label)}</span> (写:${b.companionInfo.permissions?.write ? '开' : '关'} / 命令:${b.companionInfo.permissions?.exec ? '开' : '关'})` : '<span class="mute">未检测到本地伴侣进程</span>'}</div></div>
+  <div class="kv"><div>本机全能伴侣 (127.0.0.1:18471)</div><div>${b.companionInfo ? `<span class="ok">已检测到 · ${esc(b.companionInfo.label)}</span> (写:${b.companionInfo.permissions?.write ? '开' : '关'} / 命令:${b.companionInfo.permissions?.exec ? '开' : '关'})${serverStatus?.companionVersion && b.companionInfo.version !== serverStatus.companionVersion ? ` <span class="warn">版本 ${esc(b.companionInfo.version || '1.0.0')}，最新 ${esc(serverStatus.companionVersion)}，请重新下载安装包</span>` : ''}` : '<span class="mute">未检测到本地伴侣进程</span>'}</div></div>
   ${b.wsError ? `<div class="msg bad">${esc(b.wsError)}</div>` : ''}
 </div>
 
@@ -781,18 +996,22 @@ export async function mount(el, api) {
   <h3>方式 2：本机全能伴侣（任意目录检索 + 终端命令）</h3>
   <div class="mute" style="font-size:13px;margin-bottom:10px">如果你需要让 AI 访问多个目录、不受浏览器沙箱限制或执行终端命令（<code>pc_exec</code>），在当前电脑运行一个零依赖的轻量小脚本即可，网页会自动通过加密通道把它桥接回服务器。</div>
   <div class="row">
-    <button class="primary" id="lpc-dl-companion" ${busy === 'dl-comp' ? 'disabled' : ''}>${busy === 'dl-comp' ? '打包中…' : '下载本机伴侣 (zip)'}</button>
-    <button id="lpc-dl-ext" ${busy === 'dl-ext' ? 'disabled' : ''}>${busy === 'dl-ext' ? '打包中…' : '下载自动保活 Chrome 扩展 (可选)'}</button>
+    <button class="primary" id="lpc-dl-kit" ${busy === 'dl-kit' ? 'disabled' : ''}>${busy === 'dl-kit' ? '打包中…' : '下载电脑端安装包 (zip)'}</button>
     <button id="lpc-probe">重新探测本机伴侣</button>
     <button id="lpc-rotate">重置配对密钥</button>
   </div>
-  <div class="mute" style="font-size:12px;margin-top:8px">解压伴侣 zip 后双击 <code>start-windows-readonly.bat</code>（或运行 <code>node pc-agent.mjs --allow-write --allow-exec</code>）。<span class="warn">注意：开启 <code>--allow-exec</code> 后终端命令可访问当前系统用户权限范围内的任意路径，请按需开启。</span></div>
+  <ol class="mute" style="font-size:12px;margin:10px 0 0;padding-left:18px">
+    <li>解压后双击 <code>install-full.bat</code>（读写 + 执行命令）或 <code>install-readonly.bat</code>（只读）。它在后台运行，登录 Windows 时自动启动。需要 Node.js 18+。</li>
+    <li>在 <code>chrome://extensions</code> 移除旧的两个 mintcli 扩展，再用「加载已解压的扩展程序」依次选择 <code>用户文件夹\\mintcli-pc\\extensions</code> 里的文件夹。「我的 Chrome」的扩展也在里面。</li>
+    <li>刷新一次本页。</li>
+  </ol>
+  <div class="mute" style="font-size:12px;margin-top:8px"><span class="warn">选 full 后，AI 可以随时在这台电脑上以你的用户权限执行命令，请按需选择。</span>macOS / Linux 用包里的 <code>companion/start-mac-linux.sh</code>。安装包带有配对密钥，不要发给别人。</div>
 </div>
 
 <div class="card">
   <h3><span class="dot ${devs.length ? 'on' : ''}"></span>服务端在线电脑路由（当前共 ${devs.length} 台在线）</h3>
   <div class="row" style="margin-bottom:8px">
-    <span class="mute" style="font-size:13px">调度策略：<b>${serverStatus?.selectionMode === 'pinned' ? '固定设备' : '自动跟随当前活跃网页'}</b>${serverStatus?.selectionMode === 'pinned' && serverStatus?.pinnedDeviceOnline === false ? ' <span class="warn">（固定设备已离线，已临时回退）</span>' : ''}</span>
+    <span class="mute" style="font-size:13px">调度策略：<b>${serverStatus?.selectionMode === 'pinned' ? '固定设备' : '自动跟随当前活跃网页'}</b>${serverStatus?.selectionMode === 'pinned' && serverStatus?.pinnedDeviceOnline === false ? ` <span class="warn">（「${esc(serverStatus.pinnedLabel || '')}」不在线：操作会直接报错，不会转到其他电脑）</span>` : ''}</span>
     ${serverStatus?.selectionMode === 'pinned' ? '<button id="lpc-auto">切回自动跟随当前网页</button>' : ''}
     <button id="lpc-test" ${devs.length && busy !== 'test' ? '' : 'disabled'}>${busy === 'test' ? '测试中…' : '测试读取当前电脑根目录'}</button>
     <button id="lpc-refresh">刷新列表</button>
@@ -816,8 +1035,8 @@ export async function mount(el, api) {
 <div class="card">
   <h3>全模型 / 全 Agent 通用调用方式</h3>
   <div class="mute" style="font-size:13px">切回聊天界面后，无论使用 <b>Claude / Codex / Antigravity / Cursor / OpenCode</b>，都可以直接对它说「看看我电脑当前文件夹里的文件」：</div>
-  <pre>MCP 工具（mintcli-local-pc）：pc_status · pc_list · pc_search · pc_read · pc_write · pc_exec
-命令行快捷方式（支持所有带终端的模型）：localpc status | localpc list | localpc read &lt;path&gt;</pre>
+  <pre>MCP 工具（mintcli-local-pc）：pc_status · pc_list · pc_search · pc_read · pc_write · pc_exec · pc_pull / pc_push（传任意文件）
+命令行快捷方式（支持所有带终端的模型）：localpc status | list | read &lt;path&gt; | pull &lt;path&gt; | push &lt;本地文件&gt; &lt;path&gt;</pre>
 </div>
 
 <div class="card">
@@ -881,27 +1100,14 @@ export async function mount(el, api) {
       };
     }
 
-    root.querySelector('#lpc-dl-companion').onclick = async () => {
-      busy = 'dl-comp';
+    root.querySelector('#lpc-dl-kit').onclick = async () => {
+      busy = 'dl-kit';
       render(true);
-      const res = await rpc('GET', '/companion-zip');
+      const res = await rpc('GET', `/kit-zip?origin=${encodeURIComponent(location.origin)}`);
       busy = '';
       if (res?.ok && res.base64) {
         downloadBase64Zip(res.filename, res.base64);
-        say('已下载本机伴侣压缩包，解压后运行即可。', 'ok');
-      } else {
-        say(res?.error || '下载失败', 'bad');
-      }
-    };
-
-    root.querySelector('#lpc-dl-ext').onclick = async () => {
-      busy = 'dl-ext';
-      render(true);
-      const res = await rpc('GET', `/extension-zip?origin=${encodeURIComponent(location.origin)}`);
-      busy = '';
-      if (res?.ok && res.base64) {
-        downloadBase64Zip(res.filename, res.base64);
-        say('已下载保活扩展压缩包，可在 chrome://extensions 开启开发者模式加载。', 'ok');
+        say('安装包已下载，解压后按上面的步骤安装。', 'ok');
       } else {
         say(res?.error || '下载失败', 'bad');
       }

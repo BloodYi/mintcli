@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "mintcli Chrome Bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "让你自己服务器上的 mintcli agent 操作这个 Chrome（标签页、点击、输入、截图）。只连接你填入的服务器地址。",
   "minimum_chrome_version": "116",
   "permissions": ["debugger", "tabs", "tabGroups", "storage", "alarms"],

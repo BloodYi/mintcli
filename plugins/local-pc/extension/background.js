@@ -12,6 +12,15 @@ let ws = null;
 let enabled = true;
 let kicked = false;
 let lastError = '';
+let lastSeen = 0; // last message from the server; it pings every 10 s
+
+// Chrome stops this worker whenever it is idle, so a disconnect the user asked for has to be stored,
+// otherwise the next alarm would connect again.
+function setKicked(value, reason = '') {
+  kicked = value;
+  lastError = reason;
+  void chrome.storage.local.set({ kicked: value, kickReason: reason });
+}
 
 async function loadDefaults() {
   try {
@@ -19,7 +28,11 @@ async function loadDefaults() {
     if (res.ok) config = { ...config, ...(await res.json()) };
   } catch {}
 
-  const stored = await chrome.storage.local.get(['enabled', 'authState', 'extDeviceId', 'companionSecretOverride']);
+  const stored = await chrome.storage.local.get(['enabled', 'authState', 'extDeviceId', 'companionSecretOverride', 'kicked', 'kickReason']);
+  if (stored.kicked === true) {
+    kicked = true;
+    lastError = stored.kickReason || '';
+  }
   if (typeof stored.enabled === 'boolean') enabled = stored.enabled;
   if (stored.authState && typeof stored.authState === 'object') authState = { ...authState, ...stored.authState };
   if (typeof stored.companionSecretOverride === 'string' && stored.companionSecretOverride.trim()) {
@@ -42,6 +55,7 @@ async function probeCompanion() {
     const res = await fetch(`${config.companionUrl}/health`, {
       headers: { 'x-pc-agent-token': config.companionSecret },
       cache: 'no-store',
+      signal: AbortSignal.timeout(5000),
     });
     if (res.ok) {
       companionInfo = await res.json();
@@ -100,13 +114,10 @@ function updateBadge() {
 
 async function ensureConnected({ force = false } = {}) {
   await ready;
-  if (force) {
-    kicked = false;
-    lastError = '';
-  }
+  if (force) setKicked(false);
   updateBadge();
   if (!enabled || kicked || !authState.origin || !authState.token) return;
-  if (config.originHint && authState.origin !== config.originHint) return;
+  if (authState.origin !== config.originHint) return;
   const info = await probeCompanion();
   if (!info) {
     if (ws) { try { ws.close(1000, 'companion offline'); } catch {} ws = null; }
@@ -119,6 +130,7 @@ async function ensureConnected({ force = false } = {}) {
   const url = `${wsBase}/plugin-ws/local-pc?token=${encodeURIComponent(authState.token)}`;
   const socket = new WebSocket(url);
   ws = socket;
+  lastSeen = Date.now();
   lastError = '';
 
   socket.onopen = () => {
@@ -132,6 +144,10 @@ async function ensureConnected({ force = false } = {}) {
       roots: info.roots || [],
       permissions: info.permissions || { read: true, write: false, exec: false },
       companionConnected: true,
+      proto: 2,
+      machineId: info.machineId || '',
+      agentVersion: info.version || '',
+      features: info.features || [],
       focused: false,
     }));
     updateBadge();
@@ -140,10 +156,15 @@ async function ensureConnected({ force = false } = {}) {
   socket.onmessage = async (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
-    if (!msg || typeof msg !== 'object') return;
+    // A replaced socket may still deliver its goodbye; it must not affect the connection that replaced it.
+    if (!msg || typeof msg !== 'object' || ws !== socket) return;
+    lastSeen = Date.now();
+    if (msg.type === 'ping') {
+      socket.send('{"type":"pong"}');
+      return;
+    }
     if (msg.type === 'kicked') {
-      kicked = true;
-      lastError = msg.reason || '已被服务端断开，请在弹窗点击重新连接';
+      setKicked(true, msg.reason || '已被服务端断开，请在弹窗点击重新连接');
       updateBadge();
       return;
     }
@@ -164,10 +185,10 @@ async function ensureConnected({ force = false } = {}) {
   };
 
   socket.onclose = (ev) => {
-    if (ws === socket) ws = null;
+    if (ws !== socket) return;
+    ws = null;
     if (ev.code === 4409) {
-      kicked = true;
-      if (!lastError) lastError = ev.reason || '连接已断开';
+      if (!kicked) setKicked(true, ev.reason || '连接已断开');
     } else if (ev.code === 4404 && enabled && !kicked) {
       void wakePluginServer().finally(() => {
         if (enabled && !kicked && !ws) setTimeout(() => void ensureConnected(), 1500);
@@ -184,6 +205,14 @@ async function ensureConnected({ force = false } = {}) {
 function tickKeepalive() {
   void ready.then(() => {
     if (!enabled || kicked) return;
+    if (ws && ws.readyState === WebSocket.OPEN && Date.now() - lastSeen > 60_000) {
+      // Nothing from the server for a minute (sleep, network change): the socket is dead, start over.
+      const dead = ws;
+      ws = null;
+      try { dead.close(); } catch {}
+      void ensureConnected();
+      return;
+    }
     if (ws && ws.readyState === WebSocket.OPEN) {
       try {
         ws.send(JSON.stringify({ type: 'ping' }));
@@ -205,6 +234,9 @@ function tickKeepalive() {
               roots: info.roots || [],
               permissions: info.permissions || { read: true, write: false, exec: false },
               companionConnected: true,
+              machineId: info.machineId || '',
+              agentVersion: info.version || '',
+              features: info.features || [],
             }));
           } catch {
             // ignore
@@ -235,8 +267,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     await ready;
     if (msg?.type === 'mintcli_session' && sender.tab) {
       const origin = typeof msg.origin === 'string' ? msg.origin : '';
-      // Strictly require matching originHint when configured so unrelated sites never overwrite authState.
-      if (!config.originHint || origin === config.originHint) {
+      // Only the site this extension was downloaded from may hand over a session.
+      if (config.originHint && origin === config.originHint) {
         authState = {
           origin,
           token: String(msg.token || ''),
@@ -267,7 +299,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try { ws.close(1000, 'paused'); } catch {}
         ws = null;
       }
-      if (enabled) kicked = false;
       void ensureConnected({ force: enabled });
       sendResponse({ ok: true, enabled });
       return;
