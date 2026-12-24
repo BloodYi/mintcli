@@ -2,6 +2,7 @@ import { cn, quotaTone } from '@/shared/utils';
 import {
   extractSwitcherQuotaItems,
   formatResetCountdown,
+  isAuthExpiredSnapshot,
   isManagedQuotaSnapshot,
   isQuotaSupportedKind,
   type SwitcherQuotaSnapshot,
@@ -61,6 +62,7 @@ type AccountQuotaInlineProps = {
   loading?: boolean;
   blocked?: boolean;
   authorized?: boolean;
+  authExpired?: boolean;
   /** Shows a subtle "Gemini" prefix for agy when rendered outside the agy-only page (e.g. overview active card). */
   showProviderHint?: boolean;
   className?: string;
@@ -74,10 +76,27 @@ export function AccountQuotaInline({
   loading = false,
   blocked = false,
   authorized = true,
+  authExpired = false,
   showProviderHint = false,
   className,
 }: AccountQuotaInlineProps) {
   if (!isQuotaSupportedKind(kind) || !authorized || blocked) return null;
+
+  if (authExpired || isAuthExpiredSnapshot(snapshot)) {
+    const message = snapshot?.reason || '授权已失效，请重新登录';
+    return (
+      <span
+        data-testid="switcher-account-quota"
+        title={message}
+        className={cn('mt-1.5 flex flex-wrap items-center gap-1', className)}
+      >
+        <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] font-medium leading-4 text-amber-700 dark:text-amber-400">
+          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+          <span>{message}</span>
+        </span>
+      </span>
+    );
+  }
 
   const items = extractSwitcherQuotaItems(kind, snapshot);
 

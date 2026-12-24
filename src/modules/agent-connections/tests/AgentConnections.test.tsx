@@ -493,3 +493,58 @@ it('shows Gemini-only quota & reset countdown for agy plus Codex and Claude quot
     slot.remove();
   }
 });
+
+it('shows Cursor Premium quota and explicit Codex revoked-auth warnings in the account switcher', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const accounts: AgentConnectionChoice[] = [
+    { id: 'cursor:default', accountId: 'default', provider: 'cursor', kind: 'cursor', name: 'Cursor', email: 'cursor-user@example.com', subscriptionTier: 'Premium', current: true, authorized: true },
+    { id: 'codex:biz', accountId: 'biz', provider: 'codex', kind: 'chatgpt', name: 'Business', email: 'biz@example.com', subscriptionTier: 'Team Standard', current: true, authorized: true, authExpired: true },
+    { id: 'codex:new', accountId: 'new', provider: 'codex', kind: 'chatgpt', name: 'Codex 新账号', email: 'new@example.com', subscriptionTier: 'Team Standard', current: false, authorized: true, authExpired: true },
+  ];
+  vi.mocked(api.agentConnections.list).mockResolvedValue(Response.json({ activeId: 'cursor:default', connections: accounts }));
+  vi.mocked(api.agentConnections.quotas).mockResolvedValue(Response.json({
+    connections: accounts,
+    refreshing: false,
+    quotas: {
+      'cursor:default': {
+        connectionId: 'cursor:default',
+        status: 'available',
+        planType: 'Premium',
+        windows: [{ bucket: '周期额度', type: 'weekly', minutes: 10080, remainingPercent: 95, resetsAt: nowSec + 6 * 86400 }],
+      },
+      'codex:biz': {
+        connectionId: 'codex:biz',
+        status: 'auth_expired',
+        authExpired: true,
+        reason: '授权已失效，请重新登录',
+        windows: [],
+      },
+      'codex:new': {
+        connectionId: 'codex:new',
+        status: 'auth_expired',
+        authExpired: true,
+        reason: '授权已失效，请重新登录',
+        windows: [],
+      },
+    },
+  }));
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+
+  const slot = document.createElement('div');
+  document.body.appendChild(slot);
+  try {
+    render(<AgentConnections provider="cursor" sessionId="existing" disabled={false} onChoice={vi.fn()} onProviderChange={vi.fn()} desktopHeader desktopSlot={slot} />);
+    const chip = await within(slot).findByRole('button', { name: '切换账号' });
+    await waitFor(() => expect(chip.textContent).toContain('Premium'));
+
+    fireEvent.click(chip);
+    const menu = await screen.findByRole('menu');
+    await waitFor(() => expect(within(menu).getAllByText('95%').length).toBeGreaterThan(0));
+    expect(within(menu).getByText('2 个账号授权已失效，请重新登录')).toBeTruthy();
+
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^Codex/ }));
+    expect(within(menu).getAllByText('授权已失效，请重新登录')).toHaveLength(2);
+  } finally {
+    slot.remove();
+  }
+});

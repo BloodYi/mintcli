@@ -17,6 +17,7 @@ import { DesktopAccountSwitcher } from '@/modules/agent-connections/DesktopAccou
 import { AgyAccountPanel } from '@/modules/agent-connections/AgyAccountPanel';
 import { groupConnectionsByKind, providerIconBadgeClass, shouldInlineAccountBadge } from '@/modules/agent-connections/accountGroups';
 import {
+  isAuthExpiredSnapshot,
   isQuotaSupportedKind,
   summarizeGroupQuota,
   useShowSwitcherQuota,
@@ -306,7 +307,8 @@ export function AgentConnections({
               {mobileActiveGroup.accounts.map((item) => {
                 const isSelected = active?.id === item.id;
                 const blocked = Boolean(item.verification?.blocked);
-                const badge = blocked ? '需验证' : item.subscriptionTier || undefined;
+                const expired = Boolean(item.authExpired || isAuthExpiredSnapshot(mobileQuotas[item.id]));
+                const badge = blocked ? '需验证' : expired ? '授权已失效' : item.subscriptionTier || undefined;
                 const inlineBadge = shouldInlineAccountBadge(item.name, badge);
                 const subtitleParts: string[] = [];
                 if (item.kind === 'api' && item.agent) {
@@ -362,7 +364,7 @@ export function AgentConnections({
                           <span
                             className={cn(
                               'shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none',
-                              blocked
+                              blocked || expired
                                 ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
                                 : 'bg-primary/10 text-primary',
                             )}
@@ -377,7 +379,7 @@ export function AgentConnections({
                             <span
                               className={cn(
                                 'rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none',
-                                blocked
+                                blocked || expired
                                   ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
                                   : 'bg-primary/10 text-primary',
                               )}
@@ -397,6 +399,7 @@ export function AgentConnections({
                           loading={mobileQuotasLoading || mobileQuotasRefreshing}
                           blocked={blocked}
                           authorized={item.authorized}
+                          authExpired={expired}
                         />
                       )}
                     </span>
@@ -454,12 +457,18 @@ export function AgentConnections({
                         loading={mobileQuotasLoading || mobileQuotasRefreshing}
                         blocked={Boolean(group.accounts[0].verification?.blocked)}
                         authorized={group.accounts[0].authorized}
+                        authExpired={Boolean(group.accounts[0].authExpired || isAuthExpiredSnapshot(mobileQuotas[group.accounts[0].id]))}
                         showProviderHint
                       />
                     ) : (() => {
                       const summary = summarizeGroupQuota(group.kind, group.accounts, mobileQuotas, mobileQuotaNow);
                       return summary ? (
-                        <span className="mt-1 block truncate text-[10.5px] leading-4 tabular-nums text-muted-foreground/85">
+                        <span className={cn(
+                          'mt-1 block truncate text-[10.5px] leading-4 tabular-nums',
+                          summary.includes('授权已失效')
+                            ? 'font-medium text-amber-700 dark:text-amber-400'
+                            : 'text-muted-foreground/85',
+                        )}>
                           {summary}
                         </span>
                       ) : null;
@@ -583,7 +592,8 @@ export function AgentConnections({
               <LLMProviderLogo provider={item.provider} className="h-3.5 w-3.5 shrink-0" />
               <span className="shrink-0 text-xs text-muted-foreground">{labels[item.kind]}</span>
               <strong className="min-w-0 truncate">{item.name}</strong>
-              {item.subscriptionTier && !blocked && <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold text-primary">{item.subscriptionTier}</span>}
+              {item.subscriptionTier && !blocked && !item.authExpired && <span className="shrink-0 rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold text-primary">{item.subscriptionTier}</span>}
+              {item.authExpired && !item.verification?.required && <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-700 dark:text-amber-400">授权已失效</span>}
               {item.verification?.required && <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-700 dark:text-amber-400">需验证</span>}
             </span>
             <span className="mt-0.5 block truncate text-xs text-muted-foreground">{[item.email && item.email !== item.name ? item.email : '', item.email ? '' : (item.authorized ? '已保存授权' : '等待登录'), active?.id === item.id ? '当前使用' : ''].filter(Boolean).join(' · ') || '\u00a0'}</span>

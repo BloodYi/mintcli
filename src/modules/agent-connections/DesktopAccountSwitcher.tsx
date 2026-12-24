@@ -7,6 +7,7 @@ import type { AgentConnectionChoice, AgentConnectionsCatalog } from '@/shared/ty
 import { cn, formatCompactAccountLabel } from '@/shared/utils';
 import { groupConnectionsByKind, providerIconBadgeClass, shouldInlineAccountBadge } from '@/modules/agent-connections/accountGroups';
 import {
+  isAuthExpiredSnapshot,
   isQuotaSupportedKind,
   summarizeGroupQuota,
   useShowSwitcherQuota,
@@ -447,8 +448,9 @@ export function DesktopAccountSwitcher({
             {currentGroup.accounts.map((item) => {
               const isActive = item.id === active?.id;
               const blocked = Boolean(item.verification?.blocked);
+              const expired = Boolean(item.authExpired || isAuthExpiredSnapshot(quotas[item.id]));
               const label = `${item.name}${agentLabel(item)}`;
-              const badge = blocked ? '需验证' : item.subscriptionTier || undefined;
+              const badge = blocked ? '需验证' : expired ? '授权已失效' : item.subscriptionTier || undefined;
               const inlineBadge = shouldInlineAccountBadge(label, badge);
               const distinctEmail = item.email && item.email !== item.name ? item.email : '';
               const verifyNote = item.verification?.required
@@ -509,7 +511,7 @@ export function DesktopAccountSwitcher({
                         <span
                           className={cn(
                             'shrink-0 rounded-full px-2 py-px text-[10px] font-semibold leading-4',
-                            blocked
+                            blocked || expired
                               ? 'bg-amber-500/15 text-amber-700 ring-1 ring-inset ring-amber-500/20 dark:text-amber-400'
                               : isActive
                                 ? 'bg-primary/12 text-primary ring-1 ring-inset ring-primary/20'
@@ -527,7 +529,7 @@ export function DesktopAccountSwitcher({
                           <span
                             className={cn(
                               'inline-flex max-w-full items-center truncate rounded-full px-2 py-px text-[10px] font-semibold leading-4',
-                              blocked
+                              blocked || expired
                                 ? 'bg-amber-500/15 text-amber-700 ring-1 ring-inset ring-amber-500/20 dark:text-amber-400'
                                 : isActive
                                   ? 'bg-primary/12 text-primary ring-1 ring-inset ring-primary/20'
@@ -565,6 +567,7 @@ export function DesktopAccountSwitcher({
                         loading={quotasLoading || quotasRefreshing}
                         blocked={blocked}
                         authorized={item.authorized}
+                        authExpired={expired}
                       />
                     )}
                   </span>
@@ -608,6 +611,10 @@ export function DesktopAccountSwitcher({
                 <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-px text-[10px] font-semibold leading-4 text-amber-700 ring-1 ring-inset ring-amber-500/20 dark:text-amber-400">
                   需验证
                 </span>
+              ) : (active?.authExpired || (active && isAuthExpiredSnapshot(quotas[active.id]))) ? (
+                <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-px text-[10px] font-semibold leading-4 text-amber-700 ring-1 ring-inset ring-amber-500/20 dark:text-amber-400">
+                  授权已失效
+                </span>
               ) : active?.subscriptionTier ? (
                 <span
                   className="max-w-[165px] truncate rounded-full bg-primary/12 px-2 py-px text-[10px] font-semibold leading-4 text-primary ring-1 ring-inset ring-primary/15"
@@ -649,6 +656,7 @@ export function DesktopAccountSwitcher({
                       loading={quotasLoading || quotasRefreshing}
                       blocked={Boolean(active.verification?.blocked)}
                       authorized={active.authorized}
+                      authExpired={Boolean(active.authExpired || isAuthExpiredSnapshot(quotas[active.id]))}
                       showProviderHint
                     />
                   )}
@@ -745,12 +753,18 @@ export function DesktopAccountSwitcher({
                             loading={quotasLoading || quotasRefreshing}
                             blocked={Boolean(group.accounts[0].verification?.blocked)}
                             authorized={group.accounts[0].authorized}
+                            authExpired={Boolean(group.accounts[0].authExpired || isAuthExpiredSnapshot(quotas[group.accounts[0].id]))}
                             showProviderHint
                           />
                         ) : (() => {
                           const summary = summarizeGroupQuota(group.kind, group.accounts, quotas, quotaNow);
                           return summary ? (
-                            <span className="mt-1 block truncate text-[10.5px] leading-4 tabular-nums text-muted-foreground/85">
+                            <span className={cn(
+                              'mt-1 block truncate text-[10.5px] leading-4 tabular-nums',
+                              summary.includes('授权已失效')
+                                ? 'font-medium text-amber-700 dark:text-amber-400'
+                                : 'text-muted-foreground/85',
+                            )}>
                               {summary}
                             </span>
                           ) : null;
@@ -855,9 +869,14 @@ export function DesktopAccountSwitcher({
         <span className="min-w-0 truncate" title={title}>
           {active ? formatCompactAccountLabel(active) : '选择账号'}
         </span>
-        {active?.subscriptionTier && !active.verification?.blocked && (
+        {active?.subscriptionTier && !active.verification?.blocked && !active.authExpired && (
           <span className="workspace-header-extra shrink-0 rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold leading-4 text-primary">
             {active.subscriptionTier}
+          </span>
+        )}
+        {active?.authExpired && !active.verification?.required && (
+          <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold leading-4 text-amber-700 dark:text-amber-400">
+            授权已失效
           </span>
         )}
         {active?.verification?.required && (

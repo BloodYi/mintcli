@@ -315,3 +315,43 @@ it('renders Workspace/Enterprise managed quota summaries and Gemini Admin Consol
   const pill = screen.getByRole('button', { name: '展开账号额度' });
   expect(pill.textContent).toContain('团队配额');
 });
+
+it('shows an explicit re-login alert when auth is expired instead of rendering stale quota bars', async () => {
+  vi.mocked(api.agentConnections.quota).mockResolvedValue(Response.json({
+    connectionId: 'codex:revoked',
+    status: 'auth_expired',
+    authExpired: true,
+    reason: '授权已失效，请重新登录',
+    windows: [{ bucket: 'codex', minutes: 300, remainingPercent: 64, resetsAt: null }],
+  }));
+
+  render(<AccountQuota id="codex:revoked" floating />);
+  const card = await screen.findByRole('region', { name: '当前账号额度' });
+  expect(within(card).getByRole('alert').textContent).toContain('授权已失效，请重新登录');
+  expect(within(card).queryByText('64%')).toBeNull();
+
+  fireEvent.click(within(card).getByRole('button', { name: '收起账号额度' }));
+  const pill = screen.getByRole('button', { name: '展开账号额度' });
+  expect(pill.textContent).toContain('授权已失效');
+  expect(pill.textContent).not.toContain('64%');
+});
+
+it('renders Cursor Premium plan tier, weekly remaining quota and official dashboard link', async () => {
+  vi.mocked(api.agentConnections.quota).mockResolvedValue(Response.json({
+    connectionId: 'cursor:default',
+    status: 'available',
+    planType: 'Premium',
+    dashboardUrl: 'https://cursor.com/dashboard?tab=usage',
+    checkedAt: Date.parse('2030-02-01T03:47:27Z'),
+    windows: [
+      { bucket: '周期额度', type: 'weekly', minutes: 10080, remainingPercent: 95, resetsAt: Date.parse('2030-02-08T03:01:00Z') / 1000 },
+    ],
+  }));
+
+  render(<AccountQuota id="cursor:default" floating />);
+  const card = await screen.findByRole('region', { name: '当前账号额度' });
+  expect(within(card).getByText('Premium')).toBeTruthy();
+  const win = within(card).getByRole('region', { name: '周期额度 · 7 天额度' });
+  expect(within(win).getByText('95%')).toBeTruthy();
+  expect(within(card).getByRole('link', { name: '查看官方额度 ↗' }).getAttribute('href')).toBe('https://cursor.com/dashboard?tab=usage');
+});

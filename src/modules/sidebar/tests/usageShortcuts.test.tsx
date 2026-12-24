@@ -295,7 +295,7 @@ test('usage outside the sessions is listed, added to the total and refreshed aft
 test('managed Gemini Teams / Enterprise accounts show a dedicated organization card instead of unavailable', async () => {
   const connections = [
     { id: 'antigravity:p1', authorized: true, kind: 'antigravity', name: 'Personal', subscriptionTier: 'PaidPro' },
-    { id: 'antigravity:team', authorized: true, kind: 'antigravity', name: 'admin@team.example.com', subscriptionTier: 'Gemini Teams Premium' },
+    { id: 'antigravity:team', authorized: true, kind: 'antigravity', name: 'cursor-user@example.com', subscriptionTier: 'Gemini Teams Premium' },
   ];
   vi.spyOn(api.agentConnections, 'quotas').mockResolvedValue(json({
     connections,
@@ -331,4 +331,42 @@ test('managed Gemini Teams / Enterprise accounts show a dedicated organization c
   expect(within(teamSection).getByText(/组织托管 · 1 个账号/)).toBeTruthy();
   expect(within(teamSection).getByRole('link', { name: /Gemini 管理后台/ })).toBeTruthy();
   expect(screen.queryByText(/暂无额度数据，未计入合计/)).toBeNull();
+});
+
+test('total quota includes Cursor Premium and flags revoked Codex accounts separately instead of counting stale snapshots', async () => {
+  const connections = [
+    { id: 'cursor:default', authorized: true, kind: 'cursor', name: 'Cursor', subscriptionTier: 'Premium' },
+    { id: 'codex:biz', authorized: true, authExpired: true, kind: 'chatgpt', name: 'Business', subscriptionTier: 'Team Standard' },
+  ];
+  vi.spyOn(api.agentConnections, 'quotas').mockResolvedValue(json({
+    connections,
+    quotas: {
+      'cursor:default': {
+        connectionId: 'cursor:default',
+        status: 'available',
+        planType: 'Premium',
+        checkedAt: Date.now(),
+        windows: [{ bucket: '周期额度', type: 'weekly', minutes: 10080, remainingPercent: 95 }],
+      },
+      'codex:biz': {
+        connectionId: 'codex:biz',
+        status: 'auth_expired',
+        authExpired: true,
+        reason: '授权已失效，请重新登录',
+        checkedAt: Date.now(),
+        windows: [{ bucket: 'codex', minutes: 300, remainingPercent: 64 }],
+      },
+    },
+    refreshing: false,
+    progress: { done: 2, total: 2 },
+    checkedAt: Date.now(),
+  }));
+
+  render(<UsageShortcuts />);
+  fireEvent.click(screen.getByRole('button', { name: '总额度' }));
+
+  const cursorSection = await screen.findByRole('region', { name: 'Cursor · Premium' });
+  expect(within(cursorSection).getByText('剩余 0.95 / 1 份')).toBeTruthy();
+  expect(screen.queryByRole('region', { name: /Codex/ })).toBeNull();
+  expect(screen.getByRole('alert').textContent).toContain('授权已失效，请重新登录：Business');
 });

@@ -39,8 +39,15 @@ async function nativeJson(response: Response): Promise<AnyRecord> { const body =
 function refreshEntitlementsInBackground() {
   void claudeAccounts.refreshEntitlements().catch(() => undefined);
   for (const item of connectionService.list().connections) {
-    if (item.kind === 'chatgpt' && item.authorized) void connectionService.quota(item.id).catch(() => undefined);
+    if (item.kind === 'chatgpt' && item.authorized) {
+      void agentConnectionsService.quota('codex:' + item.id, true, undefined, { bypassSavedCache: true }).catch(() => undefined);
+    }
   }
+  void cliAccounts.list(true).then(rows => {
+    if (rows.some(row => row.provider === 'cursor' && row.authorized)) {
+      void agentConnectionsService.quota('cursor:default', true, undefined, { bypassSavedCache: true }).catch(() => undefined);
+    }
+  }).catch(() => undefined);
 }
 async function catalog(force = false) {
   // The first catalog load of the day (first sign-in / app open) re-checks every account's entitlements once.
@@ -51,12 +58,25 @@ async function catalog(force = false) {
   const codex = connectionService.list(); const claude = claudeAccounts.list();
   let agy: AnyRecord = { accounts: [] }, warning = '';
   try { agy = await nativeJson(await antigravityBridge.request('GET', force ? '/api/accounts?force=true' : '/api/accounts')); } catch { warning = 'agy 账号暂时无法读取，请稍后刷新'; }
+  const cliRows = await cliAccounts.list(force);
+  for (const row of cliRows) {
+    if (row.provider === 'cursor' && !('authExpired' in row && row.authExpired)) {
+      quotaAuthExpired.delete(row.id);
+    }
+  }
   const connections = [
-    ...await cliAccounts.list(force),
+    ...cliRows,
     ...codex.connections.map(item => {
       const api = item.kind === 'api';
       const provider = api && item.agent !== 'chat' ? item.agent : 'codex';
-      return { ...item, id: (api ? 'api:' : 'codex:') + item.id, accountId: (api ? 'api:' : '') + item.id, provider,
+      const id = (api ? 'api:' : 'codex:') + item.id;
+      if (!api && !item.authExpired && quotaAuthExpired.has(id)) {
+        // Re-authorization rewrote auth.json so codex-connections cleared authExpired; drop our stale marker too.
+        quotaAuthExpired.delete(id);
+        quotaLastErrors.delete(id);
+        quotaFailedAt.delete(id);
+      }
+      return { ...item, id, accountId: (api ? 'api:' : '') + item.id, provider,
         current: ['claude', 'antigravity'].includes(provider) ? codex.apiSelections[provider as 'claude' | 'antigravity'] === item.id : item.id === codex.activeId };
     }),
     ...claude.accounts.map(item => ({ ...item, id: 'claude:' + item.id, accountId: item.id, current: !codex.apiSelections.claude && item.id === claude.activeId })),
@@ -84,6 +104,7 @@ async function catalog(force = false) {
 const warned = new Map<string, number>();
 const quotaLastErrors = new Map<string, string>();
 const quotaFailedAt = new Map<string, number>();
+const quotaAuthExpired = new Map<string, { reason: string; checkedAt: number }>();
 let activeSummaryRefresh: {
   promise: Promise<void>;
   force: boolean;
@@ -119,8 +140,15 @@ export const agentConnectionsService = {
   },
   async quota(id: string, force: boolean, userId?: number, options?: { includeCredits?: boolean; bypassSavedCache?: boolean }) {
     const { provider, account, api } = parse(id);
-    if (provider === 'cursor' || provider === 'opencode') return cliAccounts.quota(provider, force);
+    if (provider === 'opencode') return cliAccounts.quota(provider, force);
     if (api) return { ...(await connectionService.quota(account, force)), connectionId: id };
+
+    if (!force && !options?.bypassSavedCache) {
+      const expired = quotaAuthExpired.get(id);
+      if (expired && Date.now() - expired.checkedAt < QUOTA_FAIL_BACKOFF_MS) {
+        return { connectionId: id, status: 'auth_expired', authExpired: true, windows: [], checkedAt: expired.checkedAt, reason: expired.reason };
+      }
+    }
 
     const saved = quotaStore.get(id);
     if (!force && !options?.bypassSavedCache && saved && Date.now() - saved.checkedAt < QUOTA_FRESH_TTL_MS) {
@@ -132,6 +160,7 @@ export const agentConnectionsService = {
     try {
       if (provider === 'codex') value = await connectionService.quota(account, force);
       else if (provider === 'claude') value = await claudeAccounts.quota(account, force);
+      else if (provider === 'cursor') value = await cliAccounts.quota('cursor', force);
       else {
         const quota = await nativeJson(await antigravityBridge.quotaForAccount(account, force, { includeCredits: options?.includeCredits }));
         value = antigravityQuotaSnapshot({
@@ -153,11 +182,22 @@ export const agentConnectionsService = {
       throw error;
     }
 
+    if (value?.status === 'auth_expired' || value?.authExpired) {
+      const reason = typeof value.reason === 'string' && value.reason ? value.reason : '授权已失效，请重新登录';
+      const checkedAt = typeof value.checkedAt === 'number' && Number.isFinite(value.checkedAt) ? value.checkedAt : Date.now();
+      quotaStore.remove(id);
+      quotaAuthExpired.set(id, { reason, checkedAt });
+      quotaLastErrors.set(id, reason);
+      quotaFailedAt.set(id, Date.now());
+      return { ...value, connectionId: id, status: 'auth_expired', authExpired: true, windows: [], checkedAt, reason };
+    }
+
     const hasValidWindows = (value?.status === 'available' && Array.isArray(value.windows) && value.windows.length > 0)
       || value?.status === 'managed';
     if (hasValidWindows) {
       if (!value.stale) {
         quotaStore.save(id, provider, value);
+        quotaAuthExpired.delete(id);
         quotaLastErrors.delete(id);
         quotaFailedAt.delete(id);
       }
@@ -189,7 +229,7 @@ export const agentConnectionsService = {
     const saved = quotaStore.getAll();
     const now = Date.now();
     const eligible = cat.connections.filter(
-      item => item.authorized && !item.verification?.blocked && ['chatgpt', 'claude', 'antigravity'].includes(item.kind),
+      item => item.authorized && !item.verification?.blocked && ['chatgpt', 'claude', 'antigravity', 'cursor'].includes(item.kind),
     );
 
     const targets = refresh
@@ -220,6 +260,7 @@ export const agentConnectionsService = {
         antigravity: targets.filter(item => item.kind === 'antigravity'),
         chatgpt: targets.filter(item => item.kind === 'chatgpt'),
         claude: targets.filter(item => item.kind === 'claude'),
+        cursor: targets.filter(item => item.kind === 'cursor'),
       };
       const refreshOne = async (item: (typeof targets)[number]) => {
         try {
@@ -238,6 +279,7 @@ export const agentConnectionsService = {
         runWithConcurrency(byProvider.antigravity, 3, refreshOne),
         runWithConcurrency(byProvider.chatgpt, 2, refreshOne),
         runWithConcurrency(byProvider.claude, 2, refreshOne),
+        runWithConcurrency(byProvider.cursor, 1, refreshOne),
       ]).then(() => undefined).finally(() => {
         if (activeSummaryRefresh === state) activeSummaryRefresh = null;
       });
@@ -246,9 +288,19 @@ export const agentConnectionsService = {
 
     const quotas: Record<string, AnyRecord> = {};
     for (const item of cat.connections) {
+      const expired = quotaAuthExpired.get(item.id);
       const entry = saved.get(item.id);
       const lastError = quotaLastErrors.get(item.id);
-      if (entry) {
+      if (expired) {
+        quotas[item.id] = {
+          connectionId: item.id,
+          status: 'auth_expired',
+          authExpired: true,
+          windows: [],
+          checkedAt: expired.checkedAt,
+          reason: expired.reason,
+        };
+      } else if (entry) {
         quotas[item.id] = {
           ...entry,
           connectionId: item.id,
@@ -271,7 +323,7 @@ export const agentConnectionsService = {
           windows: [],
           reason: '第三方 API 暂不提供余额接口',
         };
-      } else if (item.kind === 'cursor' || item.kind === 'opencode') {
+      } else if (item.kind === 'opencode') {
         quotas[item.id] = {
           connectionId: item.id,
           status: 'unavailable',

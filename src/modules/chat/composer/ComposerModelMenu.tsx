@@ -155,7 +155,9 @@ function ComposerModelMenu({
     defaultValue: 'Select model and reasoning effort',
   });
   const modelHeading = t('composer.model', { defaultValue: 'Model' });
-  const reasoningHeading = t('composer.reasoning', { defaultValue: 'Reasoning' });
+  const submenuHeading = activeGroup?.choices[0]?.modelValue.startsWith('composer-2.5')
+    ? activeGroup.label
+    : t('composer.reasoning', { defaultValue: 'Reasoning' });
 
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1024;
   const canOpenRight = anchor ? anchor.right >= SUBMENU_MIN_SPACE : false;
@@ -233,7 +235,7 @@ function ComposerModelMenu({
                       className="font-medium"
                     />
                     <ComposerMenuSeparator />
-                    <ComposerMenuHeading>{reasoningHeading}</ComposerMenuHeading>
+                    <ComposerMenuHeading>{submenuHeading}</ComposerMenuHeading>
                     {activeGroup.choices.map((choice) => (
                       <ComposerMenuItem
                         key={choice.key}
@@ -334,11 +336,11 @@ function ComposerModelMenu({
                 >
                   <div
                     role="menu"
-                    aria-label={`${activeGroup.label} · ${reasoningHeading}`}
+                    aria-label={`${activeGroup.label} · ${submenuHeading}`}
                     className="min-w-44 max-w-60 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl"
                     style={{ maxHeight: anchor.maxHeight }}
                   >
-                    <ComposerMenuHeading>{reasoningHeading}</ComposerMenuHeading>
+                    <ComposerMenuHeading>{submenuHeading}</ComposerMenuHeading>
                     {activeGroup.choices.map((choice) => (
                       <ComposerMenuItem
                         key={choice.key}

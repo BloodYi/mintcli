@@ -233,7 +233,7 @@ export default function ModelGroupList({
                             <span className="block truncate text-[10px] text-muted-foreground">
                               {choice.description}
                             </span>
-                          ) : choice.effortValue === undefined && choice.label !== choice.modelValue ? (
+                          ) : group.provider !== "cursor" && choice.effortValue === undefined && choice.label !== choice.modelValue ? (
                             <span className="block truncate font-mono text-[10px] text-muted-foreground">
                               {choice.modelValue}
                             </span>

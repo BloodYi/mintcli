@@ -160,3 +160,23 @@ test('the active provider’s model is what currentProviderModel reports', async
   });
   assert.equal(result.current.currentProviderModel, 'cursor-active');
 });
+
+test('Cursor reconciles a stale selection to the Premium catalog default', async () => {
+  writeUserPreference('selectedProvider', 'cursor');
+  const { api } = await import('@/shared/api');
+  const original = api.providers.models;
+  vi.spyOn(api.providers, 'models').mockImplementation(provider => provider === 'cursor'
+    ? Promise.resolve(new Response(JSON.stringify({ success: true, data: { models: {
+      ACCOUNT_SCOPED: true, DEFAULT: 'grok-4.7-high',
+      OPTIONS: [{ value: 'grok-4.7-high', label: 'Grok 4.7 High' }],
+    } } })))
+    : original(provider));
+  try {
+    const { result } = await renderProviderState();
+    await waitFor(() => assert.equal(result.current.currentProviderModelOptions.length, 1));
+    act(() => result.current.setStoredProviderModel('cursor', 'auto'));
+    assert.equal(result.current.currentProviderModel, 'grok-4.7-high');
+  } finally {
+    vi.restoreAllMocks();
+  }
+});

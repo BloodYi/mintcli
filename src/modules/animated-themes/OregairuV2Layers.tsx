@@ -8,6 +8,7 @@ type SpriteSpec = {
   sprite: string;
   phase: number;
   plate: string;
+  occluder?: string;
   motionStrength: number;
   pivotY: number;
   tipY: number;
@@ -53,6 +54,7 @@ export function OregairuV2Layers() {
       box={[layer.box[0],layer.box[1],layer.box[2],layer.box[3]]}
       sprite={`${import.meta.env.BASE_URL}themes/${layer.sprite}`}
       plate={`${import.meta.env.BASE_URL}themes/${layer.plate}`}
+      occluder={layer.occluder ? `${import.meta.env.BASE_URL}themes/${layer.occluder}` : undefined}
       phase={layer.phase}
       motionPx={layer.motionPx && layer.motionPx.length === 2 ? [layer.motionPx[0], layer.motionPx[1]] : undefined}
       motionStyle={layer.motionStyle === 'lock' ? 'lock' : 'flag'}

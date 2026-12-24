@@ -5,13 +5,28 @@ import { AppError } from '@/shared/index.js';
 
 type Window = { bucket: string; minutes: number | null; usedPercent: number | null; remainingPercent: number | null; resetsAt: number | null };
 type ResetCredit = { id: string; title: string | null; description: string | null; expiresAt: number | null };
-type Snapshot = { status: string; planType?: string; windows: Window[]; checkedAt: number; reason?: string;
+/** Used by connectionService to type unified Codex quota snapshots including auth-expired states. */
+export type CodexQuotaSnapshot = { status: string; authExpired?: boolean; planType?: string; windows: Window[]; checkedAt: number; reason?: string;
   resetCredits?: { availableCount: number; credits: ResetCredit[] | null } | null; resetOutcome?: string };
+type Snapshot = CodexQuotaSnapshot;
 type ResetAttempt = { idempotencyKey: string; creditId?: string };
 const resets = new Map<string, { key: string; expires: number; value: Promise<Snapshot>; active: boolean }>();
 const pending = new Map<string, { expires: number; value: Promise<Snapshot> }>();
 const unavailable = (): Snapshot => ({ status: 'unavailable', windows: [], checkedAt: Date.now(), resetCredits: null, reason: '暂时无法读取官方额度，请稍后刷新或重新授权账号。' });
+const authExpired = (): Snapshot => ({ status: 'auth_expired', authExpired: true, windows: [], checkedAt: Date.now(), resetCredits: null, reason: '授权已失效，请重新登录' });
+const AUTH_REVOKED_RE = /token_revoked|refresh_token_invalidated|refresh_token_reused|refresh token was revoked|invalidated oauth token|your session has ended|workspace routing discovery unauthorized\s*\(401\)|401\s+unauthorized/i;
 const number = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+function isAuthRevokedSignal(value: unknown): boolean {
+  if (!value) return false;
+  if (typeof value === 'string') return AUTH_REVOKED_RE.test(value);
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.message === 'string' && AUTH_REVOKED_RE.test(rec.message)) return true;
+    try { return AUTH_REVOKED_RE.test(JSON.stringify(value)); } catch { return false; }
+  }
+  return false;
+}
 
 function resetCredits(value: unknown): Snapshot['resetCredits'] {
   if (!value || typeof value !== 'object') return null;
@@ -48,9 +63,13 @@ function snapshot(value: Record<string, unknown>, planType: string): Snapshot {
 
 function requestQuota(env: Record<string, string>, refreshToken = false, reset?: ResetAttempt): Promise<Snapshot> {
   return new Promise(resolve => {
-    const child = spawn(env.CODEX_QUOTA_BIN || 'codex', ['app-server'], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(env.CODEX_QUOTA_BIN || 'codex', ['app-server'], { env, stdio: ['pipe', 'pipe', 'pipe'] });
     const reader = createInterface({ input: child.stdout });
-    let done = false, planType = '', bytes = 0;
+    let done = false, planType = '', bytes = 0, stderrTail = '';
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (done) return;
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-8192);
+    });
     const finish = (value: Snapshot) => {
       if (done) return;
       done = true; clearTimeout(timer); reader.close(); child.stdin.end(); child.kill();
@@ -63,14 +82,17 @@ function requestQuota(env: Record<string, string>, refreshToken = false, reset?:
     };
     child.stdin.on('error', () => finish(unavailable()));
     child.once('error', () => finish(unavailable()));
-    child.once('close', () => finish(unavailable()));
+    child.once('close', () => finish(isAuthRevokedSignal(stderrTail) ? authExpired() : unavailable()));
     reader.on('line', line => {
       if (done) return;
       bytes += Buffer.byteLength(line);
       if (bytes > 4 * 1024 * 1024) { finish(unavailable()); return; }
       let reply: { id?: number; error?: unknown; result?: Record<string, unknown> };
       try { reply = JSON.parse(line); } catch { return; }
-      if (reply.error) { finish(unavailable()); return; }
+      if (reply.error) {
+        finish(isAuthRevokedSignal(reply.error) || isAuthRevokedSignal(stderrTail) ? authExpired() : unavailable());
+        return;
+      }
       if (reply.id === 0) {
         child.stdin.write('{"method":"initialized"}\n'); send(1, 'account/read', { refreshToken });
       } else if (reply.id === 1) {
@@ -99,6 +121,11 @@ export function readAccountQuota(env: Record<string, string>, force = false): Pr
   const value = requestQuota(env).catch(unavailable);
   pending.set(key, { expires: Date.now() + 60000, value });
   return value;
+}
+
+/** Used by connectionService after re-authorization or removal to drop cached quota and auth-expired probes. */
+export function clearAccountQuotaCache(home: string): void {
+  pending.delete(home);
 }
 
 /** Used by the live model catalog only after an upstream401 to retry normal managed authorization refresh. */

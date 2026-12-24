@@ -20,6 +20,7 @@ type QuotaWindow = {
 type Quota = {
   connectionId: string;
   status?: string;
+  authExpired?: boolean;
   quotaMode?: string;
   planType?: string;
   checkedAt?: number;
@@ -295,6 +296,10 @@ function isManagedSnapshot(quota?: Quota): boolean {
   return Boolean(quota.windows?.length) && quota.windows.every(w => w.type === 'managed');
 }
 
+function isAuthExpiredBalance(account: AgentConnectionChoice, quota?: Quota): boolean {
+  return Boolean(account.authExpired || quota?.status === 'auth_expired' || quota?.authExpired);
+}
+
 function localizedModelGroupName(name?: string): string {
   const raw = (name || '').trim();
   if (/^gemini models$/i.test(raw)) return 'Gemini 模型';
@@ -308,10 +313,17 @@ function QuotaSummary({ balances }: { balances: Balance[] }) {
   const managedGroups = new Map<string, ManagedGroup>();
   let unsubscribedGroup: CardGroup | null = null;
   const unavailable: { name: string; reason?: string }[] = [];
+  const expiredAccounts: { name: string; reason?: string }[] = [];
   let latestCheckedAt = 0;
   let staleCount = 0;
 
   for (const { account, quota } of balances) {
+    if (isAuthExpiredBalance(account, quota)) {
+      const entry = { name: account.name, reason: quota?.reason || '授权已失效，请重新登录' };
+      expiredAccounts.push(entry);
+      unavailable.push(entry);
+      continue;
+    }
     const resolved = resolveAccountPlan(account, quota);
     let measured = false;
     for (const window of quota?.windows ?? []) {
@@ -479,12 +491,15 @@ function QuotaSummary({ balances }: { balances: Balance[] }) {
       <div className="mt-2 divide-y divide-border/60">
         {balances.map(({ account, quota }) => {
           const resolved = resolveAccountPlan(account, quota);
+          const expired = isAuthExpiredBalance(account, quota);
           const metaLabel = resolved.unsubscribed
             ? `${resolved.providerLabel} · 无订阅`
             : [resolved.providerLabel, resolved.plan].filter(Boolean).join(' · ');
-          const validWindows = (quota?.windows ?? []).filter(
-            w => typeof w.remainingPercent === 'number' && Number.isFinite(w.remainingPercent),
-          );
+          const validWindows = expired
+            ? []
+            : (quota?.windows ?? []).filter(
+                w => typeof w.remainingPercent === 'number' && Number.isFinite(w.remainingPercent),
+              );
           return <div key={account.id} className="space-y-1 py-2">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className="break-all font-medium text-foreground">
@@ -495,11 +510,15 @@ function QuotaSummary({ balances }: { balances: Balance[] }) {
               </span>
               {quota?.checkedAt ? (
                 <span className="text-[11px] text-muted-foreground">
-                  {quota.stale ? '已保存（待刷新） ' : ''}{new Date(quota.checkedAt).toLocaleTimeString()}
+                  {expired ? '已失效 ' : quota.stale ? '已保存（待刷新） ' : ''}{new Date(quota.checkedAt).toLocaleTimeString()}
                 </span>
               ) : null}
             </div>
-            {validWindows.length > 0 ? (
+            {expired ? (
+              <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                {quota?.reason || '授权已失效，请重新登录'}
+              </p>
+            ) : validWindows.length > 0 ? (
               <div className="flex flex-wrap gap-1.5 tabular-nums">
                 {validWindows.map((w, idx) => {
                   const tone = quotaTone(w.remainingPercent ?? 0);
@@ -528,7 +547,16 @@ function QuotaSummary({ balances }: { balances: Balance[] }) {
         })}
       </div>
     </details>}
-    {unavailable.length > 0 && <p className="break-words text-xs text-muted-foreground">暂无额度数据，未计入合计的账号有 {unavailable.map(item => item.name).join('、')}</p>}
+    {expiredAccounts.length > 0 && (
+      <p role="alert" className="break-words rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-400">
+        授权已失效，请重新登录：{expiredAccounts.map(item => item.name).join('、')}
+      </p>
+    )}
+    {unavailable.length > expiredAccounts.length && (
+      <p className="break-words text-xs text-muted-foreground">
+        暂无额度数据，未计入合计的账号有 {unavailable.filter(item => !expiredAccounts.includes(item)).map(item => item.name).join('、')}
+      </p>
+    )}
     {!balances.length && <p className="text-sm">暂无已连接账号</p>}
   </>;
 }

@@ -1,7 +1,7 @@
 // @ts-nocheck -- Legacy runtime migrated from unchecked JavaScript; routing is typed in the egress module.
-import { egressEnvironment } from '@/modules/egress/index.js';
 import crossSpawn from 'cross-spawn';
 
+import { egressEnvironment } from '@/modules/egress/index.js';
 import {
   appendFilesInputTag,
   appendImagesInputTag,
@@ -37,7 +37,12 @@ async function spawnCursor(command, options = {}, ws, context) {
   // promise is created: inside an async executor a rejected `resolveResumeModel`
   // would be swallowed and leave the returned promise pending forever.
   const providerSessionId = context.resolveProviderSessionId(options.sessionId);
-  const resolvedModel = await context.resolveResumeModel(options.sessionId, options.model);
+  const recorded = await context.resolveResumeModel(options.sessionId, options.model);
+  const catalog = await context.getProviderModels();
+  // Stale tabs and resumed sessions may still name a separately billed model.
+  const resolvedModel = [recorded, options.model]
+    .map(id => id === 'grok-4.5' ? 'cursor-grok-4.5-high' : id)
+    .find(id => catalog.OPTIONS.some(option => option.value === id)) ?? catalog.DEFAULT;
 
   return new Promise((resolve, reject) => {
     const {

@@ -12,7 +12,7 @@ import { lookup } from 'node:dns/promises';
 
 import { AppError, resolveManagedCli, stripAnsiSequences } from '@/shared/index.js';
 import { accountQuotasDb as quotaStore } from '@/modules/database/index.js';
-import { consumeAccountReset, readAccountQuota } from './quota.service.js';
+import { clearAccountQuotaCache, consumeAccountReset, readAccountQuota, type CodexQuotaSnapshot } from './quota.service.js';
 
 type Connection = {
   id: string; name: string; kind: 'chatgpt' | 'api'; home: string;
@@ -24,6 +24,7 @@ type Login = { status: string; method: 'browser' | 'device'; url?: string; code?
 const BROWSER_LOGIN_PORT = 1455;
 const logins = new Map<string, Login>();
 const observedPlanTypes = new Map<string, string>();
+const authExpiredHomes = new Map<string, number>();
 /** What each API account last answered, with the settings it was asked with. */
 const apiModelLists = new Map<string, { askedWith: string; at: number; ids: string[] }>();
 const CODEX_PLAN_LABELS: Record<string, string> = {
@@ -109,6 +110,22 @@ function connection(id?: unknown): Connection {
   return result;
 }
 
+function isHomeAuthExpired(home: string): boolean {
+  const expiredAt = authExpiredHomes.get(home);
+  if (!expiredAt) return false;
+  try {
+    const stat = fs.statSync(path.join(home, 'auth.json'));
+    if (stat.mtimeMs > expiredAt) {
+      authExpiredHomes.delete(home);
+      return false;
+    }
+  } catch {
+    authExpiredHomes.delete(home);
+    return false;
+  }
+  return true;
+}
+
 function publicConnection(item: Connection) {
   let email = '';
   let jwtPlanType = '';
@@ -128,8 +145,9 @@ function publicConnection(item: Connection) {
   const subscriptionTier = item.kind === 'chatgpt'
     ? formatCodexPlanTier(observedPlanTypes.get(item.home) || jwtPlanType)
     : undefined;
+  const authExpired = item.kind === 'chatgpt' && authorized && isHomeAuthExpired(item.home);
   return { id: item.id, name: item.name, kind: item.kind, baseUrl: item.baseUrl || '',
-    protocol: item.protocol || 'responses', agent: apiAgent(item), model: item.model || '', authorized, email, subscriptionTier, hasApiKey: Boolean(item.apiKey) };
+    protocol: item.protocol || 'responses', agent: apiAgent(item), model: item.model || '', authorized, ...(authExpired ? { authExpired: true } : {}), email, subscriptionTier, hasApiKey: Boolean(item.apiKey) };
 }
 
 function apiAgent(item: Connection): ApiAgent {
@@ -316,6 +334,8 @@ export const connectionService = {
     const removed = connection(id);
     id = removed.id;
     observedPlanTypes.delete(removed.home);
+    authExpiredHomes.delete(removed.home);
+    clearAccountQuotaCache(removed.home);
     quotaStore.remove('codex:' + id);
     const login = logins.get(id); login?.process?.kill(); logins.delete(id);
     const store = readStore(); store.connections = store.connections.filter(item => item.id !== id);
@@ -377,7 +397,12 @@ export const connectionService = {
     child.stdout?.on('data', consume); child.stderr?.on('data', consume);
     child.on('error', () => { login.status = 'error'; login.process = undefined; });
     child.on('close', code => {
-      if (code === 0) observedPlanTypes.delete(item.home);
+      if (code === 0) {
+        observedPlanTypes.delete(item.home);
+        authExpiredHomes.delete(item.home);
+        clearAccountQuotaCache(item.home);
+        quotaStore.remove('codex:' + item.id);
+      }
       if (!['cancelled', 'expired'].includes(login.status)) login.status = code === 0 && publicConnection(item).authorized ? 'authorized' : 'error';
       login.process = undefined;
     });
@@ -430,15 +455,19 @@ export const connectionService = {
     const login = logins.get(id); if (login) { login.status = 'cancelled'; login.process?.kill(); }
     return { status: 'cancelled' };
   },
-  async quota(id: string, force = false) {
+  async quota(id: string, force = false): Promise<CodexQuotaSnapshot & { connectionId: string }> {
     const item = connection(id);
-    if (item.kind === 'api') return { connectionId: id, status: 'unavailable', windows: [],
+    if (item.kind === 'api') return { connectionId: id, status: 'unavailable', windows: [], checkedAt: Date.now(),
       reason: '第三方 API 未提供通用余额接口；请以服务商后台为准。' };
     const result = await readAccountQuota(environment(item.home), force);
     if (typeof result.planType === 'string' && result.planType.trim()) {
       observedPlanTypes.set(item.home, result.planType.trim());
     }
-    if (result.status === 'available' && result.windows.length > 0) {
+    if (result.status === 'auth_expired' || result.authExpired) {
+      authExpiredHomes.set(item.home, Date.now());
+      quotaStore.remove('codex:' + item.id);
+    } else if (result.status === 'available' && result.windows.length > 0) {
+      authExpiredHomes.delete(item.home);
       quotaStore.save('codex:' + item.id, 'codex', result);
     }
     return { connectionId: id, ...result };

@@ -7,9 +7,10 @@ type MotionLayerProps = {
   sourceSize: readonly [number, number];
   /** Rectangle in source pixels, not a screen-relative approximation. */
   box: readonly [number, number, number, number];
-  /** Transparent cutout and optional clean patch/alpha fence, all cropped to box. */
+  /** Transparent cutout and optional clean patch/occluder/alpha fence, all cropped to box. */
   sprite: string;
   plate?: string;
+  occluder?: string;
   mask?: string;
   phase?: number;
   motionStrength?: number;
@@ -55,7 +56,7 @@ async function readCutout(src: string, width: number, height: number) {
 
 /** Used by animated-themes to composite one optional, registered decorative cutout above a fixed poster. */
 export function MaskedMotionLayer({
-  posterFile, sourceSize: [sw, sh], box: [x, y, w, h], sprite, plate, mask, phase = 0, motionStrength, pivotY = 0, tipY = 1, swayBounds, motionPx, motionStyle = 'flag', enabled = true,
+  posterFile, sourceSize: [sw, sh], box: [x, y, w, h], sprite, plate, occluder, mask, phase = 0, motionStrength, pivotY = 0, tipY = 1, swayBounds, motionPx, motionStyle = 'flag', enabled = true,
 }: MotionLayerProps) {
   const wideDesktop = motionPx?.[0];
   const widePortrait = motionPx?.[1];
@@ -76,7 +77,7 @@ export function MaskedMotionLayer({
     let generation = 0;
     let retryTimer = 0;
     let retried = false;
-    let layers: Promise<[HTMLImageElement, HTMLImageElement | null, HTMLImageElement | null]> | undefined;
+    let layers: Promise<[HTMLImageElement, HTMLImageElement | null, HTMLImageElement | null, HTMLImageElement | null]> | undefined;
 
     const stop = () => {
       generation++;
@@ -89,6 +90,7 @@ export function MaskedMotionLayer({
       readCutout(sprite, w, h),
       plate ? readCutout(plate, w, h) : null,
       mask ? readCutout(mask, w, h) : null,
+      occluder ? readCutout(occluder, w, h) : null,
     ]).catch((error: unknown) => {
       // A rejected promise would otherwise poison every later resume of this layer.
       layers = undefined;
@@ -121,7 +123,7 @@ export function MaskedMotionLayer({
       const height = Math.round((top + h * scale) * dpr) - cy;
       if (Math.min(width, height) < 2 || width * height > 4_194_304) return;
       try {
-        const [tile, patch, boundary] = await load();
+        const [tile, patch, boundary, foreground] = await load();
         if (ticket !== generation || img.currentSrc !== src) return;
         retried = false;
         const ctx = canvas.getContext('2d', { alpha: true });
@@ -189,8 +191,16 @@ export function MaskedMotionLayer({
           }
         }
         const edgeGuard = Math.ceil(1.5 * dpr);
-        const safeLeft = maxOpaqueX >= minOpaqueX ? Math.max(0, minOpaqueX - edgeGuard) : width * 0.15;
-        const safeRight = maxOpaqueX >= minOpaqueX ? Math.max(0, width - 1 - maxOpaqueX - edgeGuard) : width * 0.15;
+        const borderLeft = x === 0;
+        const borderRight = x + w === sw;
+        const borderTop = y === 0;
+        const borderBottom = y + h === sh;
+        const safeLeft = borderLeft
+          ? width
+          : (maxOpaqueX >= minOpaqueX ? Math.max(0, minOpaqueX - edgeGuard) : width * 0.15);
+        const safeRight = borderRight
+          ? width
+          : (maxOpaqueX >= minOpaqueX ? Math.max(0, width - 1 - maxOpaqueX - edgeGuard) : width * 0.15);
         const [negBound, posBound] =
           typeof swayNeg === 'number' && typeof swayPos === 'number' &&
           Number.isFinite(swayNeg) && Number.isFinite(swayPos) &&
@@ -212,33 +222,25 @@ export function MaskedMotionLayer({
         const wideAmp = independent && typeof configuredWide === 'number' &&
           Number.isFinite(configuredWide) && configuredWide >= 4 && configuredWide <= 45
           ? configuredWide * (motionStrength ?? 0) * dpr : 0;
-        const lockMaxLeft = Math.min(wideAmp * Math.abs(negBound), safeLeft);
-        const lockMaxRight = Math.min(wideAmp * Math.abs(posBound), safeRight);
-        const bands: { y: number; freeLeft: number; freeRight: number; freeUp: number; freeDown: number }[] = [];
+        const smoothMaxLeft = Math.min(wideAmp * Math.abs(negBound), safeLeft);
+        const smoothMaxRight = Math.min(wideAmp * Math.abs(posBound), safeRight);
+        const bands: { y: number; freeUp: number; freeDown: number }[] = [];
         if (wideAmp) {
           const count = Math.min(38, Math.max(17, Math.round((height - rootPx) / Math.max(2, 4.8 * dpr))));
-          const rowLo = new Int32Array(height).fill(width);
-          const rowHi = new Int32Array(height).fill(-1);
           let topAlpha = height, bottomAlpha = -1;
-          for (let y = 0; y < height; y++) {
-            for (let x = 0; x < width; x++) {
-              if (coverage[y * width + x] <= 3) continue;
-              if (rowLo[y] === width) rowLo[y] = x;
-              rowHi[y] = x;
+          for (let yy = 0; yy < height; yy++) {
+            for (let xx = 0; xx < width; xx++) {
+              if (coverage[yy * width + xx] <= 3) continue;
+              topAlpha = Math.min(topAlpha, yy);
+              bottomAlpha = yy;
+              break;
             }
-            if (rowHi[y] >= 0) { topAlpha = Math.min(topAlpha,y); bottomAlpha = y; }
           }
+          const freeUp = borderTop ? wideAmp : Math.max(0, topAlpha - edgeGuard);
+          const freeDown = borderBottom ? wideAmp : Math.max(0, height - 1 - bottomAlpha - edgeGuard);
           for (let n = 0; n <= count; n++) {
             const yy = rootPx + Math.round(n * (height - rootPx) / count);
-            let minL = width, minR = width;
-            const margin = Math.ceil((height - rootPx) / count) + 2;
-            for (let j = Math.max(rootPx,yy-margin); j <= Math.min(height-1,yy+margin); j++) {
-              if (rowHi[j] < 0) continue;
-              minL = Math.min(minL,rowLo[j]);
-              minR = Math.min(minR,width - 1 - rowHi[j]);
-            }
-            bands.push({y: yy, freeLeft: Math.max(0, minL - edgeGuard), freeRight: Math.max(0, minR - edgeGuard),
-              freeUp: Math.max(0,topAlpha - edgeGuard), freeDown: Math.max(0,height - 1 - bottomAlpha - edgeGuard)});
+            bands.push({ y: yy, freeUp, freeDown });
           }
         }
         let last = -Infinity;
@@ -259,16 +261,14 @@ export function MaskedMotionLayer({
               const u = (n.y - rootPx) / rise;
               if (motionStyle === 'lock') {
                 const v = shortLockOffset(u, t, phase);
-                const maxX = v.x < 0 ? lockMaxLeft : lockMaxRight;
+                const maxX = v.x < 0 ? smoothMaxLeft : smoothMaxRight;
                 const liftAmp = Math.min(wideAmp * 0.18, rise * 0.025, n.freeUp);
                 return { y: n.y, x: v.x * maxX, dy: v.y * liftAmp };
               }
-              const v=flagOffset(u, t, phase);
-              const maxX = v.x < 0
-                ? Math.min(wideAmp * Math.abs(negBound), n.freeLeft)
-                : Math.min(wideAmp * Math.abs(posBound), n.freeRight);
+              const v = flagOffset(u, t, phase);
+              const maxX = v.x < 0 ? smoothMaxLeft : smoothMaxRight;
               const liftAmp = Math.min(wideAmp * .27, rise * .041, v.y < 0 ? n.freeUp : n.freeDown);
-              return {y:n.y, x:v.x*maxX, dy:v.y*liftAmp};
+              return { y: n.y, x: v.x * maxX, dy: v.y * liftAmp };
             });
             for (let k=1; k<nodes.length; k++) {
               const a=nodes[k-1], b=nodes[k], delta=b.y-a.y;
@@ -318,6 +318,7 @@ export function MaskedMotionLayer({
             ctx.drawImage(matte, 0, 0);
             ctx.globalCompositeOperation = 'source-over';
           }
+          if (foreground) ctx.drawImage(foreground, 0, 0, width, height);
           if (!canvas.dataset.motionReady) {
             canvas.dataset.motionReady = 'true';
             canvas.style.visibility = 'visible';
@@ -355,7 +356,7 @@ export function MaskedMotionLayer({
       window.removeEventListener('pageshow', resume);
       window.removeEventListener('online', resume);
     };
-  }, [posterFile, sw, sh, x, y, w, h, sprite, plate, mask, phase, motionStrength, pivotY, tipY, swayNeg, swayPos, wideDesktop, widePortrait, motionStyle, enabled]);
+  }, [posterFile, sw, sh, x, y, w, h, sprite, plate, occluder, mask, phase, motionStrength, pivotY, tipY, swayNeg, swayPos, wideDesktop, widePortrait, motionStyle, enabled]);
 
   return enabled ? (
     <canvas ref={ref} aria-hidden="true" data-masked-motion="true"

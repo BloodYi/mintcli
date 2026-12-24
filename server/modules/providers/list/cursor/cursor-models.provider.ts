@@ -1,7 +1,10 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { access, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { egressEnvironment } from '@/modules/egress/index.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
   ProviderCurrentActiveModel,
@@ -10,35 +13,20 @@ import type {
 import {
   buildDefaultProviderCurrentActiveModel,
   sanitizeLeafDirectoryName,
+  stripAnsiSequences,
 } from '@/shared/utils.js';
 
-/** Curated Cursor catalog shipped as immutable mintcli defaults. */
+/** Fallback for the Cursor adapter and provider capability tests. */
 export const CURSOR_PREDEFINED_MODELS: ProviderModelsDefinition = {
+  ACCOUNT_SCOPED: true,
   OPTIONS: [
-    { value: 'auto', label: 'Auto', description: 'Let Cursor choose the model.' },
-    {
-      value: 'composer-2.5-fast',
-      label: 'Composer 2.5 Fast',
-      description: 'Cursor Composer 2.5 with faster inference.',
-    },
-    {
-      value: 'composer-2.5',
-      label: 'Composer 2.5',
-      description: 'Cursor model for efficient, long-running coding tasks.',
-    },
-    { value: 'gpt-5.6-sol', label: 'GPT-5.6 Sol' },
-    { value: 'gpt-5.6-terra', label: 'GPT-5.6 Terra' },
-    { value: 'gpt-5.6-luna', label: 'GPT-5.6 Luna' },
-    { value: 'gpt-5.5', label: 'GPT-5.5' },
-    { value: 'claude-fable-5', label: 'Claude Fable 5' },
-    { value: 'claude-opus-5', label: 'Claude Opus 5' },
-    { value: 'claude-opus-4-8', label: 'Claude Opus 4.8' },
-    { value: 'claude-sonnet-5', label: 'Claude Sonnet 5' },
-    { value: 'grok-4.5', label: 'Grok 4.5' },
-    { value: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro' },
-    { value: 'kimi-k2.5', label: 'Kimi K2.5' },
+    { value: 'grok-4.7-high', label: 'Grok 4.7 High' },
+    { value: 'cursor-grok-4.6-high', label: 'Grok 4.6' },
+    { value: 'cursor-grok-4.5-high', label: 'Grok 4.5' },
+    { value: 'composer-2.5', label: 'Composer 2.5' },
+    { value: 'composer-2.5-fast', label: 'Composer 2.5 Fast' },
   ],
-  DEFAULT: 'auto',
+  DEFAULT: 'grok-4.7-high',
 };
 
 const CURSOR_CHATS_ROOT = path.join(os.homedir(), '.cursor', 'chats');
@@ -68,10 +56,63 @@ const resolveCursorSessionStorePath = async (sessionId: string): Promise<string 
   return null;
 };
 
+const runFile = promisify(execFile);
+
+async function listCursorModels(): Promise<string> {
+  const { stdout } = await runFile('cursor-agent', ['models'], {
+    env: egressEnvironment('cursor'),
+    timeout: 8000,
+    windowsHide: true,
+  });
+  return stdout;
+}
+
+function premiumCatalog(output: string): ProviderModelsDefinition {
+  // The CLI lists separately billed models too. Only admit documented weekly-pool IDs.
+  // https://docs.grok.com/build/agents-window/models-and-pricing
+  const included = /^(?:(?:cursor-)?grok-4\.[567]-(?:low|medium|high|xhigh)|composer-2\.5)(?:-fast)?$/;
+  const models = new Map<string, string>();
+  for (const line of stripAnsiSequences(output).split(/\r?\n/)) {
+    const match = line.trim().match(/^(\S+)\s+-\s+(.+)$/);
+    if (!match || !included.test(match[1])) continue;
+    const label = match[2].replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s*\((?:default|current)\)$/i, '').trim();
+    models.set(match[1], label);
+  }
+  if (!models.size) throw new Error('No Premium models in Cursor CLI output');
+
+  // Group versions together, with the standard High variant first.
+  const live = Array.from(models, ([value, label]) => ({ value, label }));
+  const version = (id: string) => id.match(/grok-([\d.]+)/i)?.[1] ?? '';
+  live.sort((a, b) => version(b.value).localeCompare(version(a.value), 'en', { numeric: true })
+    || Number(b.value.endsWith('-high')) - Number(a.value.endsWith('-high')));
+  return {
+    ACCOUNT_SCOPED: true,
+    OPTIONS: live,
+    DEFAULT: models.has(CURSOR_PREDEFINED_MODELS.DEFAULT) ? CURSOR_PREDEFINED_MODELS.DEFAULT : live[0].value,
+  };
+}
+
 /** Provider registry model adapter for Cursor predefined models and session metadata. */
 export class CursorProviderModels implements IProviderModels {
-  async getSupportedModels(): Promise<ProviderModelsDefinition> {
-    return CURSOR_PREDEFINED_MODELS;
+  private catalog = CURSOR_PREDEFINED_MODELS;
+  private loadedAt = 0;
+  private retryAt = 0;
+  private pending?: Promise<ProviderModelsDefinition>;
+
+  constructor(private readonly listModels = listCursorModels) {}
+
+  async getSupportedModels(maxAgeMs = 300_000): Promise<ProviderModelsDefinition> {
+    const now = Date.now();
+    if (now < this.retryAt || now - this.loadedAt < maxAgeMs) return this.catalog;
+    this.pending ??= this.listModels().then(premiumCatalog).then(catalog => {
+      this.loadedAt = Date.now();
+      this.catalog = catalog;
+      return catalog;
+    }).catch(() => {
+      this.retryAt = Date.now() + 30_000;
+      return this.catalog;
+    }).finally(() => { this.pending = undefined; });
+    return this.pending;
   }
 
   async getCurrentActiveModel(sessionId?: string): Promise<ProviderCurrentActiveModel> {

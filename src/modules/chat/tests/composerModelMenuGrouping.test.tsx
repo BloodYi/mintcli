@@ -226,3 +226,34 @@ test('ModelGroupList expands second-level thinking choices when a grouped model 
   fireEvent.click(screen.getByText('XHigh'));
   assert.deepEqual(picks, [{ provider: 'antigravity', model: 'gemini-4-hydrogen-xhigh', effort: undefined }]);
 });
+
+const cursorVariants = [
+  { value: 'grok-4.7-high', label: 'Grok 4.7 High' },
+  { value: 'cursor-grok-4.6-high', label: 'Grok 4.6' },
+  { value: 'cursor-grok-4.5-high-fast', label: 'Grok 4.5 Fast' },
+  { value: 'composer-2.5-fast', label: 'Composer 2.5 Fast' },
+  { value: 'composer-2.5', label: 'Composer 2.5' },
+  { value: 'grok-4.7-xhigh-fast', label: 'Grok 4.7 Extra High Fast' },
+  { value: 'grok-4.7-low', label: 'Grok 4.7 Low' },
+];
+
+test('Cursor groups by version and keeps the original CLI IDs for effort and speed', () => {
+  const groups = groupModelsByThinkingEffort(cursorVariants, { allowOptionEffort: false });
+  assert.deepEqual(groups.map(group => group.label), ['Grok 4.7', 'Grok 4.6', 'Grok 4.5', 'Composer 2.5']);
+  assert.deepEqual(groups.map(group => group.choices.map(choice => choice.label)), [
+    ['Low', 'High', 'Extra High · Fast'], ['High'], ['High · Fast'], ['Standard', 'Fast'],
+  ]);
+  assert.equal(groups[3].choices[0].modelValue, 'composer-2.5');
+});
+
+test('Cursor opens the Grok submenu before selecting an exact Fast variant', () => {
+  const select = vi.fn();
+  render(<ComposerModelMenu effort="default" effortOptions={[]} onSelectEffort={() => {}}
+    model="cursor-grok-4.6-high" modelOptions={cursorVariants} onSelectModel={select} modelsLoading={false} />);
+  fireEvent.click(screen.getByRole('button', { name: /Select model and reasoning effort|选择模型与思考强度/ }));
+  assert.equal(screen.queryByText('Extra High · Fast'), null);
+  fireEvent.click(screen.getByRole('menuitem', { name: /Grok 4.7/ }));
+  assert.equal(select.mock.calls.length, 0);
+  fireEvent.click(screen.getByRole('menuitemradio', { name: 'Extra High · Fast' }));
+  assert.deepEqual(select.mock.calls, [['grok-4.7-xhigh-fast']]);
+});

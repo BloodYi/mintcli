@@ -92,6 +92,33 @@ export function parseVariantThinkingEffort(
     return null;
   }
 
+  // Cursor omits High in some display names. Its CLI ID retains both effort
+  // and speed, so each child can keep the exact ID used for the request.
+  if (!option.isCustom) {
+    const grok = /^(?:cursor-)?grok-(\d+\.\d+)-(low|medium|high|xhigh)(-fast)?$/.exec(option.value);
+    if (grok) {
+      const level = STRENGTH_BY_TOKEN[grok[2]];
+      const fast = Boolean(grok[3]);
+      const name = level.key === 'xhigh' ? 'Extra High' : level.label;
+      return {
+        baseLabel: `Grok ${grok[1]}`,
+        strength: {
+          key: fast ? `${level.key}-fast` : level.key,
+          label: fast ? `${name} · Fast` : name,
+          rank: level.rank + (fast ? 0.5 : 0),
+        },
+      };
+    }
+    if (option.value === 'composer-2.5' || option.value === 'composer-2.5-fast') {
+      return {
+        baseLabel: 'Composer 2.5',
+        strength: option.value.endsWith('-fast')
+          ? { key: 'fast', label: 'Fast', rank: 1 }
+          : { key: 'normal', label: 'Standard', rank: 0 },
+      };
+    }
+  }
+
   const parenMatch = PAREN_SUFFIX_RE.exec(rawLabel);
   if (parenMatch) {
     const strength = STRENGTH_BY_TOKEN[normalizeToken(parenMatch[1] ?? '')];

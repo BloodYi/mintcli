@@ -9,10 +9,12 @@ const fake = `#!/usr/bin/env node
 const fs = require('node:fs'), path = require('node:path');
 fs.appendFileSync(path.join(process.env.CODEX_HOME, 'spawns'), '1');
 const fixture = JSON.parse(process.env.FAKE_QUOTA);
+if (fixture.stderr) process.stderr.write(fixture.stderr + '\\n');
 require('node:readline').createInterface({input:process.stdin}).on('line', line => {
   const request = JSON.parse(line); if (request.id === undefined) return;
   const result = request.id === 0 ? {} : request.id === 1 ? { account: { type: 'chatgpt', planType: 'business' } } : fixture;
-  console.log(JSON.stringify(fixture.failure ? {id:request.id,error:{message:'secret-should-not-leak'}} : {id:request.id,result}));
+  const errorMessage = typeof fixture.failure === 'string' ? fixture.failure : 'secret-should-not-leak';
+  console.log(JSON.stringify(fixture.failure ? {id:request.id,error:{message:errorMessage}} : {id:request.id,result}));
 });
 `;
 
@@ -36,5 +38,16 @@ test('real RPC transport isolates accounts, deduplicates probes, and preserves u
     const failed = await readAccountQuota(make('c',{failure:true}));
     assert.equal(failed.status,'unavailable'); assert.deepEqual(failed.windows,[]);
     assert.ok(!JSON.stringify(failed).includes('secret-should-not-leak'));
+    const revoked = await readAccountQuota(make('d',{failure:'Your access token could not be refreshed because your refresh token was revoked. secret-token-xyz'}));
+    assert.equal(revoked.status,'auth_expired');
+    assert.equal(revoked.authExpired,true);
+    assert.equal(revoked.reason,'授权已失效，请重新登录');
+    assert.deepEqual(revoked.windows,[]);
+    assert.ok(!JSON.stringify(revoked).includes('secret-token-xyz'));
+    const stderrRevoked = await readAccountQuota(make('e',{failure:'generic rpc error',stderr:'ERROR auth error code: token_revoked refresh_token_invalidated secret-stderr'}));
+    assert.equal(stderrRevoked.status,'auth_expired');
+    assert.equal(stderrRevoked.authExpired,true);
+    assert.equal(stderrRevoked.reason,'授权已失效，请重新登录');
+    assert.ok(!JSON.stringify(stderrRevoked).includes('secret-stderr'));
   } finally { fs.rmSync(directory,{recursive:true,force:true}); }
 });

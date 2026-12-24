@@ -31,7 +31,7 @@ const toProviderEffortOptions = (
 const FALLBACK_DEFAULT_MODEL: Record<LLMProvider, string> = {
   antigravity: '',
   claude: 'default',
-  cursor: 'gpt-5.3-codex',
+  cursor: 'grok-4.7-high',
   codex: '',
   opencode: 'anthropic/claude-sonnet-4-5',
 };
@@ -698,8 +698,11 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
   // The open session's model wins over the per-provider default, so switching
   // sessions shows (and sends) what each session actually runs with.
   const requestedProviderModel = sessionModel ?? providerModels[provider];
-  const codexCatalog = providerModelCatalog.codex;
-  const currentProviderModel = provider === 'codex' && codexCatalog && !codexCatalog.OPTIONS.some(option => option.value === requestedProviderModel) ? codexCatalog.DEFAULT : requestedProviderModel;
+  const activeCatalog = providerModelCatalog[provider];
+  const currentProviderModel = (provider === 'codex' || provider === 'cursor') && activeCatalog
+    && !activeCatalog.OPTIONS.some(option => option.value === requestedProviderModel)
+    ? activeCatalog.DEFAULT
+    : requestedProviderModel;
   const currentProviderEffortOptions = useMemo(() => {
     return getEffortOptionsForModel(provider, currentProviderModel);
   }, [currentProviderModel, getEffortOptionsForModel, provider]);

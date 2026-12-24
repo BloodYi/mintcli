@@ -19,6 +19,7 @@ export type SwitcherQuotaWindow = {
 export type SwitcherQuotaSnapshot = {
   connectionId: string;
   status?: string;
+  authExpired?: boolean;
   quotaMode?: string;
   planType?: string;
   checkedAt?: number;
@@ -56,10 +57,16 @@ export type ResetCountdownInfo = {
 
 const SHOW_SWITCHER_QUOTA_STORAGE_KEY = 'account-switcher-show-quota';
 const SHOW_SWITCHER_QUOTA_EVENT = 'mintcli-switcher-quota-pref';
-const QUOTA_SUPPORTED_KINDS = new Set(['antigravity', 'chatgpt', 'claude']);
+const QUOTA_SUPPORTED_KINDS = new Set(['antigravity', 'chatgpt', 'claude', 'cursor']);
 
+/** Used by DesktopAccountSwitcher, AgentConnections and SwitcherQuotaUi to enable quota display for supported providers. */
 export function isQuotaSupportedKind(kind: string): boolean {
   return QUOTA_SUPPORTED_KINDS.has(kind);
+}
+
+/** Used by SwitcherQuotaUi, DesktopAccountSwitcher and AgentConnections to detect revoked or expired OAuth sessions. */
+export function isAuthExpiredSnapshot(snapshot?: SwitcherQuotaSnapshot | null): boolean {
+  return Boolean(snapshot && (snapshot.status === 'auth_expired' || snapshot.authExpired));
 }
 
 export function isManagedQuotaSnapshot(snapshot?: SwitcherQuotaSnapshot | null): boolean {
@@ -169,7 +176,7 @@ export function extractSwitcherQuotaItems(
   kind: string,
   snapshot?: SwitcherQuotaSnapshot | null,
 ): SwitcherQuotaDisplayItem[] {
-  if (!isQuotaSupportedKind(kind) || !snapshot || !Array.isArray(snapshot.windows) || snapshot.windows.length === 0) {
+  if (!isQuotaSupportedKind(kind) || !snapshot || isAuthExpiredSnapshot(snapshot) || !Array.isArray(snapshot.windows) || snapshot.windows.length === 0) {
     return [];
   }
 
@@ -291,6 +298,33 @@ export function extractSwitcherQuotaItems(
         kind: 'other',
         label,
         fullLabel: `Codex ${w.bucket}`,
+        remainingPercent: normalizePercent(w.remainingPercent),
+        resetsAt: normalizeResetSeconds(w.resetsAt),
+      };
+    });
+  }
+
+  if (kind === 'cursor') {
+    return validWindows.slice(0, 2).map((w, idx) => {
+      const weekly = w.minutes === 10080 || isWeeklyWindow(w);
+      const monthly = typeof w.minutes === 'number' && w.minutes >= 28 * 1440 && w.minutes <= 32 * 1440;
+      const label = weekly
+        ? '周'
+        : monthly
+          ? '月'
+          : typeof w.minutes === 'number' && w.minutes > 0
+            ? formatDurationShort(w.minutes)
+            : '周期';
+      const fullLabel = weekly
+        ? 'Cursor 每周额度'
+        : monthly
+          ? 'Cursor 本月额度'
+          : `Cursor ${w.bucket || '周期额度'}`;
+      return {
+        key: `cursor-${idx}`,
+        kind: weekly ? 'weekly' : 'other',
+        label,
+        fullLabel,
         remainingPercent: normalizePercent(w.remainingPercent),
         resetsAt: normalizeResetSeconds(w.resetsAt),
       };
@@ -431,11 +465,16 @@ export function summarizeGroupQuota(
 
   let measured = 0;
   let available = 0;
+  let expiredCount = 0;
   let maxWeekly: number | null = null;
   let soonestReset: number | null = null;
 
   for (const account of accounts) {
     const snapshot = quotas[account.id];
+    if (account.authExpired || isAuthExpiredSnapshot(snapshot)) {
+      expiredCount += 1;
+      continue;
+    }
     const items = extractSwitcherQuotaItems(kind, snapshot);
     if (!items.length) {
       if (isManagedQuotaSnapshot(snapshot)) {
@@ -467,17 +506,30 @@ export function summarizeGroupQuota(
     }
   }
 
-  if (measured === 0) return null;
+  if (measured === 0) {
+    if (expiredCount > 0) {
+      return expiredCount === accounts.length
+        ? `${expiredCount} 个账号授权已失效，请重新登录`
+        : `${expiredCount} 个授权已失效`;
+    }
+    return null;
+  }
 
   const prefix = kind === 'antigravity' ? 'Gemini ' : '';
   if (available === 0 && soonestReset !== null) {
     const countdown = formatResetCountdown(soonestReset, now);
-    if (countdown) return `${prefix}暂无余量 · 最快 ${countdown.short}刷新`;
+    if (countdown) {
+      const base = `${prefix}暂无余量 · 最快 ${countdown.short}刷新`;
+      return expiredCount > 0 ? `${base} · ${expiredCount} 个授权已失效` : base;
+    }
   }
 
   const parts = [`${prefix}${available}/${accounts.length} 可用`];
   if (maxWeekly !== null) {
     parts.push(`最高周额 ${maxWeekly}%`);
+  }
+  if (expiredCount > 0) {
+    parts.push(`${expiredCount} 个授权已失效`);
   }
   return parts.join(' · ');
 }

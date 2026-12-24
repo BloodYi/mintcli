@@ -1,7 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { render } from '@testing-library/react';
 import { describe, expect, test, vi } from 'vitest';
 
 import { MaskedMotionLayer, resolveCoverOffset } from '@/modules/animated-themes/MaskedMotionLayer';
+import rawOregairuLayers from '@/modules/animated-themes/oregairu-v2-mask-manifest.json';
 import { CYCLE, shortLockOffset } from '@/modules/animated-themes/windCurve';
 
 describe('MaskedMotionLayer', () => {
@@ -10,6 +13,8 @@ describe('MaskedMotionLayer', () => {
     sourceSize: [1600, 900],
     box: [570, 150, 100, 160],
     sprite: '/streamer.png',
+    plate: '/plate.png',
+    occluder: '/occluder.png',
     mask: '/matte.png',
   } as const;
 
@@ -56,6 +61,31 @@ describe('shortLockOffset wind curve', () => {
       const sample = shortLockOffset(1, (i / 40) * CYCLE, 1.65);
       expect(Math.abs(sample.x)).toBeLessThanOrEqual(1.01);
       expect(sample.y).toBeLessThanOrEqual(0);
+    }
+  });
+});
+
+describe('oregairu-v2 mask manifest integrity', () => {
+  test('every layer box fits within sourceSize and references existing sprite, plate, and occluder assets', () => {
+    const themeDir = path.resolve(process.cwd(), 'public/themes');
+    for (const [poster, layers] of Object.entries(rawOregairuLayers)) {
+      expect(fs.existsSync(path.join(themeDir, poster))).toBe(true);
+      for (const spec of layers) {
+        const [sw, sh] = spec.sourceSize;
+        const [x, y, w, h] = spec.box;
+        expect(x).toBeGreaterThanOrEqual(0);
+        expect(y).toBeGreaterThanOrEqual(0);
+        expect(x + w).toBeLessThanOrEqual(sw);
+        expect(y + h).toBeLessThanOrEqual(sh);
+        expect(spec.pivotY).toBeGreaterThanOrEqual(0);
+        expect(spec.tipY).toBeLessThanOrEqual(1);
+        expect(spec.tipY - spec.pivotY).toBeGreaterThanOrEqual(0.1);
+        expect(fs.existsSync(path.join(themeDir, spec.sprite))).toBe(true);
+        expect(fs.existsSync(path.join(themeDir, spec.plate))).toBe(true);
+        if ('occluder' in spec && typeof spec.occluder === 'string') {
+          expect(fs.existsSync(path.join(themeDir, spec.occluder))).toBe(true);
+        }
+      }
     }
   });
 });
