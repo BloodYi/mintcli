@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AgentConnections } from '@/modules/agent-connections/AgentConnections';
 import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
@@ -497,7 +497,7 @@ it('shows Gemini-only quota & reset countdown for agy plus Codex and Claude quot
 it('shows Cursor Premium quota and explicit Codex revoked-auth warnings in the account switcher', async () => {
   const nowSec = Math.floor(Date.now() / 1000);
   const accounts: AgentConnectionChoice[] = [
-    { id: 'cursor:default', accountId: 'default', provider: 'cursor', kind: 'cursor', name: 'Cursor', email: 'cursor-user@example.com', subscriptionTier: 'Premium', current: true, authorized: true },
+    { id: 'cursor:default', accountId: 'default', provider: 'cursor', kind: 'cursor', name: 'Cursor', email: 'fixture2@example.test', subscriptionTier: 'Premium', current: true, authorized: true },
     { id: 'codex:biz', accountId: 'biz', provider: 'codex', kind: 'chatgpt', name: 'Business', email: 'biz@example.com', subscriptionTier: 'Team Standard', current: true, authorized: true, authExpired: true },
     { id: 'codex:new', accountId: 'new', provider: 'codex', kind: 'chatgpt', name: 'Codex 新账号', email: 'new@example.com', subscriptionTier: 'Team Standard', current: false, authorized: true, authExpired: true },
   ];
@@ -547,4 +547,145 @@ it('shows Cursor Premium quota and explicit Codex revoked-auth warnings in the a
   } finally {
     slot.remove();
   }
+});
+
+/** The page as it opens. Every list and every choice is answered by hand, in any order. */
+function openPage(sessionId?: string) {
+  const waiting: Array<{ what: string; settle: (answer: object | Error) => void }> = [];
+  const ask = (what: string) => new Promise<Response>((resolve, reject) => {
+    waiting.push({ what, settle: answer => (answer instanceof Error ? reject(answer) : resolve(Response.json(answer))) });
+  });
+  vi.mocked(api.agentConnections.list).mockImplementation(freshness => ask(freshness ?? 'current'));
+  vi.mocked(api.agentConnections.select).mockImplementation(ask);
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [] }));
+  const engines: LLMProvider[] = [];
+  function Workbench() {
+    const [provider, setProvider] = useState<LLMProvider>('codex');
+    return <AgentConnections provider={provider} sessionId={sessionId} disabled={false} onChoice={vi.fn()} onProviderChange={next => { engines.push(next); setProvider(next); }} />;
+  }
+  render(<Workbench />);
+  return {
+    /** The engines the page has switched to. */
+    engines,
+    asked: () => waiting.map(request => request.what),
+    /** Answers the last request of its kind. */
+    answer: async (what: string, answer: object | Error) => {
+      const index = waiting.map(request => request.what).lastIndexOf(what);
+      expect(index, `${what} is asked for`).not.toBe(-1);
+      const [request] = waiting.splice(index, 1);
+      await act(async () => { request.settle(answer); await new Promise(resolve => setTimeout(resolve, 0)); });
+    },
+    choose: (id: string) => fireEvent.change(screen.getByLabelText('切换账号'), { target: { value: id } }),
+    chosen: () => (screen.getByLabelText('切换账号') as HTMLSelectElement).value,
+    listed: () => screen.getAllByRole('option').map(option => option.textContent).join(),
+  };
+}
+
+it('shows an outdated list at once, but starts a new chat with the account of the current one', async () => {
+  const [codex, , , cursor] = fixtures;
+  const page = openPage();
+  // Signed in to Cursor in a terminal: the last check does not know it, and the server falls back to Codex.
+  await page.answer('known', { activeId: 'codex:c', connections: [codex], isOutdated: true });
+  expect(page.listed()).toContain('Codex A');
+  expect(page.engines).toEqual([]);
+  await page.answer('current', { activeId: 'cursor:default', connections: [codex, cursor], isOutdated: false });
+  expect(page.engines).toEqual(['cursor']);
+  expect(page.chosen()).toBe('cursor:default');
+  expect(page.asked()).toEqual([]);
+});
+
+it('an account chosen from an outdated list stays chosen, whenever the current list comes', async () => {
+  const [codex, agy] = fixtures;
+  const list = { activeId: 'codex:c', connections: [codex, agy] };
+  for (const currentListComes of ['before the choice is through', 'after it']) {
+    const page = openPage();
+    await page.answer('known', { ...list, isOutdated: true });
+    page.choose('antigravity:a');
+    const finish = [
+      () => page.answer('current', list),
+      () => page.answer('antigravity:a', { ...list, activeId: 'antigravity:a' }),
+    ];
+    for (const step of currentListComes === 'after it' ? finish.reverse() : finish) await step();
+    expect(page.engines, currentListComes).toEqual(['antigravity']);
+    expect(page.chosen(), currentListComes).toBe('antigravity:a');
+    expect(page.asked(), currentListComes).toEqual([]);
+    cleanup();
+  }
+});
+
+it('a choice that fails leaves the engine of a new chat to the active account', async () => {
+  const [codex, agy] = fixtures;
+  const list = { activeId: 'antigravity:a', connections: [codex, agy] };
+  for (const currentListComes of ['before the choice has failed', 'after it']) {
+    const page = openPage();
+    await page.answer('known', { activeId: 'antigravity:a', connections: [codex], isOutdated: true });
+    page.choose('codex:c');
+    const finish = [() => page.answer('current', list), () => page.answer('codex:c', new Error('offline'))];
+    for (const step of currentListComes === 'after it' ? finish.reverse() : finish) await step();
+    expect(screen.getByText('offline')).toBeTruthy();
+    // The list that the choice had discarded is read again.
+    await page.answer('known', list);
+    expect(page.engines, currentListComes).toEqual(['antigravity']);
+    expect(page.listed(), currentListComes).toContain('agy A');
+    cleanup();
+  }
+});
+
+it('an account that is gone when it is chosen does not become the engine', async () => {
+  const [codex, agy, , cursor] = fixtures;
+  const page = openPage();
+  await page.answer('known', { activeId: 'antigravity:a', connections: [codex, agy, cursor], isOutdated: true });
+  page.choose('cursor:default');
+  // Signed out in a terminal: the server answers with the account it falls back to.
+  await page.answer('cursor:default', { activeId: 'antigravity:a', connections: [codex, agy] });
+  expect(page.listed()).not.toContain('Cursor');
+  await page.answer('known', { activeId: 'antigravity:a', connections: [codex, agy] });
+  expect(page.engines).toEqual(['antigravity']);
+});
+
+it('a first list that fails leaves the decision to the next one', async () => {
+  const [codex, agy] = fixtures;
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const page = openPage();
+    await page.answer('known', new Error('offline'));
+    expect(page.engines).toEqual([]);
+    for (const active of ['antigravity:a', 'codex:c']) {
+      vi.advanceTimersByTime(30_000);
+      await page.answer('current', { activeId: active, connections: [codex, agy] });
+    }
+    // Once settled, a later list changes nothing.
+    expect(page.engines).toEqual(['antigravity']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('an account selected in the task center is not replaced by the first list', async () => {
+  const [codex, agy] = fixtures;
+  const page = openPage();
+  await page.answer('known', { activeId: 'codex:c', connections: [codex, agy], isOutdated: true });
+  act(() => { window.dispatchEvent(new CustomEvent('mintcli-center-selected', { detail: 'antigravity:a' })); });
+  expect(page.asked()).toEqual(['current', 'current']);
+  // The later request is answered first.
+  await page.answer('current', { activeId: 'antigravity:a', connections: [codex, agy] });
+  await page.answer('current', { activeId: 'codex:c', connections: [codex, agy] });
+  expect(page.engines).toEqual(['antigravity']);
+});
+
+it('an open chat keeps its engine, whatever the lists say', async () => {
+  const [codex, agy] = fixtures;
+  const page = openPage('existing');
+  await page.answer('known', { activeId: 'antigravity:a', connections: [codex, agy], isOutdated: true });
+  await page.answer('current', { activeId: 'antigravity:a', connections: [codex, agy] });
+  expect(page.engines).toEqual([]);
+});
+
+it('a list that comes after the page was closed changes nothing', async () => {
+  const [codex, agy] = fixtures;
+  const page = openPage();
+  await page.answer('known', { activeId: 'antigravity:a', connections: [codex, agy], isOutdated: true });
+  cleanup();
+  await page.answer('current', { activeId: 'antigravity:a', connections: [codex, agy] });
+  expect(page.engines).toEqual([]);
 });

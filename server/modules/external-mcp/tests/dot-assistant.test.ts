@@ -7,6 +7,10 @@ import {
   type DotStreamEvent,
 } from '../index.js';
 
+// HTTP is mocked below. A TEST-NET address also keeps endpoint validation local
+// when the test runner has no DNS or network access.
+const TEST_API_URL = 'https://192.0.2.1/v1';
+
 function sseResponse(events: unknown[]): Response {
   const body = events.map((evt) => `data: ${typeof evt === 'string' ? evt : JSON.stringify(evt)}\n\n`).join('');
   return new Response(body, {
@@ -22,7 +26,7 @@ test('dotAssistantService updates config safely without exposing customApiKey', 
     name: 'My Dot',
     connectionId: 'custom',
     model: 'gpt-4o-mini',
-    customBaseUrl: 'https://api.openai.com/v1',
+    customBaseUrl: TEST_API_URL,
     customApiKey: 'sk-test-secret-key-123',
     customProtocol: 'responses',
     maxPermissionMode: 'acceptEdits',
@@ -51,7 +55,7 @@ test('dotAssistantService executes multi-step Responses API tool loop against ex
   await dotAssistantService.updateConfig({
     connectionId: 'custom',
     model: 'gpt-5.4',
-    customBaseUrl: 'https://api.openai.com/v1',
+    customBaseUrl: TEST_API_URL,
     customApiKey: 'sk-responses-test',
     customProtocol: 'responses',
   });
@@ -150,7 +154,7 @@ test('dotAssistantService supports Chat Completions protocol with tool calls', a
   await dotAssistantService.updateConfig({
     connectionId: 'custom',
     model: 'gpt-4o',
-    customBaseUrl: 'https://api.openai.com/v1',
+    customBaseUrl: TEST_API_URL,
     customApiKey: 'sk-cc-test',
     customProtocol: 'chat_completions',
   });

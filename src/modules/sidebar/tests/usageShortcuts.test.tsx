@@ -295,7 +295,7 @@ test('usage outside the sessions is listed, added to the total and refreshed aft
 test('managed Gemini Teams / Enterprise accounts show a dedicated organization card instead of unavailable', async () => {
   const connections = [
     { id: 'antigravity:p1', authorized: true, kind: 'antigravity', name: 'Personal', subscriptionTier: 'PaidPro' },
-    { id: 'antigravity:team', authorized: true, kind: 'antigravity', name: 'cursor-user@example.com', subscriptionTier: 'Gemini Teams Premium' },
+    { id: 'antigravity:team', authorized: true, kind: 'antigravity', name: 'fixture3@example.test', subscriptionTier: 'Gemini Teams Premium' },
   ];
   vi.spyOn(api.agentConnections, 'quotas').mockResolvedValue(json({
     connections,

@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { appConfigDb } from '@/modules/database/index.js';
+import { appConfigDb, keepsRecordsInMemory } from '@/modules/database/index.js';
 import { hostResourcesService } from '@/modules/system/index.js';
-import { AppError } from '@/shared/utils.js';
+import { AppError, redactSecrets } from '@/shared/index.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -229,15 +229,6 @@ let webhookEmitter: ((eventType: string, payload: Record<string, unknown>) => vo
 let customFetchForTests: typeof fetch | null = null;
 let customExecForTests: ((file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>) | null = null;
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
 function clampNum(val: unknown, fallback: number, min: number, max: number): number {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -277,7 +268,7 @@ function normalizeMonitorConfig(raw: unknown): OpsMonitorConfig {
 }
 
 function readMonitorConfig(): OpsMonitorConfig {
-  if (shouldUseMemoryOnly()) {
+  if (keepsRecordsInMemory()) {
     return memoryConfig ? { ...memoryConfig } : { ...DEFAULT_MONITOR_CONFIG };
   }
   try {
@@ -291,12 +282,12 @@ function readMonitorConfig(): OpsMonitorConfig {
 
 function writeMonitorConfig(config: OpsMonitorConfig): void {
   memoryConfig = { ...config };
-  if (shouldUseMemoryOnly()) return;
+  if (keepsRecordsInMemory()) return;
   appConfigDb.set(MONITOR_CONFIG_KEY, JSON.stringify(config));
 }
 
 function readRemoteProjects(): RemoteProjectTarget[] {
-  if (shouldUseMemoryOnly()) {
+  if (keepsRecordsInMemory()) {
     return memoryRemoteProjects ? [...memoryRemoteProjects] : [];
   }
   try {
@@ -735,12 +726,12 @@ function assertWritePermissionAllowed(permissionCeiling?: string, actionLabel = 
 
 function writeRemoteProjects(items: RemoteProjectTarget[]): void {
   memoryRemoteProjects = [...items];
-  if (shouldUseMemoryOnly()) return;
+  if (keepsRecordsInMemory()) return;
   appConfigDb.set(REMOTE_PROJECTS_KEY, JSON.stringify(items));
 }
 
 function readPatrolHistory(): PatrolSnapshot[] {
-  if (shouldUseMemoryOnly()) {
+  if (keepsRecordsInMemory()) {
     return [...memoryHistory];
   }
   try {
@@ -756,15 +747,8 @@ function readPatrolHistory(): PatrolSnapshot[] {
 function writePatrolHistory(history: PatrolSnapshot[]): void {
   const trimmed = history.slice(-MAX_PATROL_HISTORY);
   memoryHistory = trimmed;
-  if (shouldUseMemoryOnly()) return;
+  if (keepsRecordsInMemory()) return;
   appConfigDb.set(PATROL_HISTORY_KEY, JSON.stringify(trimmed));
-}
-
-export function redactSecrets(text: string): string {
-  return text
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]')
-    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{16,}|mcpo[ar]_[A-Za-z0-9_-]{12,}|ck_[A-Za-z0-9_-]{12,})\b/g, '[REDACTED]')
-    .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*["']?)[^\s"',;]{8,}/gi, '$1[REDACTED]');
 }
 
 function parseKomariTimestamp(value: unknown): number {
@@ -2345,7 +2329,7 @@ print(json.dumps({"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()
     }
 
     // 2) Local host + services patrol
-    const hostSnap = hostResourcesService.getSnapshot();
+    const hostSnap = hostResourcesService.getSnapshot({ includeProcesses: false });
     const failedServices: string[] = [];
     const unhealthyContainers: string[] = [];
     if (hostSnap.pressure !== 'normal') {
@@ -2488,7 +2472,7 @@ print(json.dumps({"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()
       schedulerTimer = null;
     }
     const config = readMonitorConfig();
-    if (!config.enabled || shouldUseMemoryOnly()) {
+    if (!config.enabled || keepsRecordsInMemory()) {
       return;
     }
     const intervalMs = Math.max(60_000, config.intervalMinutes * 60_000);

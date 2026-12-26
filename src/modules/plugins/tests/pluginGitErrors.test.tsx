@@ -227,13 +227,13 @@ describe('Settings > Plugins displays the installed inventory and the AGY contro
 
   it('toggles Free / FreePro auto-switch translation pool and remembers previous account', async () => {
     const savedBodies: Array<Record<string, unknown>> = [];
-    let currentAccountId = 'agy:freepro-user@example.com';
+    let currentAccountId = 'agy:fixture2@example.test';
     const sampleAccounts = [
       {
-        id: 'agy:freepro-user@example.com',
-        email: 'freepro-user@example.com',
+        id: 'agy:fixture2@example.test',
+        email: 'fixture2@example.test',
         subscription_tier: 'FreePro',
-        label: 'agy:freepro-user@example.com (FreePro)',
+        label: 'agy:fixture2@example.test (FreePro)',
         translate_quota: { five_hour_pct: 75, weekly_pct: 0, exhausted: true, reason: '周额度已用尽（0%）' },
       },
       {
@@ -304,6 +304,6 @@ describe('Settings > Plugins displays the installed inventory and the AGY contro
 
     fireEvent.click(poolSwitch);
     await waitFor(() => expect(poolSwitch.checked).toBe(false));
-    expect(savedBodies[1]).toEqual({ account_id: 'agy:freepro-user@example.com' });
+    expect(savedBodies[1]).toEqual({ account_id: 'agy:fixture2@example.test' });
   });
 });

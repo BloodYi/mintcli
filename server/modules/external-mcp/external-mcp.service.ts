@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { appConfigDb, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { appConfigDb, keepsRecordsInMemory, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import {
   providerAuthService,
   providerModelsService,
@@ -94,17 +94,8 @@ export const MCP_VPS_INSTRUCTIONS =
 
 let memoryWebhooks: ExternalWebhookRecord[] = [];
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
 function readWebhooks(): ExternalWebhookRecord[] {
-  if (shouldUseMemoryOnly()) return [...memoryWebhooks];
+  if (keepsRecordsInMemory()) return [...memoryWebhooks];
   try {
     const raw = appConfigDb.get(WEBHOOKS_CONFIG_KEY);
     if (!raw) return [];
@@ -116,7 +107,7 @@ function readWebhooks(): ExternalWebhookRecord[] {
 }
 
 function writeWebhooks(hooks: ExternalWebhookRecord[]): void {
-  if (shouldUseMemoryOnly()) {
+  if (keepsRecordsInMemory()) {
     memoryWebhooks = [...hooks];
     return;
   }
