@@ -1087,8 +1087,10 @@ const readOptionalString = (value: unknown): string | undefined =>
  * placeholder — are stamped `<synthetic>`; labelling one with a model would
  * claim a request that never ran, so those are dropped here rather than
  * guessed at further down.
+ *
+ * Also used by ClaudeLiveText.
  */
-const readAssistantModel = (value: unknown): string | undefined => {
+export const readAssistantModel = (value: unknown): string | undefined => {
   const model = readOptionalString(value)?.trim();
   return model && !isPlaceholderProviderModel(model) ? model : undefined;
 };
@@ -1286,13 +1288,6 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     const raw = readObjectRecord(rawMessage);
     if (!raw) {
       return [];
-    }
-
-    if (raw.type === 'content_block_delta' && raw.delta?.text) {
-      return [createNormalizedMessage({ kind: 'stream_delta', content: raw.delta.text, sessionId, provider: PROVIDER })];
-    }
-    if (raw.type === 'content_block_stop') {
-      return [createNormalizedMessage({ kind: 'stream_end', sessionId, provider: PROVIDER })];
     }
 
     const messages: NormalizedMessage[] = [];

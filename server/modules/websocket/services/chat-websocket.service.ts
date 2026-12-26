@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import type { WebSocket } from 'ws';
 
+import { assertAccountOverageAllowed } from '@/modules/agent-connections/index.js';
 import { notifyWorkspaceReminder } from '@/modules/notifications/index.js';
 import { getConnection, sessionsDb } from '@/modules/database/index.js';
 import { providerModelsService, sessionsService } from '@/modules/providers/index.js';
@@ -372,11 +373,13 @@ async function handleChatSend(
       }
 
       if (!hasQueued && dependencies.runtime.injectMessage) {
+        const injectImages = verifiedAttachments.filter(isImageAttachmentDescriptor);
+        const injectFiles = verifiedAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor));
         const injectOptions: AnyRecord = {
           ...clientOptions,
           attachments: verifiedAttachments,
-          images: verifiedAttachments.filter(isImageAttachmentDescriptor),
-          files: verifiedAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor)),
+          images: injectImages,
+          files: injectFiles,
           sessionId,
           cwd: clientOptions.cwd ?? latestSession.project_path ?? undefined,
           projectPath: latestSession.project_path ?? clientOptions.projectPath,
@@ -388,6 +391,29 @@ async function handleChatSend(
           injectOptions,
         );
         if (injected) {
+          // Antigravity emits the confirmed user row through `run.writer` when
+          // `clientMessageId` is supplied; for other live-steerable providers
+          // (Claude, Codex, OpenCode), mirror the prompt to sibling open tabs.
+          const emitsUserThroughWriter = activeRun.provider === 'antigravity'
+            && typeof clientOptions.clientMessageId === 'string'
+            && clientOptions.clientMessageId.length > 0;
+          if (!emitsUserThroughWriter) {
+            const promptRow = createNormalizedMessage({
+              id: `local_${typeof clientOptions.clientMessageId === 'string' && clientOptions.clientMessageId ? clientOptions.clientMessageId : randomUUID()}`,
+              kind: 'text',
+              role: 'user',
+              content: command,
+              provider: activeRun.provider,
+              sessionId,
+              ...(injectImages.length > 0 ? { images: injectImages } : {}),
+              ...(injectFiles.length > 0 ? { files: injectFiles } : {}),
+            });
+            for (const tab of chatRunRegistry.listTabsShowing(sessionId)) {
+              if (tab !== ws) {
+                sendJson(tab, promptRow);
+              }
+            }
+          }
           return;
         }
       }
@@ -689,8 +715,13 @@ async function dispatchRun(
     const writer = new Proxy(run.writer, {
       get(target, property) {
         if (property === 'send') return (value: unknown) => {
-          let outgoing = value;
-          const message = value as AnyRecord | null;
+          // A provider can finish while its stop request is still in flight.
+          // The first complete wins in the registry, so tag it before forwarding.
+          const raw = value as AnyRecord | null;
+          const message = raw?.kind === 'complete' && lifecycle.aborted
+            ? { ...raw, aborted: true, success: false }
+            : raw;
+          let outgoing: unknown = message;
           if (!ws && message?.kind === 'complete' && (message.aborted || Number(message.exitCode) > 0)) {
             failure = message.aborted ? '任务已中断' : '引擎异常退出';
           }
@@ -710,6 +741,7 @@ async function dispatchRun(
       try { accountRun = sessionsDb.trackAccount(sessionId, account.startsWith('api:') ? account : provider + ':' + account); }
       catch { /* Analytics cannot prevent delivery. */ }
     }
+    assertAccountOverageAllowed(provider, runtimeOptions.connectionId);
     await dependencies.runtime.run(provider, prefix + command, runtimeOptions, writer);
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
@@ -730,7 +762,7 @@ async function dispatchRun(
     // "processing" forever on every connected client. Scoped to THIS run —
     // a queued message can start the session's next run before this promise
     // settles, and the session-keyed completeRun would kill that new run.
-    chatRunRegistry.completeRunIfCurrent(run, { exitCode: 1 });
+    chatRunRegistry.completeRunIfCurrent(run, { exitCode: 1, aborted: lifecycle.aborted });
     markSettled();
     const turnHooks = chatRunRegistry.getTurnHooks();
     if (turnHooks?.onTurnEnd) {
@@ -855,9 +887,8 @@ async function handleChatEditSend(
 
 /**
  * Stops a session's active turn: drops the follow-ups queued behind it, cancels
- * the provider run and emits the terminal `complete` on its behalf (runtimes
- * skip their own complete for aborted runs, and the registry drops any
- * duplicate). Resolves with whether the runtime confirmed, or `null` when no
+ * the provider run and emits the terminal `complete` on its behalf if the runtime
+ * has not already sent one. Resolves with whether the runtime confirmed, or `null` when no
  * turn was active.
  *
  * Used by `chat.abort`, and by the providers, orchestrator and external-mcp
@@ -1181,6 +1212,57 @@ export async function queueOrRunDetachedChatTurn(
     const activeRun = chatRunRegistry.getRun(input.sessionId);
     if (activeRun && activeRun.status === 'running') {
       const lifecycle = runLifecycles.get(activeRun);
+      const hasQueued = (lifecycle?.followUps.length ?? 0) > 0;
+      const clientOptions = input.options ?? {};
+      const verifiedAttachments = collectVerifiedAttachments(clientOptions);
+      const trimmedContent = input.content.trim();
+      const canLiveInject =
+        !hasQueued
+        && Boolean(dependencies.runtime.injectMessage)
+        && (trimmedContent.length > 0 || verifiedAttachments.length > 0)
+        && !trimmedContent.startsWith('/');
+
+      if (canLiveInject && dependencies.runtime.injectMessage) {
+        const latestSession = sessionsDb.getSessionById(input.sessionId);
+        const injectImages = verifiedAttachments.filter(isImageAttachmentDescriptor);
+        const injectFiles = verifiedAttachments.filter((descriptor) => !isImageAttachmentDescriptor(descriptor));
+        const detachedClientMessageId = activeRun.provider === 'antigravity' ? randomUUID() : undefined;
+        const injected = await dependencies.runtime.injectMessage(
+          activeRun.provider,
+          input.sessionId,
+          input.content,
+          {
+            ...clientOptions,
+            attachments: verifiedAttachments,
+            images: injectImages,
+            files: injectFiles,
+            ...(detachedClientMessageId ? { clientMessageId: detachedClientMessageId } : {}),
+            sessionId: input.sessionId,
+            cwd: clientOptions.cwd ?? latestSession?.project_path ?? undefined,
+            projectPath: latestSession?.project_path ?? clientOptions.projectPath,
+          },
+        );
+        if (injected) {
+          if (!detachedClientMessageId) {
+            const promptRow = createNormalizedMessage({
+              id: `local_${randomUUID()}`,
+              kind: 'text',
+              role: 'user',
+              content: input.content,
+              provider: activeRun.provider,
+              sessionId: input.sessionId,
+              ...(injectImages.length > 0 ? { images: injectImages } : {}),
+              ...(injectFiles.length > 0 ? { files: injectFiles } : {}),
+            });
+            for (const tab of chatRunRegistry.listTabsShowing(input.sessionId)) {
+              sendJson(tab, promptRow);
+            }
+          }
+          outcome = { started: false, queued: true, error: null };
+          return;
+        }
+      }
+
       if (lifecycle && !lifecycle.aborted) {
         lifecycle.followUps.push({
           ws: null,
@@ -1219,7 +1301,7 @@ export async function queueOrRunDetachedChatTurn(
  *
  * Inbound protocol (client to server):
  * - `chat.send`                { sessionId, content, options? }
- * - `chat.send-now`            { sessionId, content, options? } (interrupt and resume)
+ * - `chat.send-now`            { sessionId, content, options? } (non-interrupting live steer / follow-up)
  * - `chat.abort`               { sessionId }
  * - `chat.stop-task`           { sessionId, taskId }
  * - `chat.subscribe`           { sessions: [{ sessionId, lastSeq?, runId? }] }

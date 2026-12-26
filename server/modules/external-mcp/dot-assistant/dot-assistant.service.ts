@@ -9,7 +9,7 @@ import {
   resolveCodexConnection,
   validateConnectionEndpoint,
 } from '@/modules/codex-connections/index.js';
-import { appConfigDb } from '@/modules/database/index.js';
+import { appConfigDb, keepsRecordsInMemory } from '@/modules/database/index.js';
 import { egressFetch } from '@/modules/egress/index.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -48,15 +48,6 @@ const memoryHistories = new Map<string, DotChatMessage[]>();
 const activeControllers = new Map<string, AbortController>();
 let customFetchForTests: typeof fetch | null = null;
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
 function historyKey(userId: string | number | null | undefined): string {
   return `${HISTORY_KEY_PREFIX}${String(userId ?? 'owner')}`;
 }
@@ -93,7 +84,7 @@ function normalizeConfig(raw: unknown): DotAssistantConfig {
 }
 
 function readConfig(): DotAssistantConfig {
-  if (shouldUseMemoryOnly()) {
+  if (keepsRecordsInMemory()) {
     return memoryConfig ? { ...memoryConfig } : { ...DEFAULT_DOT_ASSISTANT_CONFIG };
   }
   try {
@@ -107,7 +98,7 @@ function readConfig(): DotAssistantConfig {
 
 function writeConfig(config: DotAssistantConfig): void {
   memoryConfig = { ...config };
-  if (shouldUseMemoryOnly()) return;
+  if (keepsRecordsInMemory()) return;
   appConfigDb.set(CONFIG_KEY, JSON.stringify(config));
 }
 
@@ -121,7 +112,7 @@ function toPublicConfig(config: DotAssistantConfig): PublicDotAssistantConfig {
 
 function readHistory(userId: string | number | null | undefined): DotChatMessage[] {
   const key = historyKey(userId);
-  if (shouldUseMemoryOnly()) {
+  if (keepsRecordsInMemory()) {
     return [...(memoryHistories.get(key) || [])];
   }
   try {
@@ -138,7 +129,7 @@ function writeHistory(userId: string | number | null | undefined, messages: DotC
   const trimmed = messages.slice(-MAX_HISTORY_MESSAGES);
   const key = historyKey(userId);
   memoryHistories.set(key, trimmed);
-  if (shouldUseMemoryOnly()) return;
+  if (keepsRecordsInMemory()) return;
   appConfigDb.set(key, JSON.stringify(trimmed));
 }
 

@@ -10,8 +10,18 @@ import { AppError } from '@/shared/index.js';
 import { sessionsService } from '@/modules/providers/index.js';
 import type { AnyRecord, LLMProvider } from '@/shared/types.js';
 
-import { cliAccounts } from './cli-accounts.service.js';
+import { cliAccounts, type Freshness } from './cli-accounts.service.js';
+import { setCursorOnDemandSpend } from './cursor-quota.service.js';
 import { entitlementCheck } from './entitlement-check.service.js';
+import {
+  assertOverageAllowedForTurn,
+  attachOverageBalance,
+  getOveragePreference,
+  isOverageProvider,
+  setOveragePreference,
+  type OverageBalanceInfo,
+  type OverageProvider,
+} from './overage-balance.service.js';
 import { accountQuotasDb as quotaStore } from '@/modules/database/index.js';
 
 const QUOTA_FRESH_TTL_MS = 5 * 60_000;
@@ -43,22 +53,23 @@ function refreshEntitlementsInBackground() {
       void agentConnectionsService.quota('codex:' + item.id, true, undefined, { bypassSavedCache: true }).catch(() => undefined);
     }
   }
-  void cliAccounts.list(true).then(rows => {
-    if (rows.some(row => row.provider === 'cursor' && row.authorized)) {
+  void cliAccounts.list('new').then(({ accounts }) => {
+    if (accounts.some(row => row.provider === 'cursor' && row.authorized)) {
       void agentConnectionsService.quota('cursor:default', true, undefined, { bypassSavedCache: true }).catch(() => undefined);
     }
   }).catch(() => undefined);
 }
-async function catalog(force = false) {
+/** With `known` the catalog can lack a login or still show one, so it is only for showing something at once. */
+async function catalog(freshness: Freshness = 'current') {
+  const force = freshness === 'new';
   // The first catalog load of the day (first sign-in / app open) re-checks every account's entitlements once.
   const daily = entitlementCheck.claimDaily();
   if (force && !daily) entitlementCheck.recordManual();
   if (force || daily) refreshEntitlementsInBackground();
-  force = force || daily;
   const codex = connectionService.list(); const claude = claudeAccounts.list();
-  let agy: AnyRecord = { accounts: [] }, warning = '';
-  try { agy = await nativeJson(await antigravityBridge.request('GET', force ? '/api/accounts?force=true' : '/api/accounts')); } catch { warning = 'agy 账号暂时无法读取，请稍后刷新'; }
-  const cliRows = await cliAccounts.list(force);
+  const readAgyAccounts = async () => nativeJson(await antigravityBridge.request('GET', force || daily ? '/api/accounts?force=true' : '/api/accounts'));
+  const [agy, { accounts: cliRows, isOutdated }] = await Promise.all([readAgyAccounts().catch(() => null), cliAccounts.list(freshness)]);
+  const warning = agy ? '' : 'agy 账号暂时无法读取，请稍后刷新';
   for (const row of cliRows) {
     if (row.provider === 'cursor' && !('authExpired' in row && row.authExpired)) {
       quotaAuthExpired.delete(row.id);
@@ -80,7 +91,7 @@ async function catalog(force = false) {
         current: ['claude', 'antigravity'].includes(provider) ? codex.apiSelections[provider as 'claude' | 'antigravity'] === item.id : item.id === codex.activeId };
     }),
     ...claude.accounts.map(item => ({ ...item, id: 'claude:' + item.id, accountId: item.id, current: !codex.apiSelections.claude && item.id === claude.activeId })),
-    ...(agy.accounts || []).map((item: AnyRecord) => ({
+    ...(agy?.accounts || []).map((item: AnyRecord) => ({
       id: 'antigravity:' + item.id,
       accountId: item.id,
       provider: 'antigravity',
@@ -97,7 +108,7 @@ async function catalog(force = false) {
   if (stored.startsWith('codex:') && codex.connections.some(item => item.kind === 'api' && item.id === stored.slice(6))) stored = 'api:' + stored.slice(6);
   const fallback = codex.connections.find(item => item.id === codex.activeId);
   const activeId = connections.some(item => item.id === stored) ? stored : (fallback?.kind === 'api' ? 'api:' : 'codex:') + codex.activeId;
-  return { connections, activeId, warning, entitlementCheck: entitlementCheck.state() };
+  return { connections, activeId, warning, isOutdated, entitlementCheck: entitlementCheck.state() };
 }
 
 /** Used by authenticated routes to keep account selection and quotas outside transport handlers. */
@@ -122,6 +133,42 @@ async function runWithConcurrency<T>(items: T[], limit: number, fn: (item: T) =>
     }
   });
   await Promise.all(workers);
+}
+
+function withOverageBalance<T extends AnyRecord>(id: string, provider: string, snapshot: T): T & { overageBalance?: OverageBalanceInfo } {
+  const overageBalance = attachOverageBalance(id, provider, snapshot);
+  return overageBalance ? { ...snapshot, overageBalance } : snapshot;
+}
+
+/** Resolves the active canonical account id (`provider:account`) for a turn when no explicit connectionId was supplied. */
+export function resolveCanonicalConnectionIdForTurn(provider: OverageProvider, rawConnectionId?: unknown): string | null {
+  if (typeof rawConnectionId === 'string' && rawConnectionId.trim()) {
+    const trimmed = rawConnectionId.trim();
+    if (trimmed.startsWith('api:')) return trimmed;
+    if (trimmed.includes(':')) return trimmed;
+    return `${provider}:${trimmed}`;
+  }
+  if (provider === 'cursor') return 'cursor:default';
+  if (provider === 'codex') {
+    const codex = connectionService.list();
+    const active = codex.connections.find(item => item.id === codex.activeId);
+    if (!active) return null;
+    return active.kind === 'api' ? `api:${active.id}` : `codex:${active.id}`;
+  }
+  if (provider === 'claude') {
+    const codex = connectionService.list();
+    if (codex.apiSelections?.claude) return `api:${codex.apiSelections.claude}`;
+    const claude = claudeAccounts.list();
+    return claude.activeId ? `claude:${claude.activeId}` : null;
+  }
+  const saved = savedSelection();
+  if (saved.startsWith('antigravity:')) return saved;
+  return null;
+}
+
+/** Pre-turn guard used by chat WebSocket & Agent API routes to honor the user's "use own balance" OFF switch. */
+export function assertAccountOverageAllowed(provider: LLMProvider, rawConnectionId?: unknown): void {
+  assertOverageAllowedForTurn(provider, rawConnectionId, resolveCanonicalConnectionIdForTurn);
 }
 
 export const agentConnectionsService = {
@@ -152,7 +199,7 @@ export const agentConnectionsService = {
 
     const saved = quotaStore.get(id);
     if (!force && !options?.bypassSavedCache && saved && Date.now() - saved.checkedAt < QUOTA_FRESH_TTL_MS) {
-      return { ...saved, connectionId: id, cached: true, stale: false };
+      return withOverageBalance(id, provider, { ...saved, connectionId: id, cached: true, stale: false });
     }
 
     let value: AnyRecord | null = null;
@@ -170,6 +217,11 @@ export const agentConnectionsService = {
           subscription_tier: quota.subscription_tier,
           quota_mode: quota.quota_mode,
           dashboard_url: quota.dashboard_url,
+          credits: quota.credits,
+          credits_reported: quota.credits_reported,
+          credits_ineligible: quota.credits_ineligible,
+          use_g1_credits: quota.use_g1_credits,
+          credits_billing_url: quota.credits_billing_url,
         });
       }
     } catch (error) {
@@ -177,7 +229,7 @@ export const agentConnectionsService = {
       if (saved) {
         quotaLastErrors.set(id, fetchErrorReason);
         quotaFailedAt.set(id, Date.now());
-        return { ...saved, connectionId: id, cached: true, stale: true, reason: `${fetchErrorReason}（显示上次保存的额度）` };
+        return withOverageBalance(id, provider, { ...saved, connectionId: id, cached: true, stale: true, reason: `${fetchErrorReason}（显示上次保存的额度）` });
       }
       throw error;
     }
@@ -189,7 +241,7 @@ export const agentConnectionsService = {
       quotaAuthExpired.set(id, { reason, checkedAt });
       quotaLastErrors.set(id, reason);
       quotaFailedAt.set(id, Date.now());
-      return { ...value, connectionId: id, status: 'auth_expired', authExpired: true, windows: [], checkedAt, reason };
+      return withOverageBalance(id, provider, { ...value, connectionId: id, status: 'auth_expired', authExpired: true, windows: [], checkedAt, reason });
     }
 
     const hasValidWindows = (value?.status === 'available' && Array.isArray(value.windows) && value.windows.length > 0)
@@ -205,7 +257,7 @@ export const agentConnectionsService = {
       const reason = typeof value?.reason === 'string' && value.reason ? value.reason : '暂时无法刷新，显示上次保存的额度';
       quotaLastErrors.set(id, reason);
       quotaFailedAt.set(id, Date.now());
-      return { ...saved, connectionId: id, cached: true, stale: true, reason };
+      return withOverageBalance(id, provider, { ...saved, connectionId: id, cached: true, stale: true, reason });
     } else if (typeof value?.reason === 'string' && value.reason) {
       quotaLastErrors.set(id, value.reason);
       quotaFailedAt.set(id, Date.now());
@@ -222,10 +274,10 @@ export const agentConnectionsService = {
         } catch { /* Quota reads must work even when a channel fails. */ }
       }
     }
-    return { ...value, connectionId: id };
+    return withOverageBalance(id, provider, { ...value, connectionId: id });
   },
   async quotasSummary(refresh = false, userId?: number) {
-    const cat = await catalog(false);
+    const cat = await catalog();
     const saved = quotaStore.getAll();
     const now = Date.now();
     const eligible = cat.connections.filter(
@@ -301,13 +353,13 @@ export const agentConnectionsService = {
           reason: expired.reason,
         };
       } else if (entry) {
-        quotas[item.id] = {
+        quotas[item.id] = withOverageBalance(item.id, item.provider, {
           ...entry,
           connectionId: item.id,
           cached: true,
           stale: (now - entry.checkedAt >= QUOTA_FRESH_TTL_MS) || Boolean(lastError),
           ...(lastError ? { reason: lastError } : {}),
-        };
+        });
       } else if (lastError) {
         quotas[item.id] = {
           connectionId: item.id,
@@ -356,6 +408,177 @@ export const agentConnectionsService = {
         ? { done: activeSummaryRefresh.done, total: activeSummaryRefresh.total }
         : { done: eligible.length, total: eligible.length },
       checkedAt: now,
+    };
+  },
+  /** Unified balance/credits overview across all 4 CLI providers (agy, codex, claude, cursor). */
+  async overageBalances(refresh = false) {
+    const cat = await catalog(refresh ? 'new' : 'current');
+    const saved = quotaStore.getAll();
+    const eligible = cat.connections.filter(
+      item => item.kind !== 'api' && isOverageProvider(item.provider) && ['chatgpt', 'claude', 'antigravity', 'cursor'].includes(item.kind),
+    );
+    const items = await Promise.all(eligible.map(async (item) => {
+      let snapshot: AnyRecord | null = saved.get(item.id) ?? null;
+      if (item.authorized && !item.verification?.blocked && (refresh || !snapshot)) {
+        try {
+          snapshot = await agentConnectionsService.quota(item.id, refresh, undefined, {
+            includeCredits: true,
+            bypassSavedCache: refresh,
+          });
+        } catch {
+          // Keep cached snapshot if live read fails.
+        }
+      } else if (item.provider === 'antigravity' && item.authorized && !item.verification?.blocked && snapshot && snapshot.useG1Credits === undefined) {
+        try {
+          const creditsRes = await nativeJson(await antigravityBridge.getAccountCredits(item.accountId));
+          snapshot = {
+            ...snapshot,
+            credits: creditsRes.credits,
+            creditsReported: creditsRes.credits_reported,
+            creditsIneligible: Boolean(creditsRes.managed),
+            useG1Credits: Boolean(creditsRes.use_g1_credits),
+            creditsBillingUrl: creditsRes.billing_url,
+          };
+        } catch {
+          // Non-fatal fallback.
+        }
+      }
+      const overageBalance = attachOverageBalance(item.id, item.provider, snapshot)!;
+      return {
+        id: item.id,
+        accountId: item.accountId,
+        provider: item.provider as OverageProvider,
+        kind: item.kind,
+        name: item.name,
+        email: item.email,
+        subscriptionTier: item.subscriptionTier,
+        authorized: item.authorized,
+        current: Boolean(item.current),
+        blocked: Boolean(item.verification?.blocked),
+        overageBalance,
+      };
+    }));
+    return {
+      providers: ['antigravity', 'codex', 'claude', 'cursor'] as OverageProvider[],
+      accounts: items,
+      warning: cat.warning || '',
+      checkedAt: Date.now(),
+    };
+  },
+  async getOverageBalance(id: string, force = false): Promise<OverageBalanceInfo> {
+    const { provider, api } = parse(id);
+    if (api || !isOverageProvider(provider)) {
+      throw new AppError('当前账号类型不支持原生余额/超额开关（仅支持 agy / Codex / Claude / Cursor 原生账号）', { code: 'UNSUPPORTED_OVERAGE_ACCOUNT', statusCode: 400 });
+    }
+    const snapshot = await agentConnectionsService.quota(id, force, undefined, {
+      includeCredits: true,
+      bypassSavedCache: force,
+    }).catch(() => quotaStore.get(id) ?? null);
+    return attachOverageBalance(id, provider, snapshot)!;
+  },
+  async setOverageBalance(
+    id: string,
+    input: { enabled: boolean; hardLimitDollars?: number },
+  ): Promise<{ ok: true; overageBalance: OverageBalanceInfo; nativeUpdated: boolean; message: string }> {
+    const { provider, account, api } = parse(id);
+    if (api || !isOverageProvider(provider)) {
+      throw new AppError('当前账号类型不支持原生余额/超额开关（仅支持 agy / Codex / Claude / Cursor 原生账号）', { code: 'UNSUPPORTED_OVERAGE_ACCOUNT', statusCode: 400 });
+    }
+    const enabled = Boolean(input.enabled);
+    let nativeUpdated = false;
+    let message = enabled ? '已开启使用账号余额跑任务' : '已关闭使用账号余额跑任务';
+
+    if (provider === 'antigravity') {
+      const result = await nativeJson(await antigravityBridge.setAccountCredits(account, enabled));
+      setOveragePreference(id, { guardEnabled: enabled });
+      quotaStore.remove(id);
+      nativeUpdated = !result.managed;
+      if (result.managed) {
+        message = typeof result.note === 'string' && result.note
+          ? `${result.note}（已同步 MintCLI 本地开关）`
+          : '已更新 MintCLI 本地超额守卫（Workspace 账号积分由管理员托管）';
+      } else {
+        message = enabled ? '已开启 agy AI Credits 超额使用（已写入账号配置）' : '已关闭 agy AI Credits 超额使用（已写入账号配置）';
+      }
+      const fresh = await agentConnectionsService.quota(id, true, undefined, { includeCredits: true, bypassSavedCache: true })
+        .catch(() => ({
+          useG1Credits: Boolean(result.use_g1_credits),
+          creditsIneligible: Boolean(result.managed),
+          creditsBillingUrl: result.billing_url,
+          checkedAt: Date.now(),
+        }));
+      return {
+        ok: true,
+        overageBalance: attachOverageBalance(id, provider, fresh)!,
+        nativeUpdated,
+        message,
+      };
+    }
+
+    if (provider === 'cursor') {
+      const prevPref = getOveragePreference(id);
+      const result = await setCursorOnDemandSpend(enabled, {
+        hardLimitDollars: input.hardLimitDollars,
+        previousHardLimit: prevPref?.lastCursorHardLimit,
+      });
+      setOveragePreference(id, {
+        guardEnabled: enabled,
+        ...(!enabled && typeof result.previousHardLimit === 'number' && result.previousHardLimit > 0
+          ? { lastCursorHardLimit: result.previousHardLimit }
+          : {}),
+      });
+      cliAccounts.invalidateCursorBilling();
+      quotaStore.remove(id);
+      nativeUpdated = result.ok;
+      if (result.ok) {
+        message = enabled
+          ? (result.appliedHardLimit >= 2_000_000_000
+            ? '已开启 Cursor 按需消费（无上限）'
+            : `已开启 Cursor 按需消费（月限额 $${result.appliedHardLimit}）`)
+          : '已关闭 Cursor 官方按需消费（并记住原限额）';
+      } else {
+        message = result.reason || '已更新 MintCLI 本地超额守卫，Cursor 官方接口同步未成功';
+      }
+      const fresh = await agentConnectionsService.quota(id, true, undefined, { bypassSavedCache: true })
+        .catch(() => quotaStore.get(id) ?? null);
+      return {
+        ok: true,
+        overageBalance: attachOverageBalance(id, provider, fresh)!,
+        nativeUpdated,
+        message,
+      };
+    }
+
+    if (provider === 'claude') {
+      setOveragePreference(id, { guardEnabled: enabled });
+      const result = await claudeAccounts.setExtraUsageEnabled(account, enabled);
+      nativeUpdated = result.nativeUpdated;
+      if (result.nativeUpdated) {
+        message = enabled ? '已开启 Claude 官方 Extra Usage（Usage Credits）' : '已关闭 Claude 官方 Extra Usage（Usage Credits）';
+      } else if (result.reason) {
+        message = result.reason;
+      }
+      const fresh = await agentConnectionsService.quota(id, result.nativeUpdated, undefined, { bypassSavedCache: result.nativeUpdated })
+        .catch(() => quotaStore.get(id) ?? null);
+      return {
+        ok: true,
+        overageBalance: attachOverageBalance(id, provider, fresh)!,
+        nativeUpdated,
+        message,
+      };
+    }
+
+    // Codex: OpenAI has no remote ON/OFF switch for normal CLI credits; enforce via MintCLI pre-turn guard.
+    setOveragePreference(id, { guardEnabled: enabled });
+    message = enabled
+      ? '已开启 Codex 余额/Credits 放行（基础配额耗尽后将允许消耗官方 Credits）'
+      : '已关闭 Codex 余额/Credits 放行（基础配额用尽时 MintCLI 将自动拦截任务以保护 Credits）';
+    const existing = quotaStore.get(id) ?? null;
+    return {
+      ok: true,
+      overageBalance: attachOverageBalance(id, provider, existing)!,
+      nativeUpdated: false,
+      message,
     };
   },
 };

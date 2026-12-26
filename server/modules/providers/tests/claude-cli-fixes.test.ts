@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isToolCoveredByAllowRules, isToolHitByDenyRules, loadMcpConfig } from '@/modules/providers/list/claude/claude-runtime.provider.js';
+import { isToolCoveredByAllowRules, isToolHitByDenyRules } from '@/modules/providers/list/claude/claude-runtime.provider.js';
+import { resolveClaudeMcpServers } from '@/modules/providers/list/claude/claude-mcp-servers.js';
 import { safeSettingSources } from '@/modules/providers/list/claude/claude-account-runtime.provider.js';
 import { listBusyClaudeCliSessions } from '@/modules/providers/services/claude-cli-liveness.service.js';
 
@@ -52,8 +53,93 @@ test('local-scope MCP servers saved by the settings page are loaded for their pr
       projects: { '/work/a': { mcpServers: { local: { command: 'l' } } } },
       claudeProjects: { '/work/a': { mcpServers: { legacy: { command: 'o' } } } },
     }));
-    assert.deepEqual(Object.keys((await loadMcpConfig('/work/a'))!).sort(), ['global', 'legacy', 'local']);
-    assert.deepEqual(Object.keys((await loadMcpConfig('/work/b'))!), ['global']);
+    assert.deepEqual(Object.keys((await resolveClaudeMcpServers('/work/a', null))!).sort(), ['global', 'legacy', 'local']);
+    assert.deepEqual(Object.keys((await resolveClaudeMcpServers('/work/b', null))!), ['global']);
+  } finally { process.env.HOME = original; fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('TaskMaster starts only for projects that use it, and the config file is left alone', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-taskmaster-'));
+  const original = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    const project = path.join(home, 'project'), nested = path.join(project, 'packages', 'app'), pinned = path.join(home, 'pinned');
+    const folder = path.join(project, '.taskmaster');
+    for (const dir of [nested, pinned, path.join(folder, 'tasks'), path.join(folder, 'docs'), path.join(folder, 'templates')]) fs.mkdirSync(dir, { recursive: true });
+    const config = JSON.stringify({
+      mcpServers: { 'task-master-ai': { command: 'task-master-mcp' }, planner: { command: '/opt/bin/task-master-mcp' }, notes: { command: 'notes' } },
+      projects: { [pinned]: { mcpServers: { 'task-master-ai': { command: 'pinned' } } } },
+    });
+    fs.writeFileSync(path.join(home, '.claude.json'), config);
+    const names = async (cwd?: string) => Object.keys((await resolveClaudeMcpServers(cwd, null)) ?? {}).sort();
+    const tasksFile = path.join(folder, 'tasks', 'tasks.json');
+    const all = ['notes', 'planner', 'task-master-ai'];
+
+    // What `task-master init` leaves behind is not work yet.
+    fs.writeFileSync(path.join(folder, 'config.json'), '{}');
+    fs.writeFileSync(path.join(folder, 'templates', 'example_prd.txt'), 'example');
+    assert.deepEqual(await names(project), ['notes']);
+    fs.writeFileSync(tasksFile, JSON.stringify({ master: { tasks: [], metadata: {} } }));
+    assert.deepEqual(await names(project), ['notes']);
+    assert.deepEqual(await names(path.join(home, 'missing')), ['notes']);
+    assert.deepEqual(await names(undefined), ['notes']);
+
+    for (const tasks of [[{ id: 1 }], { tasks: [{ id: 1 }] }, { master: { tasks: [] }, feature: { tasks: [{ id: 1, status: 'done' }] } }]) {
+      fs.writeFileSync(tasksFile, JSON.stringify(tasks));
+      assert.deepEqual(await names(project), all);
+      assert.deepEqual(await names(nested), all);
+    }
+    // A damaged file may be what TaskMaster is needed for.
+    fs.writeFileSync(tasksFile, '{ "master": ');
+    assert.deepEqual(await names(project), all);
+    fs.rmSync(tasksFile);
+    fs.writeFileSync(path.join(folder, 'docs', 'prd.txt'), 'Build it');
+    assert.deepEqual(await names(project), all);
+
+    // Chosen for this project by hand, so it stays.
+    assert.deepEqual((await resolveClaudeMcpServers(pinned, null))?.['task-master-ai'], { command: 'pinned' });
+    assert.equal(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'), config);
+  } finally { process.env.HOME = original; fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('only TaskMaster itself is left out, however it is started', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-taskmaster-names-'));
+  const original = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    const idle = {
+      'task-master-ai': { command: '/home/user/start-taskmaster.sh' },
+      planner: { command: 'npx', args: ['-y', 'task-master-ai'] },
+      packageFlag: { command: 'npx', args: ['-y', '--package=task-master-ai', 'task-master-mcp'] },
+      pinnedVersion: { command: 'npx', args: ['-y', '--package=task-master-ai', 'task-master-ai@0.43.0'] },
+      windows: { command: 'C:\\tools\\task-master-mcp.cmd' },
+      direct: { command: 'node', args: ['/usr/lib/node_modules/task-master-ai/dist/mcp-server.js'] },
+    };
+    const others = {
+      'task-master-backup': { command: 'backup' },
+      jira: { command: '/opt/task-master-utils/jira' },
+      files: { command: 'npx', args: ['-y', 'filesystem', '/home/user/task-master', '/home/user/task-master-ai/docs'] },
+      remote: { type: 'http', url: 'https://example.invalid/task-master-ai' },
+      filesystem: { command: 'filesystem', args: ['/work/demo/node_modules/task-master-ai/docs'] },
+      indexer: { command: 'indexer', args: ['--project', 'task-master-ai'] },
+      damaged: 'task-master-ai',
+    };
+    fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { ...idle, ...others } }));
+    assert.deepEqual(await resolveClaudeMcpServers(home, null), others);
+  } finally { process.env.HOME = original; fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('servers added for the session replace the user\'s, and none at all is null', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-session-mcp-'));
+  const original = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    assert.equal(await resolveClaudeMcpServers('/work', null), null);
+    assert.equal(await resolveClaudeMcpServers('/work', {}), null);
+    assert.deepEqual(await resolveClaudeMcpServers('/work', { helper: { command: 'h' } }), { helper: { command: 'h' } });
+    fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { 'cloudcli-browser': { command: 'old' }, helper: { command: 'user' } } }));
+    assert.deepEqual(await resolveClaudeMcpServers('/work', { helper: { command: 'h' } }), { 'cloudcli-browser': { command: 'old' }, helper: { command: 'h' } });
+    assert.deepEqual(await resolveClaudeMcpServers('/work', { 'mintcli-browser': { command: 'new' } }), { helper: { command: 'user' }, 'mintcli-browser': { command: 'new' } });
   } finally { process.env.HOME = original; fs.rmSync(home, { recursive: true, force: true }); }
 });
 

@@ -2,14 +2,7 @@ import { access, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 import { projectsDb } from '@/modules/database/index.js';
-import { AppError } from '@/shared/utils.js';
-
-type TaskMasterTask = {
-  status?: string;
-  subtasks?: Array<{
-    status?: string;
-  }>;
-};
+import { AppError, readTaskmasterTasks } from '@/shared/utils.js';
 
 type TaskMasterMetadata =
   | {
@@ -55,31 +48,6 @@ type GetProjectTaskMasterDependencies = {
 };
 
 type GetProjectTaskMasterResolver = (projectId: string) => Promise<GetProjectTaskMasterByIdResult | null>;
-
-function extractTasksFromJson(tasksData: unknown): TaskMasterTask[] {
-  if (!tasksData || typeof tasksData !== 'object') {
-    return [];
-  }
-
-  const legacyTasks = (tasksData as { tasks?: unknown }).tasks;
-  if (Array.isArray(legacyTasks)) {
-    return legacyTasks as TaskMasterTask[];
-  }
-
-  const taggedTaskCollections: TaskMasterTask[] = [];
-  for (const tagValue of Object.values(tasksData)) {
-    if (!tagValue || typeof tagValue !== 'object') {
-      continue;
-    }
-
-    const tagTasks = (tagValue as { tasks?: unknown }).tasks;
-    if (Array.isArray(tagTasks)) {
-      taggedTaskCollections.push(...(tagTasks as TaskMasterTask[]));
-    }
-  }
-
-  return taggedTaskCollections;
-}
 
 async function detectTaskMasterFolder(projectPath: string): Promise<TaskMasterDetectionResult> {
   try {
@@ -128,7 +96,7 @@ async function detectTaskMasterFolder(projectPath: string): Promise<TaskMasterDe
       try {
         const tasksContent = await readFile(tasksPath, 'utf8');
         const parsedTasksJson = JSON.parse(tasksContent) as unknown;
-        const tasks = extractTasksFromJson(parsedTasksJson);
+        const tasks = readTaskmasterTasks(parsedTasksJson);
 
         const stats = tasks.reduce(
           (accumulator, currentTask) => {

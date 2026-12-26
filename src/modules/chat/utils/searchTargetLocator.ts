@@ -118,3 +118,56 @@ export function resolveSearchWindowSize(
 ): number {
   return messageCount - targetIndex + trailingContext;
 }
+
+/**
+ * Finds the rendered row for a resolved search target.
+ *
+ * Only an exact timestamp match counts while retries remain: the widened window
+ * may not be committed yet, and accepting the nearest row then would scroll to
+ * an arbitrary message and flash the highlight on it — the silent wrong answer
+ * this rewrite exists to remove. `allowNearest` is used on the final attempt
+ * because a hit on the second or later call of a collapsed tool group has no row
+ * of its own; groupConsecutiveTools stamps the group with the run's FIRST
+ * timestamp, so the group row is the nearest, not an exact, match.
+ *
+ * Used by useSearchTargetJump and by useChatSessionState's revealMessage.
+ */
+export function findRenderedMessageElement(
+  container: HTMLElement,
+  timestamp: unknown,
+  allowNearest: boolean,
+): HTMLElement | null {
+  const targetTimestamp = String(timestamp);
+  const targetTime = new Date(targetTimestamp).getTime();
+  const candidates = container.querySelectorAll<HTMLElement>('[data-message-timestamp]');
+
+  let nearest: HTMLElement | null = null;
+  let nearestDistance = Infinity;
+
+  for (const candidate of candidates) {
+    const candidateTimestamp = candidate.getAttribute('data-message-timestamp');
+    if (!candidateTimestamp) {
+      continue;
+    }
+    if (candidateTimestamp === targetTimestamp) {
+      return candidate;
+    }
+
+    if (!allowNearest) {
+      continue;
+    }
+
+    const candidateTime = new Date(candidateTimestamp).getTime();
+    if (!Number.isFinite(candidateTime) || !Number.isFinite(targetTime)) {
+      continue;
+    }
+
+    const distance = Math.abs(candidateTime - targetTime);
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearest = candidate;
+    }
+  }
+
+  return nearest;
+}

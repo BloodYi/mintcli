@@ -5,10 +5,9 @@ import ReactDOM from 'react-dom/client'
 
 import App from '@/App'
 import '@/index.css'
-import 'katex/dist/katex.min.css'
 
 // Initialize i18n
-import '@/modules/i18n'
+import { i18nReady, TextsNotLoaded } from '@/modules/i18n'
 import { registerMintcliWebMcp } from '@/modules/chatgpt-dots'
 
 // Register WebMCP Site Tools when running inside a modelContext-capable browser (e.g. ChatGPT Dots)
@@ -35,8 +34,15 @@ if (!rootElement) {
   throw new Error('Unable to mount the app: #root is missing from the document')
 }
 
-ReactDOM.createRoot(rootElement).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
+const root = ReactDOM.createRoot(rootElement)
+void i18nReady.then(
+  () => root.render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>,
+  ),
+  (error: unknown) => {
+    console.error('No language could be loaded:', error)
+    root.render(<TextsNotLoaded />)
+  },
 )

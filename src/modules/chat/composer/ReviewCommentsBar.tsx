@@ -71,6 +71,7 @@ export default function ReviewCommentsBar({
                   onChange={(e) => setEditingText(e.target.value)}
                   rows={2}
                   autoFocus
+                  data-escape-layer
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                       e.preventDefault();

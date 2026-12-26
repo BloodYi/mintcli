@@ -129,7 +129,7 @@
     "deleteSessionsPartialFailure_other": "Не удалось удалить {{count}} сеансов из {{total}}. Попробуйте снова."
   },
   "version": {
-    "updateAvailable": "Новые изменения в main",
+    "updateAvailable": "Доступно обновление",
     "restartRequired": "Обновление установлено — перезапустите сервер для применения"
   },
   "search": {

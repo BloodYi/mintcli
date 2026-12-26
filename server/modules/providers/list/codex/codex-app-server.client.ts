@@ -1,32 +1,36 @@
-import { egressEnvironment } from '@/modules/egress/index.js';
 import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
-import { resolveCodexLauncher as resolveInstalledCodexLauncher } from '@/shared/index.js';
 import readline from 'node:readline';
 
+import { egressEnvironment } from '@/modules/egress/index.js';
+import { resolveCodexLauncher as resolveInstalledCodexLauncher } from '@/shared/index.js';
+import type {
+  CodexAppServerExitInfo,
+  CodexAppServerNotification,
+  CodexAppServerSession,
+  CodexAppServerSessionOptions,
+} from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 /**
- * Minimal JSON-RPC client for `codex app-server`.
+ * JSON-RPC stdio client for `codex app-server`.
  *
- * Codex ships two entry points and they expose different things. The
- * `@openai/codex-sdk` this app runs conversations through is a wrapper around
- * `codex exec`, and its whole surface is `startThread` and `resumeThread` —
- * there is no way to branch a thread or to resume one partway. The same
- * binary's `app-server` subcommand speaks JSON-RPC and does have that
- * primitive, `thread/fork`, which is what the Codex IDE clients build their
- * own "fork" and "edit an earlier message" on top of.
- *
- * So this is a second transport to the same CLI, opened only for the
- * operations the SDK cannot express. Everything else still goes through the
- * SDK.
+ * Codex's `app-server` subcommand is the same full-duplex JSON-RPC protocol
+ * that Codex Desktop and IDE clients use. Unlike one-shot `codex exec`, it
+ * supports `thread/fork` as well as streaming turns (`thread/start`,
+ * `thread/resume`, `turn/start`, `turn/interrupt`) and live mid-turn steering
+ * via `turn/steer` without aborting or restarting the active turn.
  */
 
-/** How long a single request may take before the child is killed. */
+/** Default timeout for a single JSON-RPC control request. */
 const REQUEST_TIMEOUT_MS = 30_000;
 
-type JsonRpcResponse = {
-  id?: number;
+const BARE_TOML_KEY_RE = /^[A-Za-z0-9_-]+$/;
+
+type JsonRpcMessage = {
+  id?: number | string;
+  method?: string;
+  params?: unknown;
   result?: unknown;
   error?: { code?: number; message?: string };
 };
@@ -45,93 +49,233 @@ export type CodexThreadFork = {
 
 /**
  * Resolves the same private or bundled Codex launcher that the chat runtime uses.
- * A global PATH installation must never silently change the fork protocol.
+ * A global PATH installation must never silently change the app-server protocol.
  */
 function resolveCodexLauncher(): string {
   try {
     return resolveInstalledCodexLauncher();
   } catch {
-    throw new AppError('The Codex CLI package is not installed, so Codex conversations cannot be branched.', {
+    throw new AppError('The Codex CLI package is not installed, so Codex app-server cannot start.', {
       code: 'CODEX_APP_SERVER_UNAVAILABLE',
       statusCode: 501,
     });
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function formatTomlKey(key: string): string {
+  return BARE_TOML_KEY_RE.test(key) ? key : JSON.stringify(key);
+}
+
+function toTomlValue(value: unknown, pathLabel: string): string {
+  if (typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new Error(`Codex config override at ${pathLabel} must be a finite number`);
+    }
+    return String(value);
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  if (Array.isArray(value)) {
+    const rendered = value.map((item, index) => toTomlValue(item, `${pathLabel}[${index}]`));
+    return `[${rendered.join(', ')}]`;
+  }
+  if (isPlainObject(value)) {
+    const entries: string[] = [];
+    for (const [key, entryValue] of Object.entries(value)) {
+      if (entryValue === undefined) {
+        continue;
+      }
+      entries.push(`${formatTomlKey(key)} = ${toTomlValue(entryValue, `${pathLabel}.${key}`)}`);
+    }
+    return `{${entries.join(', ')}}`;
+  }
+  throw new Error(`Unsupported Codex config override value at ${pathLabel}`);
+}
+
+function flattenConfigOverrides(
+  value: Record<string, unknown>,
+  prefix: string,
+  overrides: string[],
+): void {
+  const entries = Object.entries(value);
+  if (prefix && entries.length === 0) {
+    overrides.push(`${prefix}={}`);
+    return;
+  }
+  for (const [key, entryValue] of entries) {
+    if (entryValue === undefined) {
+      continue;
+    }
+    const formattedKey = formatTomlKey(key);
+    const nextPath = prefix ? `${prefix}.${formattedKey}` : formattedKey;
+    if (isPlainObject(entryValue)) {
+      flattenConfigOverrides(entryValue, nextPath, overrides);
+    } else {
+      overrides.push(`${nextPath}=${toTomlValue(entryValue, nextPath)}`);
+    }
+  }
+}
+
+function buildConfigArgs(config?: Record<string, unknown>): string[] {
+  if (!config) {
+    return [];
+  }
+  const overrides: string[] = [];
+  flattenConfigOverrides(config, '', overrides);
+  const args: string[] = [];
+  for (const override of overrides) {
+    args.push('-c', override);
+  }
+  return args;
+}
+
 /**
- * Runs one exchange against a freshly spawned `codex app-server`.
- *
- * A process per operation rather than a pooled long-lived one: the handshake
- * costs a fraction of a second, forking happens at most once per user action,
- * and a shared child would need lifecycle handling — restarts, back-pressure,
- * a crash taking every pending fork with it — for no measurable gain next to
- * the model turn that follows.
+ * Opens a live `codex app-server` JSON-RPC stdio session, completes the
+ * `initialize` / `initialized` handshake, and returns a handle for streaming
+ * turns, live `turn/steer` injections, and `turn/interrupt`.
  */
-async function withAppServer<T>(
-  run: (call: (method: string, params: unknown) => Promise<unknown>) => Promise<T>,
-): Promise<T> {
+async function openSession(options: CodexAppServerSessionOptions = {}): Promise<CodexAppServerSession> {
+  if (options.signal?.aborted) {
+    const abortError = new Error('Codex app-server startup was aborted.');
+    abortError.name = 'AbortError';
+    throw abortError;
+  }
+
   const launcher = resolveCodexLauncher();
-  const child = spawn(process.execPath, [launcher, 'app-server'], {
-    env: egressEnvironment('codex'),
+  const args = [launcher, 'app-server', ...buildConfigArgs(options.config)];
+  const child = spawn(process.execPath, args, {
+    cwd: options.cwd,
+    env: options.env ?? egressEnvironment('codex'),
     stdio: ['pipe', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
   });
 
-  // The server logs sandbox and skill warnings to stderr on every start. They
-  // are not failures and drowning the app log in them helps nobody, so stderr
-  // is only kept around to explain a spawn that dies.
+  // The server logs sandbox and skill warnings to stderr on every start. Keep
+  // only the tail to explain crashes or startup failures.
   let stderr = '';
   child.stderr?.on('data', (chunk) => {
-    stderr = (stderr + String(chunk)).slice(-2000);
+    stderr = (stderr + String(chunk)).slice(-4000);
   });
 
   let nextRequestId = 1;
-  const pending = new Map<number, (response: JsonRpcResponse) => void>();
+  let closed = false;
   let exitReason: string | null = null;
+  let exitNotified = false;
+  const pending = new Map<number, (response: JsonRpcMessage) => void>();
+  const notificationHandlers = new Set<(notification: CodexAppServerNotification) => void>();
+  const exitHandlers = new Set<(info: CodexAppServerExitInfo) => void>();
 
-  const reader = readline.createInterface({ input: child.stdout });
-  reader.on('line', (line) => {
-    if (!line.trim()) {
-      return;
+  const writeFrame = (payload: unknown): boolean => {
+    if (closed || exitReason || !child.stdin || child.stdin.destroyed || child.stdin.writableEnded) {
+      return false;
     }
-    let message: JsonRpcResponse;
     try {
-      message = JSON.parse(line) as JsonRpcResponse;
+      child.stdin.write(`${JSON.stringify(payload)}\n`);
+      return true;
     } catch {
-      // Server-to-client notifications and any non-JSON banner are not
-      // replies to anything this client asked for.
-      return;
+      return false;
     }
-    if (typeof message.id !== 'number') {
-      return;
-    }
-    pending.get(message.id)?.(message);
-    pending.delete(message.id);
-  });
+  };
 
   const failPending = (reason: string) => {
-    exitReason = reason;
+    if (!exitReason) {
+      exitReason = reason;
+    }
     for (const resolve of pending.values()) {
       resolve({ error: { message: reason } });
     }
     pending.clear();
   };
 
-  child.on('error', (error) => failPending(error.message));
+  const emitExit = (info: CodexAppServerExitInfo) => {
+    if (exitNotified) {
+      return;
+    }
+    exitNotified = true;
+    closed = true;
+    for (const handler of Array.from(exitHandlers)) {
+      try {
+        handler(info);
+      } catch (error) {
+        console.error('[CodexAppServer] Exit handler failed:', error);
+      }
+    }
+  };
+
+  const reader = readline.createInterface({ input: child.stdout });
+  reader.on('line', (line) => {
+    if (!line.trim()) {
+      return;
+    }
+    let message: JsonRpcMessage;
+    try {
+      message = JSON.parse(line) as JsonRpcMessage;
+    } catch {
+      return;
+    }
+
+    // Server-to-client request: reply immediately so the app-server never stalls.
+    if (typeof message.method === 'string' && message.id !== undefined) {
+      writeFrame({
+        jsonrpc: '2.0',
+        id: message.id,
+        error: { code: -32601, message: `Client does not handle server request "${message.method}".` },
+      });
+      return;
+    }
+
+    // JSON-RPC notification (streaming turn/item/token-usage events).
+    if (typeof message.method === 'string' && message.id === undefined) {
+      const notification: CodexAppServerNotification = {
+        method: message.method,
+        params: message.params,
+      };
+      for (const handler of Array.from(notificationHandlers)) {
+        try {
+          handler(notification);
+        } catch (error) {
+          console.error('[CodexAppServer] Notification handler failed:', error);
+        }
+      }
+      return;
+    }
+
+    // Response to one of our JSON-RPC requests.
+    if (typeof message.id === 'number') {
+      const resolver = pending.get(message.id);
+      if (resolver) {
+        pending.delete(message.id);
+        resolver(message);
+      }
+    }
+  });
+
+  child.on('error', (error) => {
+    failPending(error.message);
+    emitExit({ code: null, signal: null, stderr, error });
+  });
   child.on('exit', (code, signal) => {
     failPending(`codex app-server exited (code ${code ?? 'null'}, signal ${signal ?? 'null'})`);
+    emitExit({ code, signal, stderr });
   });
-  // A child that dies mid-request leaves its pipes broken, and the next write
-  // raises EPIPE on the stream rather than at the call site. Without a
-  // listener that is an unhandled 'error' event, which takes the whole server
-  // down over one failed fork.
+  // A child that dies mid-request leaves its pipes broken; listen so EPIPE
+  // never becomes an unhandled stream error.
   child.stdin?.on('error', (error) => failPending(error.message));
   child.stdout?.on('error', (error) => failPending(error.message));
   child.stderr?.on('error', () => {});
 
-  const call = (method: string, params: unknown): Promise<unknown> =>
+  const call = (method: string, params: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> =>
     new Promise((resolve, reject) => {
-      if (exitReason) {
-        reject(new AppError(`Codex app-server is not running: ${exitReason}`, {
+      if (closed || exitReason) {
+        reject(new AppError(`Codex app-server is not running: ${exitReason ?? 'closed'}`, {
           code: 'CODEX_APP_SERVER_UNAVAILABLE',
           statusCode: 502,
         }));
@@ -141,11 +285,12 @@ async function withAppServer<T>(
       const id = nextRequestId++;
       const timer = setTimeout(() => {
         pending.delete(id);
-        reject(new AppError(`Codex app-server did not answer "${method}" within ${REQUEST_TIMEOUT_MS}ms.`, {
+        reject(new AppError(`Codex app-server did not answer "${method}" within ${timeoutMs}ms.`, {
           code: 'CODEX_APP_SERVER_TIMEOUT',
           statusCode: 504,
         }));
-      }, REQUEST_TIMEOUT_MS);
+      }, timeoutMs);
+      timer.unref?.();
 
       pending.set(id, (response) => {
         clearTimeout(timer);
@@ -160,35 +305,107 @@ async function withAppServer<T>(
         resolve(response.result);
       });
 
-      child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      if (!writeFrame({ jsonrpc: '2.0', id, method, params })) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(new AppError(`Codex app-server stdin closed before sending "${method}".`, {
+          code: 'CODEX_APP_SERVER_UNAVAILABLE',
+          statusCode: 502,
+        }));
+      }
     });
 
+  const close = () => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    failPending('codex app-server session closed');
+    reader.close();
+    try {
+      child.stdin?.end();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    } catch {
+      // Ignore already-closed streams.
+    }
+    if (child.exitCode === null && child.signalCode === null) {
+      if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
+        try {
+          process.kill(-child.pid, 'SIGTERM');
+          return;
+        } catch {
+          // Fall back to direct child kill.
+        }
+      }
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Process may already have exited.
+      }
+    }
+  };
+
+  const onStartupAbort = () => {
+    close();
+  };
+  options.signal?.addEventListener('abort', onStartupAbort, { once: true });
+
   try {
-    // `capabilities` is deliberately empty. `thread/fork` with `lastTurnId` is
-    // in the stable protocol; only `beforeTurnId` and the turn-listing methods
-    // are gated behind `experimentalApi`, and neither is needed here.
+    // `capabilities` is deliberately empty: `thread/fork`, `thread/start`,
+    // `thread/resume`, `turn/start`, `turn/steer`, and `turn/interrupt` are all
+    // part of the stable v2 protocol.
     await call('initialize', {
       clientInfo: { name: 'mintcli', title: 'mintcli', version: '1' },
       capabilities: {},
     });
-    child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} })}\n`);
-
-    return await run(call);
+    writeFrame({ jsonrpc: '2.0', method: 'initialized', params: {} });
   } catch (error) {
+    close();
+    if (options.signal?.aborted) {
+      const abortError = new Error('Codex app-server startup was aborted.');
+      abortError.name = 'AbortError';
+      throw abortError;
+    }
     if (error instanceof AppError && exitReason) {
-      throw new AppError(`${error.message}${stderr ? ` — ${stderr.trim().split('\n').slice(-1)[0]}` : ''}`, {
+      const tailLine = stderr.trim().split('\n').slice(-1)[0];
+      throw new AppError(`${error.message}${tailLine ? ` — ${tailLine}` : ''}`, {
         code: error.code,
         statusCode: error.statusCode,
       });
     }
     throw error;
   } finally {
-    reader.close();
-    child.kill();
+    options.signal?.removeEventListener('abort', onStartupAbort);
   }
+
+  return {
+    call,
+    onNotification(handler) {
+      notificationHandlers.add(handler);
+      return () => {
+        notificationHandlers.delete(handler);
+      };
+    },
+    onExit(handler) {
+      exitHandlers.add(handler);
+      return () => {
+        exitHandlers.delete(handler);
+      };
+    },
+    close,
+    getStderr: () => stderr,
+    isClosed: () => closed || exitReason !== null,
+  };
 }
 
+/**
+ * Used by the Codex provider runtime, fork provider, and sessions provider for
+ * streaming turns, mid-turn steering (`turn/steer`), and thread forking.
+ */
 export const codexAppServer = {
+  openSession,
+
   /**
    * Copies a thread into a new one that ends at `lastTurnId`, or copies the
    * whole thread when it is omitted.
@@ -206,8 +423,9 @@ export const codexAppServer = {
     lastTurnId?: string;
     cwd: string;
   }): Promise<CodexThreadFork> {
-    return withAppServer(async (call) => {
-      const result = await call('thread/fork', {
+    const session = await openSession({ cwd: input.cwd || undefined });
+    try {
+      const result = await session.call('thread/fork', {
         threadId: input.threadId,
         ...(input.lastTurnId ? { lastTurnId: input.lastTurnId } : {}),
         ...(input.cwd ? { cwd: input.cwd } : {}),
@@ -235,6 +453,8 @@ export const codexAppServer = {
       }
 
       return { threadId, path };
-    });
+    } finally {
+      session.close();
+    }
   },
 };

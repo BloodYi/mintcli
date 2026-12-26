@@ -1,9 +1,10 @@
-import { lazy, Suspense, useMemo } from 'react';
+import { Suspense, useMemo } from 'react';
 import ReactDOM from 'react-dom';
 import { AlertTriangle, EyeOff, Trash2 } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { Button } from '@/shared/ui';
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 import type { PendingSidebarDeletion, Project } from '@/shared/types';
 import { normalizeProjectForSettings } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import { Settings } from '@/modules/settings';
@@ -25,7 +26,7 @@ type SidebarModalsProps = {
   t: TFunction;
 };
 
-const ProjectCreationWizard = lazy(async () => ({
+const ProjectCreationWizard = lazyPanel(async () => ({
   default: (await import('@/modules/project-creation-wizard')).ProjectCreationWizard,
 }));
 
@@ -74,12 +75,14 @@ export default function SidebarModals({
 
       {showSettings &&
         ReactDOM.createPortal(
-          <Settings
-            isOpen={showSettings}
-            onClose={onCloseSettings}
-            projects={settingsProjects}
-            initialTab={settingsInitialTab}
-          />,
+          <Suspense fallback={loading(onCloseSettings)}>
+            <Settings
+              isOpen={showSettings}
+              onClose={onCloseSettings}
+              projects={settingsProjects}
+              initialTab={settingsInitialTab}
+            />
+          </Suspense>,
           document.body,
         )}
 

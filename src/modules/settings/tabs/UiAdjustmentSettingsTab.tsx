@@ -172,18 +172,18 @@ export default function UiAdjustmentSettingsTab() {
 
           <SettingsRow
             wideControl
-            label="浮动账号额度卡片"
-            description="选择桌面端对话右上角额度块的默认行为，可彻底收折或隐藏以获得更清爽视野。"
+            label="账号额度显示方式"
+            description="桌面端默认在顶栏用一行显示剩余额度，点击可展开完整卡片。也可以改为一直显示在对话右上角，或完全隐藏。"
           >
             <SegmentedChoice<UiQuotaWidgetMode>
-              ariaLabel="浮动账号额度卡片"
+              ariaLabel="账号额度显示方式"
               value={settings.quotaWidgetMode}
               onChange={(value) => update('quotaWidgetMode', value)}
               options={[
-                { value: 'auto', label: '智能折叠' },
-                { value: 'compact', label: '紧凑胶囊' },
-                { value: 'expanded', label: '默认展开' },
-                { value: 'hidden', label: '隐藏浮块' },
+                { value: 'auto', label: '顶栏一行' },
+                { value: 'compact', label: '只显示最紧一项' },
+                { value: 'expanded', label: '对话右上角卡片' },
+                { value: 'hidden', label: '隐藏' },
               ]}
             />
           </SettingsRow>

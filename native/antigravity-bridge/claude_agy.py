@@ -19,6 +19,7 @@ from armor_engine import (
     soften_prompt,
 )
 from process_lifecycle import reap_cli_process
+import task_isolation
 
 
 logger = logging.getLogger("antigravity-chat")
@@ -387,8 +388,9 @@ async def stream_claude_agy(
                 scope = f"mintcli-claude-agy-{safe_turn}-{uuid.uuid4().hex[:8]}.scope"
                 argv = [
                     "/usr/bin/systemd-run", "--quiet", "--scope", "--unit=" + scope,
-                    "--slice=mintcli.slice",
-                    "--property=OOMPolicy=kill", "--", *argv,
+                    "--slice=mintcli.slice", "--property=OOMPolicy=kill",
+                    *([f"--property=MemoryMax={limit}"] if (limit := task_isolation.task_memory_max()) else []),
+                    "--", *argv,
                 ]
 
             ready_event = asyncio.Event()
@@ -467,12 +469,14 @@ async def stream_claude_agy(
             stderr_tail = bytearray()
             event_queue: asyncio.Queue[dict | None] = asyncio.Queue()
             try:
-                proc = await asyncio.create_subprocess_exec(
+                proc = await task_isolation.start_process(
                     *argv,
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE, start_new_session=True,
                     env=worker_env, limit=32 * 1024 * 1024,
                 )
+                if scope:
+                    task_isolation.stop_before_the_bridge(proc.pid)
 
                 async def _drain_stderr() -> None:
                     assert proc is not None and proc.stderr is not None
@@ -590,7 +594,7 @@ async def stream_claude_agy(
                     # Also terminate descendants that started a separate process group.
                     stop: asyncio.subprocess.Process | None = None
                     try:
-                        stop = await asyncio.create_subprocess_exec(
+                        stop = await task_isolation.start_process(
                             "/usr/bin/systemctl", "--no-block", "stop", scope,
                             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
                         )

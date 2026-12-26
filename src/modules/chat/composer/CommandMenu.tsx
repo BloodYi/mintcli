@@ -232,6 +232,7 @@ export default function CommandMenu({
     return renderInPortal(
       <div
         ref={menuRef}
+      data-escape-layer
         className="command-menu command-menu-empty border border-border bg-popover/95 text-sm text-muted-foreground"
         style={{
           ...menuBaseStyle,
@@ -251,6 +252,7 @@ export default function CommandMenu({
   return renderInPortal(
     <div
       ref={menuRef}
+      data-escape-layer
       role="listbox"
       aria-label={t('chat:misc.availableCommands')}
       className="command-menu border border-border bg-popover/95 text-popover-foreground"

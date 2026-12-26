@@ -65,7 +65,7 @@ export function startPluginServer(name, pluginDir, serverEntry) {
 
     const serverPath = path.join(pluginDir, serverEntry);
 
-    const pluginProcess = spawn(process.execPath, [serverPath], {
+    const pluginProcess = spawn('node', [serverPath], {
       cwd: pluginDir,
       env: buildPluginEnv(name),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -173,29 +173,6 @@ export function stopPluginServer(name) {
  */
 export function getPluginPort(name) {
   return runningPlugins.get(name)?.port ?? null;
-}
-
-/**
- * Return the port of a running plugin server, auto-starting it on demand if the
- * plugin is enabled and declares a server entry.
- */
-export async function ensurePluginPort(name) {
-  const existing = getPluginPort(name);
-  if (existing) return existing;
-
-  const plugin = scanPlugins().find((candidate) => candidate.name === name);
-  if (!plugin || !plugin.server || plugin.enabled === false) {
-    return null;
-  }
-  const pluginDir = getPluginDir(plugin.name);
-  if (!pluginDir) return null;
-
-  try {
-    return await startPluginServer(plugin.name, pluginDir, plugin.server);
-  } catch (err) {
-    console.error(`[Plugins] Failed to start server for "${name}":`, err.message);
-    return null;
-  }
 }
 
 /**

@@ -1,5 +1,6 @@
 import { AlertTriangle } from 'lucide-react';
 
+import { OPEN_HOST_RESOURCES_EVENT } from '@/shared/constants';
 import { useHostResources } from '@/shared/hooks/useHostResources';
 
 /**
@@ -7,7 +8,7 @@ import { useHostResources } from '@/shared/hooks/useHostResources';
  * whenever system load crosses elevated or critical thresholds.
  */
 export default function SidebarHostPressureWarning() {
-  const { snapshot } = useHostResources(true);
+  const { snapshot } = useHostResources();
 
   if (!snapshot || snapshot.pressure === 'normal') {
     return null;
@@ -20,7 +21,7 @@ export default function SidebarHostPressureWarning() {
   return (
     <button
       type="button"
-      onClick={() => window.dispatchEvent(new CustomEvent('mintcli:open-host-resources'))}
+      onClick={() => window.dispatchEvent(new Event(OPEN_HOST_RESOURCES_EVENT))}
       className={`mx-3 mb-2 flex w-[calc(100%-1.5rem)] items-start gap-2 rounded-lg border px-2.5 py-2 text-left text-[11px] transition-colors ${
         isCritical
           ? 'border-red-500/40 bg-red-500/10 text-red-700 hover:bg-red-500/15 dark:text-red-300'

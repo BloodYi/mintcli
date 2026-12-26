@@ -3,15 +3,20 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import * as pty from 'node-pty';
+
+import type { IPty } from 'node-pty';
+
 import { antigravityBridge } from '@/modules/antigravity/index.js';
 import { providerAuthService, sessionsService } from '@/modules/providers/index.js';
 import { AppError, resolveManagedCli, stripAnsiSequences } from '@/shared/index.js';
+import { spawnTerminal } from '@/shared/terminal.js';
 import type { LLMProvider } from '@/shared/types.js';
+
+import { cliAccounts } from './cli-accounts.service.js';
 
 type Flow = {
   id: string; provider: LLMProvider; status: string; url?: string; code?: string; acceptsCode: boolean;
-  expiresAt: number; child: pty.IPty; home?: string; choseGoogle: boolean; importing: boolean;
+  expiresAt: number; child: IPty; home?: string; choseGoogle: boolean; importing: boolean;
   accountId?: string; email?: string; error?: string; codeSubmitted: boolean; timer: ReturnType<typeof setTimeout>; poll?: ReturnType<typeof setInterval>;
 };
 const TTL_MS = 10 * 60000;
@@ -54,9 +59,9 @@ const classifyAgyOAuthError = (detail: string): string => {
 };
 
 /** Used by the account routes and regression tests to wrap the installed CLI's own OAuth flow. */
-export function createOfficialLoginService(overrides: { spawn?: typeof pty.spawn; importAgy?: (body: unknown) => Promise<Response>; busy?: () => Promise<LLMProvider[]> } = {}) {
+export function createOfficialLoginService(overrides: { spawn?: typeof spawnTerminal; importAgy?: (body: unknown) => Promise<Response>; busy?: () => Promise<LLMProvider[]> } = {}) {
   const flows = new Map<string, Flow>();
-  const spawn = overrides.spawn || pty.spawn;
+  const spawn = overrides.spawn || spawnTerminal;
   const busy = overrides.busy || (async () => (await sessionsService.listRunningSessions()).map(item => item.provider));
   const importAgy = overrides.importAgy || (body => antigravityBridge.request('POST', '/api/accounts/add', body));
   const get = (id: string) => { const flow = flows.get(id); if (!flow) throw fail('授权不存在或已结束，请重新发起', 404); return flow; };
@@ -67,6 +72,7 @@ export function createOfficialLoginService(overrides: { spawn?: typeof pty.spawn
     if (error) flow.error = error;
     if (status === 'authorized') console.info(`[OfficialLogin] ${flow.provider} flow ${flow.id.slice(0, 8)} authorized (account=${flow.accountId || 'native'})`);
     else if (status === 'error' || status === 'expired') console.warn(`[OfficialLogin] ${flow.provider} flow ${flow.id.slice(0, 8)} ended with ${status}: ${error || 'unknown'}`);
+    if (status === 'authorized' && (flow.provider === 'cursor' || flow.provider === 'opencode')) cliAccounts.loginChanged(flow.provider);
     clearTimeout(flow.timer); clearInterval(flow.poll);
     try { flow.child.kill(); } catch { /* Already exited. */ }
     if (flow.home) void fs.rm(flow.home, { recursive: true, force: true }).catch(() => {});
@@ -96,7 +102,7 @@ export function createOfficialLoginService(overrides: { spawn?: typeof pty.spawn
       }
       const command = resolveManagedCli(provider) || (provider === 'cursor' ? 'cursor-agent' : provider === 'opencode' ? 'opencode' : 'agy');
       const args = provider === 'cursor' ? ['login'] : provider === 'opencode' ? ['auth', 'login', '--provider', 'openai', '--method', 'ChatGPT Pro/Plus (headless)'] : [];
-      let child: pty.IPty;
+      let child: IPty;
       try { child = spawn(command, args, { name: 'xterm-256color', cols: 2400, rows: 40, cwd: home || os.homedir(), env }); }
       catch { if (home) await fs.rm(home, { recursive: true, force: true }); throw fail('无法启动官方 CLI 授权，请检查安装状态'); }
       const flow: Flow = { id, provider, child, home, status: 'starting', acceptsCode: false, expiresAt: Date.now() + TTL_MS,

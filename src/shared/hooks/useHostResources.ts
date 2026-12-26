@@ -2,9 +2,9 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react';
 
 import { api } from '@/shared/api';
 
-export type HostPressureLevel = 'normal' | 'elevated' | 'critical';
+type HostPressureLevel = 'normal' | 'elevated' | 'critical';
 
-export type HostAttributedProcess = {
+type HostAttributedProcess = {
   pid: number;
   name: string;
   command: string;
@@ -15,7 +15,7 @@ export type HostAttributedProcess = {
   killable: boolean;
 };
 
-export type HostResourcesSnapshot = {
+type HostResourcesSnapshot = {
   timestamp: string;
   hostname: string;
   platform: string;
@@ -53,61 +53,67 @@ type StoreState = {
 
 const POLL_INTERVAL_MS = 15_000;
 
+// The sidebar, the header's tools menu and its resource panel share a single request and timer. Only an open panel needs command lines.
 let store: StoreState = { snapshot: null, loading: false, error: null };
 const listeners = new Set<() => void>();
 let subscriberCount = 0;
+let detailsCount = 0;
 let pollTimer: number | null = null;
-let inflight: Promise<void> | null = null;
+let inflight: { controller: AbortController; detailed: boolean; done: Promise<void> } | null = null;
 
-function emit() {
-  listeners.forEach((listener) => listener());
+function publish(next: StoreState) {
+  store = next;
+  listeners.forEach(listener => listener());
 }
 
-export async function refreshHostResources(): Promise<void> {
-  if (inflight) return inflight;
-  store = { ...store, loading: true };
-  emit();
-  inflight = (async () => {
+function cancelRequest() {
+  inflight?.controller.abort();
+  inflight = null;
+}
+
+function refreshHostResources(): Promise<void> {
+  const detailed = detailsCount > 0;
+  if (inflight?.detailed === detailed) return inflight.done;
+  cancelRequest();
+  const controller = new AbortController();
+  const { signal } = controller;
+
+  const done = (async () => {
     try {
-      const res = await api.system.hostResources();
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
+      const res = await api.system.hostResources({ signal }, !detailed);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as { data?: HostResourcesSnapshot };
-      if (json.data) {
-        store = { snapshot: json.data, loading: false, error: null };
-      } else {
-        store = { ...store, loading: false };
-      }
-    } catch (err) {
-      store = {
-        ...store,
-        loading: false,
-        error: err instanceof Error ? err.message : 'Failed to load host resources',
-      };
-    } finally {
-      inflight = null;
-      emit();
+      if (!json.data) throw new Error('Empty host resources response');
+      if (signal.aborted) return;
+      // Also discard process details sent by an older server when only the summary was requested.
+      const snapshot = detailed ? json.data : { ...json.data, topProcesses: [] };
+      publish({ snapshot, loading: false, error: null });
+    } catch (error) {
+      if (!signal.aborted) publish({
+        ...store, loading: false,
+        error: error instanceof Error ? error.message : 'Failed to load host resources',
+      });
     }
-  })();
-  return inflight;
+  })().finally(() => {
+    if (inflight?.controller === controller) inflight = null;
+  });
+  inflight = { controller, detailed, done };
+  publish({ ...store, loading: true });
+  return done;
 }
 
-function startPollingIfNeeded() {
-  if (typeof window === 'undefined' || pollTimer !== null) return;
-  void refreshHostResources();
-  pollTimer = window.setInterval(() => {
-    if (document.visibilityState !== 'hidden') {
-      void refreshHostResources();
-    }
-  }, POLL_INTERVAL_MS);
-}
-
-function stopPollingIfUnused() {
-  if (subscriberCount <= 0 && pollTimer !== null && typeof window !== 'undefined') {
-    window.clearInterval(pollTimer);
-    pollTimer = null;
+function updatePolling() {
+  if (pollTimer !== null) window.clearInterval(pollTimer);
+  pollTimer = null;
+  if (document.hidden || !subscriberCount) {
+    cancelRequest();
+    // Closing a workspace must not carry a previous user's process list into the next one.
+    if (!subscriberCount) publish({ snapshot: null, loading: false, error: null });
+    else if (store.loading) publish({ ...store, loading: false });
+    return;
   }
+  void refreshHostResources();
+  pollTimer = window.setInterval(() => { void refreshHostResources(); }, POLL_INTERVAL_MS);
 }
 
 function subscribeHostResources(listener: () => void): () => void {
@@ -121,22 +127,33 @@ function getHostResourcesSnapshot(): StoreState {
   return store;
 }
 
-export function useHostResources(enabled = true) {
-  const snap = useSyncExternalStore(
-    subscribeHostResources,
-    getHostResourcesSnapshot,
-    getHostResourcesSnapshot,
-  );
+/** Used by the sidebar pressure warning and by the workspace header's tools menu and resource panel. Only visible details request a process scan. */
+export function useHostResources({ includeProcesses = false } = {}) {
+  const snap = useSyncExternalStore(subscribeHostResources, getHostResourcesSnapshot, getHostResourcesSnapshot);
 
   useEffect(() => {
-    if (!enabled) return undefined;
-    subscriberCount += 1;
-    startPollingIfNeeded();
+    if (++subscriberCount === 1) {
+      document.addEventListener('visibilitychange', updatePolling);
+      updatePolling();
+    }
     return () => {
-      subscriberCount = Math.max(0, subscriberCount - 1);
-      stopPollingIfUnused();
+      if (--subscriberCount === 0) {
+        document.removeEventListener('visibilitychange', updatePolling);
+        updatePolling();
+      }
     };
-  }, [enabled]);
+  }, []);
+
+  useEffect(() => {
+    if (!includeProcesses) return;
+    if (++detailsCount === 1 && !document.hidden) void refreshHostResources();
+    return () => {
+      if (--detailsCount !== 0) return;
+      if (inflight?.detailed) cancelRequest();
+      if (store.snapshot) publish({ ...store, snapshot: { ...store.snapshot, topProcesses: [] }, loading: false });
+      else if (subscriberCount && !document.hidden) void refreshHostResources();
+    };
+  }, [includeProcesses]);
 
   const killProcess = useCallback(async (pid: number): Promise<{ ok: boolean; error?: string }> => {
     try {

@@ -4,9 +4,11 @@ import { sessionsDb } from '@/modules/database/index.js';
 import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-writer.service.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/services/session-upsert-broadcast.service.js';
 import type {
+  ChatRunEvent,
   LLMProvider,
   NormalizedMessage,
   RealtimeClientConnection,
+  TextDeltaEvent,
 } from '@/shared/types.js';
 
 type ChatRunStatus = 'running' | 'completed';
@@ -24,6 +26,9 @@ type ChatRunStatus = 'running' | 'completed';
  * - `lastSeq` / `events`: the per-run event log. Every live event gets a
  *   monotonically increasing `seq` and is buffered so a reconnecting client
  *   can replay exactly the events it missed via `chat.subscribe`.
+ * - `unfinishedText`: the rows being written, each as one delta that says all
+ *   of it so far. A tab that joins now gets these instead of every piece; the
+ *   complete row takes the place of its entry.
  */
 type ChatRun = {
   id: string;
@@ -33,6 +38,7 @@ type ChatRun = {
   status: ChatRunStatus;
   lastSeq: number;
   events: NormalizedMessage[];
+  unfinishedText: Map<string, TextDeltaEvent>;
   writer: ChatSessionWriter;
   startedAt: number;
   completedAt: number | null;
@@ -185,7 +191,7 @@ function evictRunLater(run: ChatRun): void {
  * 3. Buffer the event for `chat.subscribe` replay.
  * 4. Flip the run to `completed` when the terminal `complete` event passes by.
  */
-function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): NormalizedMessage | null {
+function decorateAndRecordEvent(run: ChatRun, message: ChatRunEvent): ChatRunEvent | null {
   // Exactly-one-complete contract: when a run is aborted the chat handler
   // emits the terminal `complete` immediately, but the killed runtime may
   // still emit its own `complete` from its exit handler moments later.
@@ -195,6 +201,13 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
   }
 
   run.lastSeq += 1;
+
+  if (message.kind === 'text_delta') {
+    const piece: TextDeltaEvent = { ...message, sessionId: run.appSessionId, runId: run.id, seq: run.lastSeq };
+    const kept = run.unfinishedText.get(piece.rowId)?.content.slice(0, piece.offset) ?? '';
+    run.unfinishedText.set(piece.rowId, { ...piece, offset: 0, content: kept + piece.content });
+    return piece;
+  }
 
   const outbound: NormalizedMessage = {
     ...message,
@@ -247,6 +260,16 @@ function decorateAndRecordEvent(run: ChatRun, message: NormalizedMessage): Norma
     evictRunLater(run);
   }
 
+  const replacedId = outbound.replacesRowId ?? outbound.id;
+  run.unfinishedText.delete(replacedId);
+  // A command that keeps printing is reported again and again, each time with
+  // all of its output. Only the last report is worth keeping.
+  const earlier = replacedId
+    ? run.events.findIndex((event) => event.id === replacedId && event.kind === outbound.kind)
+    : -1;
+  if (earlier !== -1) {
+    run.events.splice(earlier, 1);
+  }
   run.events.push(outbound);
   if (run.events.length > MAX_BUFFERED_EVENTS_PER_RUN) {
     run.events.splice(0, run.events.length - MAX_BUFFERED_EVENTS_PER_RUN);
@@ -361,6 +384,7 @@ export const chatRunRegistry = {
       status: 'running',
       lastSeq: 0,
       events: [],
+      unfinishedText: new Map(),
       writer: null as unknown as ChatSessionWriter,
       startedAt: Date.now(),
       completedAt: null,
@@ -445,19 +469,23 @@ export const chatRunRegistry = {
   },
 
   /**
-   * Returns buffered events after the cursor, or the whole buffer if it names a previous run.
+   * Returns buffered events after the cursor, or the whole buffer if it names a previous run,
+   * with the text that is being written at this moment.
    *
    * An empty array with `run.lastSeq > afterSeq` not covered by the buffer
    * means the buffer was truncated; the client should refresh over REST.
    */
-  replayEvents(appSessionId: string, afterSeq: number, runId?: string): NormalizedMessage[] {
+  replayEvents(appSessionId: string, afterSeq: number, runId?: string): ChatRunEvent[] {
     const run = runs.get(appSessionId);
     if (!run) {
       return [];
     }
 
     const cursor = runId !== undefined && runId !== run.id ? 0 : afterSeq;
-    return run.events.filter((event) => typeof event.seq === 'number' && event.seq > cursor);
+    // In order, because a client takes an event that is not newer than the last one for a repeat.
+    return [...run.events, ...run.unfinishedText.values()]
+      .filter((event) => typeof event.seq === 'number' && event.seq > cursor)
+      .sort((left, right) => Number(left.seq) - Number(right.seq));
   },
 
   /**

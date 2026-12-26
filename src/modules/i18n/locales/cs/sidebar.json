@@ -128,7 +128,7 @@
     "forkSessionError": "Tuto relaci se nepodařilo forknout. Zkuste to prosím znovu."
   },
   "version": {
-    "updateAvailable": "Změny ve větvi main",
+    "updateAvailable": "Je dostupná aktualizace",
     "restartRequired": "Aktualizace nainstalována – restartujte server, aby se projevila"
   },
   "search": {

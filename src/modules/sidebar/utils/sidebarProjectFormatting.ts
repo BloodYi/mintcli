@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 
 import type {
   LLMProvider,
+  MCPServerStatus,
   Project,
   ProjectSession,
   ProjectSortOrder,
@@ -155,10 +156,9 @@ export const filterProjects = (projects: Project[], searchFilter: string): Proje
 };
 
 export const getTaskIndicatorStatus = (
-  project: Project,
-  mcpServerStatus: { hasMCPServer?: boolean; isConfigured?: boolean } | null,
+  projectConfigured: boolean,
+  mcpServerStatus: MCPServerStatus,
 ) => {
-  const projectConfigured = Boolean(project.taskmaster?.hasTaskmaster);
   const mcpConfigured = Boolean(mcpServerStatus?.hasMCPServer && mcpServerStatus?.isConfigured);
 
   if (projectConfigured && mcpConfigured) {

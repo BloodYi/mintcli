@@ -14,9 +14,11 @@ import type { Project } from '@/shared/types';
  */
 
 const getFiles = vi.fn();
+const projectSessions = vi.fn();
+const projects = vi.fn();
 
 vi.mock('@/shared/api', () => ({
-  api: { getFiles: (...args: unknown[]) => getFiles(...args) },
+  api: { getFiles: (...args: unknown[]) => getFiles(...args), projectSessions, projects },
 }));
 
 const { useFileMentions } = await import('@/modules/chat/hooks/useFileMentions');
@@ -238,4 +240,39 @@ test('Escape before any file matched stops a late refetch from showing the dropd
     enterHandled = result.current.handleFileMentionsKeyDown(keyEvent('Enter'));
   });
   assert.equal(enterHandled, false);
+});
+
+test('empty session and project responses are loaded once per open picker, including after typing', async () => {
+  getFiles.mockReset().mockResolvedValue(treeResponse([]));
+  projectSessions.mockReset().mockResolvedValueOnce(Response.json({ sessions: [] }));
+  projects.mockReset().mockResolvedValueOnce(Response.json([]));
+  const { type, shownNames } = renderMentions();
+  type('@thread:');
+  await waitFor(() => assert.equal(projectSessions.mock.calls.length, 1));
+  type('@thread:test');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  assert.equal(projectSessions.mock.calls.length, 1);
+  assert.deepEqual(shownNames(), []);
+  type('@project:');
+  await waitFor(() => assert.equal(projects.mock.calls.length, 1));
+  type('@project:test');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  assert.equal(projects.mock.calls.length, 1);
+  assert.deepEqual(shownNames(), []);
+  assert.equal(getFiles.mock.calls.length, 0);
+});
+
+test('a late session response cannot offer references from a previous project', async () => {
+  let finish = (_value: Response) => {};
+  projectSessions.mockReset().mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(Response.json({ sessions: [{ id: 'b', title: 'second' }] }));
+  const hook = renderHook((id: string) => useFileMentions({
+    selectedProject: { ...project, projectId: id }, input: '@session:', setInput: vi.fn(), textareaRef: { current: null },
+  }), { initialProps: 'first' });
+  act(() => hook.result.current.setCursorPosition(9));
+  hook.rerender('next');
+  assert.equal(projectSessions.mock.calls[0][2].signal.aborted, true);
+  await waitFor(() => assert.equal(hook.result.current.filteredFiles[0]?.name, 'second'));
+  await act(async () => { finish(Response.json({ sessions: [{ id: 'a', title: 'earlier' }] })); });
+  assert.equal(hook.result.current.filteredFiles[0]?.name, 'second');
 });

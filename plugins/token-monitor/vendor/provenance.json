@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/Javis603/token-monitor",
-  "version": "0.112.0",
-  "commit": "eb161fe18153128b628bed10bc054a83ef9c862e",
+  "version": "0.114.0",
+  "commit": "cac270ee22f9eb05eaf0a7a5612773624da51dd7",
   "entry": "src/shared/sessionDetail.js",
   "license": "MIT",
   "build": "esbuild --bundle --platform=node --format=cjs --packages=external --minify",
@@ -53,5 +53,20 @@
     "src/shared/tokscaleClientMapping.js",
     "src/shared/tokscaleConfig.js",
     "src/shared/windowsKnownFolders.js"
-  ]
+  ],
+  "usedCode": {
+    "claudePromptText": "4eacbfda3462fd9d715c87e61b007e7d73b3394effe08fd0504de37fc6b80fda",
+    "cleanPromptText": "c0f58889bfe9fe3aa379e8fc21a11c033375cd578cf35ed001162997d1936e33",
+    "codexPromptText": "88861379546c697737dfffe7acfc86300e4e2a3ec03939e64ceb3b02161f9c1e",
+    "codexResponseItemPrompt": "d21b719d612e44f51360c02aa8a5d7ab24549793470f1b259d200e73141d5d57",
+    "codexToolName": "64b50558b9cbdb85f8254cf51eb2f31bb889903b3f1901b8bf46637c7d85fc4b",
+    "isSyntheticClaudePrompt": "8e24571b67ad17a2f61534c1d02a6ed5edd8818ab0a031554341ec71a99c4bbc",
+    "makeTokens": "fc0fa2cdfe06f2719b9a6ff4a27cb9c5f34e0f1bb660798ac10b876b974ae932",
+    "num": "98d16d9e9ddb07cc3bff24f1244424860d2aa7d9eb3d88d71734e69f5ab3b16e",
+    "parseClaudeTranscript": "306a66aa3c8ffb11060dd29d10bc738b41cfaadc1492edbe365881bbeb821fe4",
+    "parseClaudeTranscriptLines": "4ddc24caabaed3661b2e9f2db4e11dae4530ac8ced8b1902b82e9125b255cb22",
+    "parseCodexTranscript": "2f54fdb3c3cfffc1be593712ef3a6570eaf378a7c190e2e0464f68c092e76b79",
+    "parseCodexTranscriptData": "6d41bb52096aad2b9a586474156094667a3cf2a7ac9d08dd89dbceff19ece3ad",
+    "uniqueTools": "ab58bccc290f0063bb58dbe093de6d56c59fb5f0438215b8764d896e5a67f464"
+  }
 }

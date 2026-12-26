@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { connectionService, resolveApiConnection, resolveCodexConnection } from '../connections.service.js';
+import { connectionService, resolveCodexConnection } from '../connections.service.js';
 
 test('API engine selection persists independently, retains legacy chat and rejects incompatible configurations', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'api-agents-'));
@@ -29,9 +29,6 @@ test('API engine selection persists independently, retains legacy chat and rejec
       assert.ok(!JSON.stringify(saved).includes('saved-key'));
     }
     assert.throws(() => resolveCodexConnection('api:claude'));
-    assert.equal(resolveApiConnection('api:claude')?.id, 'claude');
-    assert.equal(resolveApiConnection('antigravity')?.agent, 'antigravity');
-    assert.equal(resolveApiConnection(''), null);
     assert.equal(connectionService.apiForAgent('claude', 'official-id'), null);
     connectionService.useNativeAgent('claude');
     assert.equal(connectionService.apiForAgent('claude'), null);

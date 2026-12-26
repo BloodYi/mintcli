@@ -1,6 +1,6 @@
 import type { DragEvent, ReactNode, RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, Folder, FolderOpen, Upload } from 'lucide-react';
+import { ChevronRight, Folder, FolderOpen, Loader2, Upload } from 'lucide-react';
 
 import { cn } from '@/shared/utils';
 import type { FileTreeNode as FileTreeNodeType, FileTreeViewMode } from '@/shared/types';
@@ -60,7 +60,9 @@ function TreeItemIcon({ item, isOpen, renderFileIcon }: TreeItemIconProps) {
             isOpen && 'rotate-90',
           )}
         />
-        {isOpen ? (
+        {isOpen && item.children === undefined ? (
+          <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+        ) : isOpen ? (
           <FolderOpen className="h-4 w-4 flex-shrink-0 text-blue-500" />
         ) : (
           <Folder className="h-4 w-4 flex-shrink-0 text-muted-foreground" />

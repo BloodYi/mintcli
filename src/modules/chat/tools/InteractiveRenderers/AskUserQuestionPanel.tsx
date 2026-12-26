@@ -156,6 +156,8 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
     <div
       ref={containerRef}
       tabIndex={-1}
+      // Escape skips the question here; without the mark it would stop the whole turn first.
+      data-escape-layer
       onKeyDown={handleKeyDown}
       className={`w-full outline-none transition-all duration-500 ease-out ${
         mounted ? 'translate-y-0 opacity-100' : 'translate-y-3 opacity-0'

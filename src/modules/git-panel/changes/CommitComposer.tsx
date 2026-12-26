@@ -3,7 +3,6 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
-import { extractApiErrorMessage, type ApiErrorPayload } from '@/shared/apiError';
 import type { ConfirmationRequest } from '@/shared/types';
 
 // Persists commit messages across unmount/remount, keyed by project path
@@ -54,9 +53,9 @@ export default function CommitComposer({
     setGenerateError(null);
     try {
       const response = await api.git.generateCommitMessage(projectId, selectedFilePaths, 'claude');
-      const payload = (await response.json().catch(() => null)) as (ApiErrorPayload & { message?: string }) | null;
+      const payload = (await response.json().catch(() => null)) as { message?: string; error?: string } | null;
       if (!response.ok || !payload?.message) {
-        throw new Error(extractApiErrorMessage(payload, `HTTP ${response.status}`));
+        throw new Error(payload?.error || `HTTP ${response.status}`);
       }
       setCommitMessage(payload.message);
     } catch (error) {

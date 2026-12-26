@@ -2,9 +2,13 @@ import path from 'path';
 
 import express, { type NextFunction, type Request, type Response } from 'express';
 
+import { agentConnectionsService, assertAccountOverageAllowed } from '@/modules/agent-connections/index.js';
 import type { LLMProvider, ProviderRunFunction } from '@/shared/types.js';
 
-import { normalizeProjectPath } from '../../shared/utils.js';
+import { AppError, normalizeProjectPath, readErrorMessage } from '../../shared/utils.js';
+
+import { createAgentGithubService } from './agent-github.service.js';
+import { ResponseCollector, SSEStreamWriter } from './agent-response.service.js';
 
 /** The providers an Agent API run can start: the ones with a runtime and a model catalog. */
 const AGENT_RUN_PROVIDERS: readonly LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode', 'antigravity'];
@@ -18,10 +22,6 @@ type AgentAuthenticatedUser = {
 type AgentRequest = Request & {
   user?: AgentAuthenticatedUser;
 };
-
-function readAgentErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 /** What the route reads off a session row it continues: the row, not the request, says which provider and project a session belongs to. */
 type AgentSessionRow = {
@@ -68,7 +68,6 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
   const fs = dependencies.fileSystem;
   const crypto = dependencies.crypto;
   const os = { homedir: dependencies.homeDirectory };
-  const spawn = dependencies.spawnProcess;
   const IS_PLATFORM = dependencies.platformMode;
   const userDb = dependencies.users;
   const apiKeysDb = dependencies.apiKeys;
@@ -82,7 +81,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
   const queryCodex = dependencies.queryCodex;
   const spawnOpenCode = dependencies.queryOpenCode;
   const queryAntigravity = dependencies.queryAntigravity;
-  const Octokit = dependencies.GithubClient;
+  const { cloneGitHubRepo, cleanupProject, createBranchAndPullRequest } = createAgentGithubService(dependencies);
   const router = express.Router();
 
   /**
@@ -127,469 +126,6 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
     req.user = user;
     next();
   };
-
-  /**
-   * Get the remote URL of a git repository
-   */
-  async function getGitRemoteUrl(repoPath: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const gitProcess = spawn('git', ['config', '--get', 'remote.origin.url'], {
-        cwd: repoPath,
-        stdio: ['pipe', 'pipe', 'pipe']
-      });
-
-      let stdout = '';
-      let stderr = '';
-
-      gitProcess.stdout?.on('data', (data: Buffer | string) => {
-        stdout += data.toString();
-      });
-
-      gitProcess.stderr?.on('data', (data: Buffer | string) => {
-        stderr += data.toString();
-      });
-
-      gitProcess.on('close', (code: number | null) => {
-        if (code === 0) {
-          resolve(stdout.trim());
-        } else {
-          reject(new Error(`Failed to get git remote: ${stderr}`));
-        }
-      });
-
-      gitProcess.on('error', (error: Error) => {
-        reject(new Error(`Failed to execute git: ${error.message}`));
-      });
-    });
-  }
-
-  /**
-   * Normalize GitHub URLs for comparison
-   */
-  function normalizeGitHubUrl(url: string): string {
-    // Remove .git suffix
-    let normalized = url.replace(/\.git$/, '');
-    // Convert SSH to HTTPS format for comparison
-    normalized = normalized.replace(/^git@github\.com:/, 'https://github.com/');
-    // Remove trailing slash
-    normalized = normalized.replace(/\/$/, '');
-    return normalized.toLowerCase();
-  }
-
-  /**
-   * Parse GitHub URL to extract owner and repo
-   */
-  function parseGitHubUrl(url: string): { owner: string; repo: string } {
-    // Handle HTTPS URLs: https://github.com/owner/repo or https://github.com/owner/repo.git
-    // Handle SSH URLs: git@github.com:owner/repo or git@github.com:owner/repo.git
-    const match = url.match(/github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?$/);
-    if (!match) {
-      throw new Error('Invalid GitHub URL format');
-    }
-    return {
-      owner: match[1],
-      repo: match[2].replace(/\.git$/, '')
-    };
-  }
-
-  /**
-   * Auto-generate a branch name from a message
-   */
-  function autogenerateBranchName(message: string): string {
-    // Convert to lowercase, replace spaces/special chars with hyphens
-    let branchName = message
-      .toLowerCase()
-      .replace(/[^a-z0-9\s-]/g, '') // Remove special characters
-      .replace(/\s+/g, '-') // Replace spaces with hyphens
-      .replace(/-+/g, '-') // Replace multiple hyphens with single
-      .replace(/^-|-$/g, ''); // Remove leading/trailing hyphens
-
-    // Ensure non-empty fallback
-    if (!branchName) {
-      branchName = 'task';
-    }
-
-    // Generate timestamp suffix (last 6 chars of base36 timestamp)
-    const timestamp = Date.now().toString(36).slice(-6);
-    const suffix = `-${timestamp}`;
-
-    // Limit length to ensure total length including suffix fits within 50 characters
-    const maxBaseLength = 50 - suffix.length;
-    if (branchName.length > maxBaseLength) {
-      branchName = branchName.substring(0, maxBaseLength);
-    }
-
-    // Remove any trailing hyphen after truncation and ensure no leading hyphen
-    branchName = branchName.replace(/-$/, '').replace(/^-+/, '');
-
-    // If still empty or starts with hyphen after cleanup, use fallback
-    if (!branchName || branchName.startsWith('-')) {
-      branchName = 'task';
-    }
-
-    // Combine base name with timestamp suffix
-    branchName = `${branchName}${suffix}`;
-
-    // Final validation: ensure it matches safe pattern
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(branchName)) {
-      // Fallback to deterministic safe name
-      return `branch-${timestamp}`;
-    }
-
-    return branchName;
-  }
-
-  function validateBranchName(branchName: string): { valid: boolean; error?: string } {
-    if (!branchName || branchName.trim() === '') {
-      return { valid: false, error: 'Branch name cannot be empty' };
-    }
-
-    // Git branch name rules (including leading '-' option-injection guard)
-    const invalidPatterns = [
-      { pattern: /^-/, message: 'Branch name cannot start with a hyphen' },
-      { pattern: /^\./, message: 'Branch name cannot start with a dot' },
-      { pattern: /\.$/, message: 'Branch name cannot end with a dot' },
-      { pattern: /\.\./, message: 'Branch name cannot contain consecutive dots (..)' },
-      { pattern: /\s/, message: 'Branch name cannot contain spaces' },
-      { pattern: /[~^:?*\[\\]/, message: 'Branch name cannot contain special characters: ~ ^ : ? * [ \\' },
-      { pattern: /@{/, message: 'Branch name cannot contain @{' },
-      { pattern: /\/$/, message: 'Branch name cannot end with a slash' },
-      { pattern: /^\//, message: 'Branch name cannot start with a slash' },
-      { pattern: /\/\//, message: 'Branch name cannot contain consecutive slashes' },
-      { pattern: /\.lock$/, message: 'Branch name cannot end with .lock' }
-    ];
-
-    for (const { pattern, message } of invalidPatterns) {
-      if (pattern.test(branchName)) {
-        return { valid: false, error: message };
-      }
-    }
-
-    // Check for ASCII control characters
-    if (/[\x00-\x1F\x7F]/.test(branchName)) {
-      return { valid: false, error: 'Branch name cannot contain control characters' };
-    }
-
-    return { valid: true };
-  }
-
-  /**
-   * Get recent commit messages from a repository
-   */
-  async function getCommitMessages(projectPath: string, limit = 5): Promise<string[]> {
-    const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 50) : 5;
-    return new Promise((resolve, reject) => {
-      const gitProcess = spawn('git', ['log', `-${safeLimit}`, '--pretty=format:%s'], {
-        cwd: projectPath,
-        stdio: ['pipe', 'pipe', 'pipe']
-      });
-
-      let stdout = '';
-      let stderr = '';
-
-      gitProcess.stdout?.on('data', (data: Buffer | string) => {
-        stdout += data.toString();
-      });
-
-      gitProcess.stderr?.on('data', (data: Buffer | string) => {
-        stderr += data.toString();
-      });
-
-      gitProcess.on('close', (code: number | null) => {
-        if (code === 0) {
-          const messages = stdout.trim().split('\n').filter((msg) => msg.length > 0);
-          resolve(messages);
-        } else {
-          reject(new Error(`Failed to get commit messages: ${stderr}`));
-        }
-      });
-
-      gitProcess.on('error', (error: Error) => {
-        reject(new Error(`Failed to execute git: ${error.message}`));
-      });
-    });
-  }
-
-  /**
-   * Create a pull request on GitHub
-   */
-  async function createGitHubPR(
-    octokit: InstanceType<AgentRouterDependencies['GithubClient']>,
-    owner: string,
-    repo: string,
-    branchName: string,
-    title: string,
-    body: string,
-    baseBranch = 'main',
-  ): Promise<{ number: number; url: string }> {
-    const { data: pr } = await octokit.pulls.create({
-      owner,
-      repo,
-      title,
-      head: branchName,
-      base: baseBranch,
-      body
-    });
-
-    console.log(`✅ Created pull request #${pr.number}: ${pr.html_url}`);
-
-    return {
-      number: pr.number,
-      url: pr.html_url
-    };
-  }
-
-  /**
-   * Clone a GitHub repository to a directory
-   */
-  async function cloneGitHubRepo(
-    githubUrl: string,
-    githubToken: string | null = null,
-    projectPath: string,
-  ): Promise<{ path: string; created: boolean }> {
-    return new Promise(async (resolve, reject) => {
-      try {
-        // Validate the host before using credentials or invoking Git.
-        let parsedGithubUrl: URL;
-        try {
-          parsedGithubUrl = new URL(githubUrl);
-        } catch {
-          throw new Error('Invalid GitHub URL');
-        }
-        if (
-          parsedGithubUrl.protocol !== 'https:'
-          || parsedGithubUrl.hostname !== 'github.com'
-          || parsedGithubUrl.username
-          || parsedGithubUrl.password
-        ) {
-          throw new Error('Invalid GitHub URL');
-        }
-        const cloneUrl = parsedGithubUrl.toString();
-
-        const cloneDir = path.resolve(projectPath);
-
-        // Check if directory already exists
-        try {
-          await fs.access(cloneDir);
-          // Directory exists - check if it's a git repo with the same URL
-          try {
-            const existingUrl = await getGitRemoteUrl(cloneDir);
-            const normalizedExisting = normalizeGitHubUrl(existingUrl);
-            const normalizedRequested = normalizeGitHubUrl(cloneUrl);
-
-            if (normalizedExisting === normalizedRequested) {
-              console.log('✅ Repository already exists at path with correct URL');
-              return resolve({ path: cloneDir, created: false });
-            } else {
-              throw new Error(`Directory ${cloneDir} already exists with a different repository (${existingUrl}). Expected: ${githubUrl}`);
-            }
-          } catch {
-            throw new Error(`Directory ${cloneDir} already exists but is not a valid git repository or git command failed`);
-          }
-        } catch (accessError) {
-          if (accessError instanceof Error && accessError.message.startsWith('Directory ')) {
-            throw accessError;
-          }
-          // Directory doesn't exist - proceed with clone
-        }
-
-        // Ensure parent directory exists
-        await fs.mkdir(path.dirname(cloneDir), { recursive: true });
-
-        console.log('🔄 Cloning repository:', githubUrl);
-        console.log('📁 Destination:', cloneDir);
-
-        // Execute git clone. The host was validated above; the helper is
-        // still scoped to github.com over https so the token can answer no
-        // other challenge (a redirect, say).
-        const gitEnvironment = githubToken ? {
-          ...process.env,
-          GIT_CONFIG_COUNT: '2',
-          GIT_CONFIG_KEY_0: 'credential.helper',
-          GIT_CONFIG_VALUE_0: '',
-          GIT_CONFIG_KEY_1: 'credential.https://github.com.helper',
-          GIT_CONFIG_VALUE_1: '!f() { echo username=x-access-token; echo "password=$MINTCLI_GITHUB_TOKEN"; }; f',
-          MINTCLI_GITHUB_TOKEN: githubToken,
-          GIT_TERMINAL_PROMPT: '0'
-        } : process.env;
-        const gitProcess = spawn('git', ['clone', '--depth', '1', '--', cloneUrl, cloneDir], {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          env: gitEnvironment
-        });
-
-        let stderr = '';
-
-        gitProcess.stdout?.on('data', () => {
-          // Drain stdout pipe so clone never stalls.
-        });
-
-        gitProcess.stderr?.on('data', (data: Buffer | string) => {
-          stderr += data.toString();
-          console.log('Git stderr:', data.toString());
-        });
-
-        gitProcess.on('close', (code: number | null) => {
-          if (code === 0) {
-            console.log('✅ Repository cloned successfully');
-            resolve({ path: cloneDir, created: true });
-          } else {
-            console.error('❌ Git clone failed:', stderr);
-            reject(new Error(`Git clone failed: ${stderr}`));
-          }
-        });
-
-        gitProcess.on('error', (error: Error) => {
-          reject(new Error(`Failed to execute git: ${error.message}`));
-        });
-      } catch (error) {
-        reject(error);
-      }
-    });
-  }
-
-  /**
-   * Clean up a temporary project directory and its Claude session
-   */
-  async function cleanupProject(projectPath: string, sessionId: string | null = null): Promise<void> {
-    try {
-      const externalProjectsRoot = await fs.realpath(
-        path.join(os.homedir(), '.claude', 'external-projects')
-      );
-      const canonicalProjectPath = await fs.realpath(projectPath);
-      const relativeProjectPath = path.relative(externalProjectsRoot, canonicalProjectPath);
-      const isContained = relativeProjectPath !== ''
-        && relativeProjectPath !== '..'
-        && !relativeProjectPath.startsWith(`..${path.sep}`)
-        && !path.isAbsolute(relativeProjectPath);
-
-      if (!isContained) {
-        console.warn('⚠️ Refusing to clean up non-external project:', projectPath);
-        return;
-      }
-
-      console.log('🧹 Cleaning up project:', projectPath);
-      await fs.rm(canonicalProjectPath, { recursive: true, force: true });
-      console.log('✅ Project cleaned up');
-
-      // Also clean up the Claude session directory if sessionId provided (strictly validate containment)
-      if (sessionId && /^[a-zA-Z0-9_.-]+$/.test(sessionId) && sessionId !== '.' && sessionId !== '..') {
-        try {
-          const sessionsRoot = path.resolve(os.homedir(), '.claude', 'sessions');
-          const sessionPath = path.resolve(sessionsRoot, sessionId);
-          if (sessionPath.startsWith(`${sessionsRoot}${path.sep}`)) {
-            console.log('🧹 Cleaning up session directory:', sessionPath);
-            await fs.rm(sessionPath, { recursive: true, force: true });
-            console.log('✅ Session directory cleaned up');
-          }
-        } catch (error) {
-          console.error('⚠️ Failed to clean up session directory:', readAgentErrorMessage(error));
-        }
-      }
-    } catch (error) {
-      console.error('❌ Failed to clean up project:', error);
-    }
-  }
-
-  /**
-   * SSE Stream Writer - the HTTP response as one audience of a registered run.
-   */
-  class SSEStreamWriter {
-    private readonly res: Response;
-
-    constructor(res: Response) {
-      this.res = res;
-    }
-
-    /** What the gateway writer checks before forwarding: open until the response has ended. */
-    get readyState(): number {
-      return this.res.writableEnded ? 3 : 1;
-    }
-
-    send(data: unknown): void {
-      if (this.res.writableEnded) {
-        return;
-      }
-
-      this.res.write(`data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`);
-    }
-
-    end(): void {
-      if (!this.res.writableEnded) {
-        this.res.write('data: {"type":"done"}\n\n');
-        this.res.end();
-      }
-    }
-  }
-
-  /**
-   * Non-streaming response collector - the same audience role, kept in
-   * memory until the run ends.
-   */
-  class ResponseCollector {
-    private readonly messages: Array<Record<string, any>> = [];
-
-    readonly readyState = 1;
-
-    send(data: unknown): void {
-      // The run's events arrive as JSON strings; the route's own as objects.
-      // Stored as objects either way so the filters below read one shape.
-      let record: unknown = data;
-      if (typeof data === 'string') {
-        try {
-          record = JSON.parse(data);
-        } catch {
-          // Not JSON, keep as is
-        }
-      }
-      if (record && typeof record === 'object') {
-        this.messages.push(record as Record<string, any>);
-      }
-    }
-
-    end(): void {
-      // Do nothing - we'll collect all messages
-    }
-
-    getMessages(): Array<Record<string, any>> {
-      return this.messages;
-    }
-
-    /**
-     * The assistant's replies, as the normalized `text` events the run
-     * produced.
-     */
-    getAssistantMessages(): Array<Record<string, any>> {
-      return this.messages.filter((msg) => msg && msg.kind === 'text' && msg.role === 'assistant');
-    }
-
-    /**
-     * The run's token usage, from the last context-window report the
-     * runtime streamed (`status` / `token_budget`).
-     */
-    getTotalTokens(): {
-      inputTokens: number;
-      outputTokens: number;
-      cacheReadTokens: number;
-      cacheCreationTokens: number;
-      totalTokens: number;
-    } {
-      let budget: Record<string, number> | null = null;
-      for (const msg of this.messages) {
-        if (msg && msg.kind === 'status' && msg.text === 'token_budget' && msg.tokenBudget) {
-          budget = msg.tokenBudget as Record<string, number>;
-        }
-      }
-      const inputTokens = budget?.inputTokens ?? 0;
-      const outputTokens = budget?.outputTokens ?? 0;
-      return {
-        inputTokens,
-        outputTokens,
-        cacheReadTokens: budget?.cacheReadTokens ?? 0,
-        cacheCreationTokens: budget?.cacheCreationTokens ?? 0,
-        totalTokens: inputTokens + outputTokens
-      };
-    }
-  }
 
   // ===============================
   // External API Endpoint
@@ -948,7 +484,6 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       }
 
       finalProjectPath = normalizeProjectPath(finalProjectPath);
-      const activeProjectPath: string = finalProjectPath;
 
       if (sessionRow && sessionRow.project_path && normalizeProjectPath(sessionRow.project_path) !== finalProjectPath) {
         throw new Error(`Session "${sessionRow.session_id}" belongs to project ${sessionRow.project_path}, not ${finalProjectPath}`);
@@ -1011,6 +546,9 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
         && providerModels.OPTIONS.some((option) => option.isCustom)
         ? providerModels.DEFAULT
         : undefined;
+
+      // Enforce user's per-account overage/balance OFF guard before spawning a provider run.
+      assertAccountOverageAllowed(provider as LLMProvider);
 
       // Start the appropriate session
       if (provider === 'claude') {
@@ -1086,138 +624,15 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
         try {
           console.log('🔄 Starting GitHub branch/PR creation workflow...');
 
-          // Get GitHub token
-          const tokenToUse = githubToken || githubTokensDb.getActiveGithubToken(userId);
-
-          if (!tokenToUse) {
-            throw new Error('GitHub token required for branch/PR creation. Please configure a GitHub token in settings.');
-          }
-
-          // Initialize Octokit
-          const octokit = new Octokit({ auth: tokenToUse });
-
-          // Get GitHub URL - either from parameter or from git remote
-          let repoUrl: string = githubUrl ? String(githubUrl) : '';
-          if (!repoUrl) {
-            console.log('🔍 Getting GitHub URL from git remote...');
-            try {
-              repoUrl = await getGitRemoteUrl(finalProjectPath);
-              if (!repoUrl.includes('github.com')) {
-                throw new Error('Project does not have a GitHub remote configured');
-              }
-              console.log(`✅ Found GitHub remote: ${repoUrl}`);
-            } catch (error) {
-              throw new Error(`Failed to get GitHub remote URL: ${readAgentErrorMessage(error)}`);
-            }
-          }
-
-          // Parse GitHub URL to get owner and repo
-          const { owner, repo } = parseGitHubUrl(repoUrl);
-          console.log(`📦 Repository: ${owner}/${repo}`);
-
-          // Use provided branch name or auto-generate from message
-          const finalBranchName = branchName ? String(branchName) : autogenerateBranchName(message);
-          if (branchName) {
-            console.log(`🌿 Using provided branch name: ${finalBranchName}`);
-
-            // Validate custom branch name
-            const validation = validateBranchName(finalBranchName);
-            if (!validation.valid) {
-              throw new Error(`Invalid branch name: ${validation.error}`);
-            }
-          } else {
-            console.log(`🌿 Auto-generated branch name: ${finalBranchName}`);
-          }
-
-          if (createBranch) {
-            // Create and checkout the new branch locally
-            console.log('🔄 Creating local branch...');
-            const checkoutProcess = spawn('git', ['checkout', '-b', finalBranchName], {
-              cwd: activeProjectPath,
-              stdio: 'pipe'
-            });
-
-            await new Promise<void>((resolve, reject) => {
-              let stderr = '';
-              checkoutProcess.stderr?.on('data', (data: Buffer | string) => { stderr += data.toString(); });
-              checkoutProcess.on('close', (code: number | null) => {
-                if (code === 0) {
-                  console.log(`✅ Created and checked out local branch '${finalBranchName}'`);
-                  resolve();
-                } else {
-                  // Branch might already exist locally, try to checkout
-                  if (stderr.includes('already exists')) {
-                    console.log(`ℹ️ Branch '${finalBranchName}' already exists locally, checking out...`);
-                    const checkoutExisting = spawn('git', ['checkout', finalBranchName, '--'], {
-                      cwd: activeProjectPath,
-                      stdio: 'pipe'
-                    });
-                    checkoutExisting.on('close', (checkoutCode: number | null) => {
-                      if (checkoutCode === 0) {
-                        console.log(`✅ Checked out existing branch '${finalBranchName}'`);
-                        resolve();
-                      } else {
-                        reject(new Error(`Failed to checkout existing branch: ${stderr}`));
-                      }
-                    });
-                  } else {
-                    reject(new Error(`Failed to create branch: ${stderr}`));
-                  }
-                }
-              });
-            });
-
-            // Push the branch to remote
-            console.log('🔄 Pushing branch to remote...');
-            const pushProcess = spawn('git', ['push', '-u', '--', 'origin', finalBranchName], {
-              cwd: activeProjectPath,
-              stdio: 'pipe'
-            });
-
-            await new Promise<void>((resolve, reject) => {
-              let stderr = '';
-              pushProcess.stdout?.on('data', () => undefined);
-              pushProcess.stderr?.on('data', (data: Buffer | string) => { stderr += data.toString(); });
-              pushProcess.on('close', (code: number | null) => {
-                if (code === 0) {
-                  console.log(`✅ Pushed branch '${finalBranchName}' to remote`);
-                  resolve();
-                } else {
-                  if (stderr.includes('already exists') || stderr.includes('up-to-date')) {
-                    console.log(`ℹ️ Branch '${finalBranchName}' already exists on remote, using existing branch`);
-                    resolve();
-                  } else {
-                    reject(new Error(`Failed to push branch: ${stderr}`));
-                  }
-                }
-              });
-            });
-
-            branchInfo = {
-              name: finalBranchName,
-              url: `https://github.com/${owner}/${repo}/tree/${finalBranchName}`
-            };
-          }
-
-          if (createPR) {
-            console.log('🔄 Generating PR title and description...');
-            const commitMessages = await getCommitMessages(finalProjectPath, 5);
-
-            const prTitle = commitMessages.length > 0 ? commitMessages[0] : message;
-
-            let prBody = '## Changes\n\n';
-            if (commitMessages.length > 0) {
-              prBody += commitMessages.map((msg) => `- ${msg}`).join('\n');
-            } else {
-              prBody += `Agent task: ${message}`;
-            }
-            prBody += '\n\n---\n*This pull request was automatically created by the mintcli agent.*';
-
-            console.log(`📝 PR Title: ${prTitle}`);
-
-            console.log('🔄 Creating pull request...');
-            prInfo = await createGitHubPR(octokit, owner, repo, finalBranchName, prTitle, prBody, 'main');
-          }
+          ({ branchInfo, prInfo } = await createBranchAndPullRequest({
+            token: githubToken || githubTokensDb.getActiveGithubToken(userId),
+            githubUrl,
+            projectPath: finalProjectPath,
+            message,
+            branchName,
+            createBranch,
+            createPR,
+          }));
 
           if (stream && sseWriter) {
             if (branchInfo) {
@@ -1235,7 +650,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
           }
 
         } catch (error) {
-          const errMessage = readAgentErrorMessage(error);
+          const errMessage = readErrorMessage(error);
           console.error('❌ GitHub branch/PR creation error:', error);
 
           if (stream && sseWriter) {
@@ -1286,7 +701,7 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       }
 
     } catch (error) {
-      const errMessage = readAgentErrorMessage(error);
+      const errMessage = readErrorMessage(error);
       console.error('❌ External session error:', error);
 
       if (finalProjectPath && cleanup && githubUrl && clonedProjectCreated) {
@@ -1321,6 +736,56 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
       if (run) {
         runRegistry.completeRunIfCurrent(run, { exitCode: 1 });
       }
+    }
+  });
+
+  /**
+   * GET /api/agent/overage-balances
+   * Public API-key-protected endpoint exposing all 4 CLI providers' own balance/credits status and ON/OFF state.
+   */
+  router.get('/overage-balances', validateExternalApiKey, async (req: AgentRequest, res: Response) => {
+    try {
+      res.json(await agentConnectionsService.overageBalances(req.query.refresh === 'true'));
+    } catch (error) {
+      const statusCode = error instanceof AppError ? error.statusCode : 500;
+      res.status(statusCode).json({ error: readErrorMessage(error) });
+    }
+  });
+
+  /**
+   * GET /api/agent/overage-balances/:id
+   * Inspect one CLI account's own balance/credits & overage toggle state.
+   */
+  router.get('/overage-balances/:id', validateExternalApiKey, async (req: AgentRequest, res: Response) => {
+    try {
+      res.json(await agentConnectionsService.getOverageBalance(String(req.params.id), req.query.force === 'true'));
+    } catch (error) {
+      const statusCode = error instanceof AppError ? error.statusCode : 500;
+      res.status(statusCode).json({ error: readErrorMessage(error) });
+    }
+  });
+
+  /**
+   * POST /api/agent/overage-balances/:id
+   * Enable or disable running tasks with a CLI account's own balance/credits.
+   */
+  router.post('/overage-balances/:id', validateExternalApiKey, async (req: AgentRequest, res: Response) => {
+    try {
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : null;
+      if (!body || typeof body.enabled !== 'boolean') {
+        return res.status(400).json({ error: 'enabled (boolean) is required' });
+      }
+      const rawLimit = body.hardLimitDollars;
+      if (rawLimit !== undefined && (typeof rawLimit !== 'number' || !Number.isFinite(rawLimit) || rawLimit <= 0 || rawLimit > 2_147_483_647)) {
+        return res.status(400).json({ error: 'hardLimitDollars must be a positive number' });
+      }
+      res.json(await agentConnectionsService.setOverageBalance(String(req.params.id), {
+        enabled: body.enabled,
+        ...(rawLimit !== undefined ? { hardLimitDollars: rawLimit } : {}),
+      }));
+    } catch (error) {
+      const statusCode = error instanceof AppError ? error.statusCode : 500;
+      res.status(statusCode).json({ error: readErrorMessage(error) });
     }
   });
 

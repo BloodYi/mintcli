@@ -165,16 +165,27 @@ test('OpenCode token usage resolves its provider-native id from the session row'
   }
 });
 
-test('Cursor returns an explicit unsupported token usage result', async () => {
+test('Cursor returns captured or store.db token usage instead of unsupported', async () => {
   const service = createProviderTokenUsageService({
-    getSessionById: () => createSessionRow({ provider: 'cursor' }),
+    getSessionById: () => createSessionRow({ provider: 'cursor', model: 'grok-4.7-xhigh' }),
+    readCursorLatestTokenUsage: async () => ({
+      used: 21_547,
+      total: 256_000,
+      inputTokens: 21_000,
+      outputTokens: 547,
+      cacheReadTokens: 15_000,
+      cacheCreationTokens: 0,
+      cacheTokens: 15_000,
+      breakdown: { input: 21_000, output: 547 },
+    }),
   });
 
   const result = await service.getSessionTokenUsage('app-session');
 
-  assert.equal(result.unsupported, true);
-  assert.equal(result.used, 0);
-  assert.equal(result.total, 0);
+  assert.equal(result.unsupported, undefined);
+  assert.equal(result.used, 21_547);
+  assert.equal(result.total, 256_000);
+  assert.equal(result.cacheReadTokens, 15_000);
 });
 
 test('token usage reports SESSION_NOT_FOUND for an unknown app session id', async () => {

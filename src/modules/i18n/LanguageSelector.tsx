@@ -3,6 +3,7 @@
 import { useTranslation } from 'react-i18next';
 import { Languages } from 'lucide-react';
 
+import { changeLanguage } from '@/modules/i18n/config';
 import { languages } from '@/modules/i18n/languages';
 
 type LanguageSelectorProps = {
@@ -25,8 +26,8 @@ export default function LanguageSelector({ compact = false }: LanguageSelectorPr
   const { i18n, t } = useTranslation('settings');
 
   const handleLanguageChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
-    const newLanguage = event.target.value;
-    i18n.changeLanguage(newLanguage);
+    // Without a connection the texts cannot be downloaded, and the list shows the current language again.
+    void changeLanguage(event.target.value).catch(error => console.warn('Could not load the language:', error));
   };
 
   // Compact style for QuickSettingsPanel

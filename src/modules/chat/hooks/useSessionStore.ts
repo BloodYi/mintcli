@@ -12,7 +12,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/shared/api';
 import { wasSentAhead } from '@/shared/sentAhead';
 import { CHAT_TRANSPORT_RESUMED, SESSION_MESSAGES_PAGE_SIZE } from '@/shared/constants';
-import type { LLMProvider, NormalizedMessage } from '@/shared/types';
+import type { LLMProvider, NormalizedMessage, TextDeltaEvent } from '@/shared/types';
+import { keepMessageKey } from '@/modules/chat/utils/messageKeys';
 import { removeOptimisticUserEchoes } from '@/modules/chat/utils/sessionMessageReconciliation';
 import {
   hasReachedCachedTailTimeBoundary,
@@ -268,29 +269,36 @@ function findServerTurnRangeByOrdinal(
   return { start, end };
 }
 
-function isAssistantTextEchoedInSameTurnOnServer(
+/**
+ * The saved copy of a live reply, or of the beginning of one that was cut off,
+ * where the two have different ids. Looked for only in the turn the live row
+ * belongs to, because two turns may well have the same answer.
+ */
+function findSavedCopyInSameTurn(
   message: NormalizedMessage,
   serverMessages: NormalizedMessage[],
   chronologicalMessages: NormalizedMessage[],
-): boolean {
-  const assistantText = (message.content || '').trim();
-  if (!assistantText) {
-    return false;
+): NormalizedMessage | undefined {
+  const liveText = (message.content || '').trim();
+  if (!liveText) {
+    return undefined;
   }
 
   const turnOrdinal = getUserTurnOrdinalBefore(message, chronologicalMessages);
   const turnRange = findServerTurnRangeByOrdinal(serverMessages, turnOrdinal);
   if (!turnRange) {
-    return false;
+    return undefined;
   }
 
   return serverMessages
     .slice(turnRange.start + 1, turnRange.end)
-    .some((serverMessage) =>
-      serverMessage.kind === 'text'
-      && serverMessage.role === 'assistant'
-      && (serverMessage.content || '').trim() === assistantText,
-    );
+    .find((serverMessage) => {
+      const isSameKind = message.kind === 'thinking'
+        ? serverMessage.kind === 'thinking'
+        : serverMessage.kind === 'text' && serverMessage.role === 'assistant';
+      const savedText = (serverMessage.content || '').trim();
+      return isSameKind && (message.isCutOff ? savedText.startsWith(liveText) : savedText === liveText);
+    });
 }
 
 /**
@@ -354,7 +362,9 @@ function pruneRealtimeSupersededByServer(
     // A prompt that is live and saved under one id is one turn, not two.
     chronologicalMessages ??= [...serverMessages, ...reconciledRealtimeMessages.filter((row) => !savedById.has(row.id))]
       .sort(compareMessagesChronologically);
-    return isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, chronologicalMessages);
+    const saved = findSavedCopyInSameTurn(message, serverMessages, chronologicalMessages);
+    if (saved) keepMessageKey(saved.id, message.id);
+    return saved !== undefined;
   };
 
   // Codex counts its live steps itself, so their ids never match the saved
@@ -371,7 +381,7 @@ function pruneRealtimeSupersededByServer(
     const saved = savedById.get(message.id);
     if (saved) return preferLiveSnapshot(saved, message);
 
-    if (message.kind === 'stream_delta' || message.id === `__streaming_${message.sessionId}`
+    if (message.isCutOff || message.kind === 'stream_delta' || message.id === `__streaming_${message.sessionId}`
       || (message.kind === 'text' && message.role === 'assistant')) {
       return !isSavedReply(message);
     }
@@ -839,7 +849,11 @@ export function useSessionStore() {
       && Boolean(normalizedMessage.transcriptAnchorId);
     // Native snapshots and replayed events replace the same logical row.
     const existingIndex = slot.realtimeMessages.findIndex((message) => message.id === normalizedMessage.id
+      || message.id === normalizedMessage.replacesRowId
       || (isConfirmedAgyUser && message.id === `local_${normalizedMessage.id}`));
+    if (normalizedMessage.replacesRowId && existingIndex >= 0) {
+      keepMessageKey(normalizedMessage.id, slot.realtimeMessages[existingIndex].id);
+    }
     if (isPromptEcho) {
       const confirmedId = normalizedMessage.id.slice('local_'.length);
       // A new chat can defer the optimistic insert until after the live or saved acknowledgement.
@@ -886,6 +900,36 @@ export function useSessionStore() {
     recomputeMergedIfNeeded(slot);
     notify(sessionId);
   }, [getSlot, notify]);
+
+  /**
+   * Adds a piece to a reply or a thought that is still being written. The first
+   * piece makes the row, and the complete row takes its place at the end.
+   */
+  const appendTextDelta = useCallback((sessionId: string, delta: TextDeltaEvent) => {
+    const slot = getSlot(sessionId);
+    const isRow = (message: NormalizedMessage) => message.id === delta.rowId;
+    // The history may know the row too, where a provider saves it while writing.
+    const row = slot.realtimeMessages.find(isRow) ?? slot.serverMessages.find(isRow);
+    const written = row?.content ?? '';
+    if (delta.offset > written.length) {
+      // This page joined in the middle, so the beginning is missing. The
+      // complete row brings it.
+      return;
+    }
+
+    appendRealtime(sessionId, {
+      id: delta.rowId,
+      sessionId,
+      provider: delta.provider,
+      timestamp: row?.timestamp ?? delta.timestamp,
+      kind: delta.rowKind,
+      ...(delta.rowKind === 'text' ? { role: 'assistant' as const } : {}),
+      content: written.slice(0, delta.offset) + delta.content,
+      isStreaming: true,
+      model: delta.model,
+      parentToolUseId: delta.parentToolUseId,
+    });
+  }, [appendRealtime, getSlot]);
 
   /**
    * Refreshes only the persisted tail and stitches it onto the contiguous
@@ -990,11 +1034,23 @@ export function useSessionStore() {
   /**
    * Finalize streaming: convert the streaming message to a regular text message.
    * The well-known streaming ID is replaced with a unique text message ID.
+   * Called when the session's run is over, so a row that is still being written
+   * by then never will be finished: what is there stays, unless it is saved.
    */
   const finalizeStreaming = useCallback((sessionId: string) => {
     flushStream(sessionId);
     const slot = storeRef.current.get(sessionId);
     if (!slot) return;
+    if (slot.realtimeMessages.some((message) => message.isStreaming)) {
+      slot.realtimeMessages = pruneRealtimeSupersededByServer(
+        slot.serverMessages,
+        slot.realtimeMessages.map((message) => (
+          message.isStreaming ? { ...message, isStreaming: undefined, isCutOff: true } : message
+        )),
+      );
+      recomputeMergedIfNeeded(slot);
+      notify(sessionId);
+    }
     const streamId = `__streaming_${sessionId}`;
     const idx = slot.realtimeMessages.findIndex(m => m.id === streamId);
     if (idx >= 0) {
@@ -1075,6 +1131,7 @@ export function useSessionStore() {
     resetAndFetchFromServer,
     fetchMore,
     appendRealtime,
+    appendTextDelta,
     truncateAt,
     refreshLatestFromServer,
     setActiveSession,
@@ -1086,7 +1143,7 @@ export function useSessionStore() {
     getMessages,
     getSessionSlot,
   }), [
-    fetchFromServer, resetAndFetchFromServer, fetchMore, appendRealtime, truncateAt, refreshLatestFromServer,
+    fetchFromServer, resetAndFetchFromServer, fetchMore, appendRealtime, appendTextDelta, truncateAt, refreshLatestFromServer,
     setActiveSession, isStale, updateStreaming, queueStreamDelta, flushStreams, finalizeStreaming,
     getMessages, getSessionSlot,
   ]);

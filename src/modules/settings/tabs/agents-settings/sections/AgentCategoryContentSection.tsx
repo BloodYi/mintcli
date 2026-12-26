@@ -1,12 +1,12 @@
-import { lazy } from 'react';
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 
 import type { AgentCategory, AgentContextByProvider, AgentProvider, AgentSettingsProject, ClaudePermissionsState, CodexPermissionMode, CursorPermissionsState, McpProject } from '@/shared/types';
 import AccountContent from '@/modules/settings/tabs/agents-settings/sections/content/AccountContent';
 
 // The category pane provides Suspense. Account is the only initial category.
-const McpServers = lazy(async () => ({ default: (await import('@/modules/mcp')).McpServers }));
-const ProviderSkills = lazy(async () => ({ default: (await import('@/modules/skills')).ProviderSkills }));
-const PermissionsContent = lazy(() => import('@/modules/settings/tabs/agents-settings/sections/content/PermissionsContent'));
+const McpServers = lazyPanel(async () => ({ default: (await import('@/modules/mcp')).McpServers }), props => props.selectedProvider);
+const ProviderSkills = lazyPanel(async () => ({ default: (await import('@/modules/skills')).ProviderSkills }), props => props.selectedProvider);
+const PermissionsContent = lazyPanel(() => import('@/modules/settings/tabs/agents-settings/sections/content/PermissionsContent'));
 
 type AgentCategoryContentSectionProps = {
   selectedAgent: AgentProvider;

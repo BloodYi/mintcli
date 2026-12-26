@@ -1,6 +1,5 @@
-import type Database from 'better-sqlite3';
 
-import { appConfigDb, getConnection } from '@/modules/database/index.js';
+import { appConfigDb, featureDatabase, keepsRecordsInMemory } from '@/modules/database/index.js';
 import { providerRuntimeService, sessionsService } from '@/modules/providers/index.js';
 import { textGenerationService } from '@/modules/text-generation/index.js';
 import {
@@ -60,7 +59,6 @@ CREATE TABLE IF NOT EXISTS background_compactions (
 );
 `;
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryCompactions = new Map<string, BackgroundCompactionRecord>();
 const inFlightSessions = new Set<string>();
 /** How full each running turn last reported its context to be; null for a turn that compacts it. */
@@ -69,29 +67,7 @@ const contextUse = new Map<string, { provider: LLMProvider; used: number; total:
 const outdatedSummaries = new Set<string>();
 let memoryConfig: BackgroundCompactionConfig = { ...DEFAULT_BACKGROUND_COMPACTION_CONFIG };
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('Background compaction', SCHEMA_SQL);
 
 type Row = {
   session_id: string;
@@ -261,7 +237,7 @@ export function buildDeterministicCompactionDigest(messages: readonly Normalized
 
 export const backgroundCompactionService = {
   getConfig(): BackgroundCompactionConfig {
-    if (shouldUseMemoryOnly()) return { ...memoryConfig };
+    if (keepsRecordsInMemory()) return { ...memoryConfig };
     try {
       const raw = appConfigDb.get(CONFIG_KEY);
       if (!raw) return { ...DEFAULT_BACKGROUND_COMPACTION_CONFIG };
@@ -273,7 +249,7 @@ export const backgroundCompactionService = {
 
   updateConfig(patch: Record<string, unknown>): BackgroundCompactionConfig {
     const merged = normalizeConfig({ ...this.getConfig(), ...patch });
-    if (shouldUseMemoryOnly()) {
+    if (keepsRecordsInMemory()) {
       memoryConfig = merged;
       return { ...merged };
     }

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { redactSecrets } from '@/shared/index.js';
+
 import {
   externalMcpService,
   opsMonitorService,
-  redactSecrets,
 } from '../index.js';
 
 test('redactSecrets strips Bearer tokens and API keys from logs', () => {

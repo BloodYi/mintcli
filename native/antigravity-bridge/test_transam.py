@@ -2,7 +2,8 @@ import tempfile
 from pathlib import Path
 import unittest
 
-import app
+import turn_rules
+import turn_setup
 from armor_engine import gate_decision, strip_foreign_armor
 from transam_engine import (
     build_transam_turn_prompt,
@@ -108,7 +109,7 @@ class TestTransAmEngine(unittest.TestCase):
         self.assertEqual(decision["action"], "flush")
 
         # 3) _compose_system_append combines Armor + TRANS-AM cleanly
-        combined = app._compose_system_append(
+        combined = turn_setup.compose_system_append(
             "Base System",
             use_armor=True,
             use_transam=True,
@@ -126,8 +127,8 @@ class TestTransAmEngine(unittest.TestCase):
             armor_file = home / ".gemini" / "antigravity-cli" / "rules" / "00-armor.md"
             transam_file = home / ".gemini" / "antigravity-cli" / "rules" / "01-transam.md"
 
-            lease_armor = app._sync_armor_rules_concurrency_safe(True, target_cwd=None, agy_home=str(home))
-            lease_ta = app._sync_transam_rules_concurrency_safe(
+            lease_armor = turn_rules.sync_armor_rules_concurrency_safe(True, target_cwd=None, agy_home=str(home))
+            lease_ta = turn_rules.sync_transam_rules_concurrency_safe(
                 True,
                 target_cwd=None,
                 agy_home=str(home),
@@ -138,15 +139,15 @@ class TestTransAmEngine(unittest.TestCase):
             self.assertIn("4N v1.0.1.0", transam_file.read_text(encoding="utf-8"))
 
             # Another window runs with TRANS-AM off while lease_ta is active -> must not delete yet
-            app._sync_transam_rules_concurrency_safe(False, target_cwd=None, agy_home=str(home))
+            turn_rules.sync_transam_rules_concurrency_safe(False, target_cwd=None, agy_home=str(home))
             self.assertTrue(transam_file.exists())
 
             # Release TRANS-AM lease -> 01-transam.md cleaned up while 00-armor.md remains intact
-            app._release_transam_turn_home(lease_ta)
+            turn_rules.release_transam_turn_home(lease_ta)
             self.assertFalse(transam_file.exists())
             self.assertTrue(armor_file.exists())
 
-            app._release_armor_turn_home(lease_armor)
+            turn_rules.release_armor_turn_home(lease_armor)
 
 
 if __name__ == "__main__":

@@ -118,6 +118,7 @@
     "loading": "טוען…"
   },
   "input": {
+    "mobilePlaceholder": "כתיבת הודעה…",
     "placeholder": "/ לפקודות, @ לקבצים, או כל שאלה ל-{{provider}}…",
     "placeholderDefault": "הקלדת הודעה…",
     "disabled": "הקלט מושבת",
@@ -146,6 +147,15 @@
     }
   },
   "composer": {
+    "more": "עוד",
+    "sideChat": "צ׳אט צדדי",
+    "subagents": "סוכני משנה",
+    "parallel": "הרצת מודלים במקביל",
+    "stash": "שמירת טיוטה",
+    "stack": "ערימת טיוטות",
+    "copyLink": "העתקת קישור להנחיה",
+    "companion": "חבר לשולחן העבודה",
+    "usageCost": "שימוש ועלות",
     "reasoning": "חשיבה",
     "model": "מודל",
     "effortDefault": "ברירת מחדל",

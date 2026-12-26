@@ -3,10 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type Database from 'better-sqlite3';
-
 import { connectionService } from '@/modules/codex-connections/index.js';
-import { appConfigDb, getConnection, sessionsDb } from '@/modules/database/index.js';
+import { appConfigDb, featureDatabase, keepsRecordsInMemory, sessionsDb } from '@/modules/database/index.js';
 import {
   providerAuthService,
   providerCapabilitiesService,
@@ -197,7 +195,6 @@ export type ProviderCapabilitySummary = {
   effortLevels: string[];
 };
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryTasks = new Map<string, DelegatedTaskRecord>();
 let memoryConfig: OrchestratorConfig = { ...DEFAULT_ORCHESTRATOR_CONFIG };
 
@@ -211,7 +208,7 @@ let latestAntigravitySessionId: string | null = null;
 let memoryAntigravityBridgeToken: string | null = null;
 
 function getOrCreateAntigravityBridgeToken(): string {
-  if (shouldUseMemoryOnly()) {
+  if (keepsRecordsInMemory()) {
     if (!memoryAntigravityBridgeToken) {
       memoryAntigravityBridgeToken = `agy-${randomBytes(24).toString('hex')}`;
     }
@@ -238,41 +235,16 @@ function resolveAntigravityMcpConfigPath(): string {
   return path.join(os.homedir(), '.gemini', 'antigravity', 'mcp_config.json');
 }
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) {
-    return null;
+const openDb = featureDatabase('Orchestrator', SCHEMA_SQL, (db) => {
+  const columns = db.prepare('PRAGMA table_info(delegated_tasks)').all() as Array<{ name: string }>;
+  const columnNames = new Set(columns.map((column) => column.name));
+  if (!columnNames.has('connection_id')) {
+    db.exec('ALTER TABLE delegated_tasks ADD COLUMN connection_id TEXT');
   }
-  try {
-    const db = getConnection();
-    if (!db.open) {
-      return null;
-    }
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      const columns = db.prepare('PRAGMA table_info(delegated_tasks)').all() as Array<{ name: string }>;
-      const columnNames = new Set(columns.map((column) => column.name));
-      if (!columnNames.has('connection_id')) {
-        db.exec('ALTER TABLE delegated_tasks ADD COLUMN connection_id TEXT');
-      }
-      if (!columnNames.has('connection_name')) {
-        db.exec('ALTER TABLE delegated_tasks ADD COLUMN connection_name TEXT');
-      }
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
+  if (!columnNames.has('connection_name')) {
+    db.exec('ALTER TABLE delegated_tasks ADD COLUMN connection_name TEXT');
   }
-}
+});
 
 function mapApiAgentToProvider(agent: string): LLMProvider {
   if (agent === 'claude') return 'claude';
@@ -669,7 +641,7 @@ function buildPendingApprovalsForChildren(parentSessionId: string): ChildPending
 
 export const orchestratorService = {
   getConfig(): OrchestratorConfig {
-    if (shouldUseMemoryOnly()) {
+    if (keepsRecordsInMemory()) {
       return { ...memoryConfig };
     }
     try {
@@ -685,7 +657,7 @@ export const orchestratorService = {
 
   updateConfig(patch: Partial<OrchestratorConfig>): OrchestratorConfig {
     const merged = normalizeOrchestratorConfig({ ...this.getConfig(), ...patch });
-    if (shouldUseMemoryOnly()) {
+    if (keepsRecordsInMemory()) {
       memoryConfig = merged;
       return { ...merged };
     }

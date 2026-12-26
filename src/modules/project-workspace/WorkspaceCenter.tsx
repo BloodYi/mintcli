@@ -55,13 +55,13 @@ function preference(key: string, fallback = '') {
 export default function WorkspaceCenter({
   project,
   session,
-  close,
+  onClose: close,
   chat,
   notifications,
 }: {
   project: Project;
   session: ProjectSession | null;
-  close: () => void;
+  onClose: () => void;
   chat: () => void;
   notifications?: () => void;
 }) {

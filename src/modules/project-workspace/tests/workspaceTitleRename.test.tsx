@@ -26,7 +26,8 @@ vi.mock('@/modules/plugins', () => ({
   usePlugins: () => ({ plugins: [] }),
 }));
 
-vi.mock('@/shared/ui', () => ({
+vi.mock('@/shared/ui', async () => ({
+  ActionMenu: (await import('@/shared/ui/ActionMenu')).ActionMenu,
   LLMProviderLogo: () => null,
 }));
 
@@ -188,4 +189,29 @@ test('the title is not editable without a session or off the chat tab', () => {
   fireEvent.doubleClick(titleHeading());
   assert.equal(queryRenameInput(), null);
   assert.equal(onRenameSession.mock.calls.length, 0);
+});
+
+test('the menu behind the title starts the same rename, with the cursor in the field', () => {
+  renderTitle();
+  fireEvent.click(screen.getByRole('button', { name: 'mainContent.sessionActions' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: /重命名/ }));
+
+  assert.equal(renameInput().value, 'Original title');
+  // The menu gives the focus back to its button when it closes, which would end the rename at once.
+  assert.equal(document.activeElement, renameInput());
+  assert.equal(onRenameSession.mock.calls.length, 0);
+});
+
+test('what used to be three icon buttons beside the title is in the menu, by name', () => {
+  renderTitle();
+  assert.equal(screen.getAllByRole('button').length, 1);
+  fireEvent.click(screen.getByRole('button', { name: 'mainContent.sessionActions' }));
+  for (const name of [/自动生成标题/, /切换引擎交接/, /分享访客链接/]) {
+    assert.ok(screen.getByRole('menuitem', { name }));
+  }
+});
+
+test('without a session there is no menu', () => {
+  renderTitle({ selectedSession: null });
+  assert.equal(screen.queryAllByRole('button').length, 0);
 });

@@ -3,80 +3,18 @@ import type { MutableRefObject } from 'react';
 
 import { api } from '@/shared/api';
 import { CHAT_TRANSPORT_RESUMED, SESSION_MESSAGES_PAGE_SIZE } from '@/shared/constants';
-import type { ChatReplayCursor,MarkSessionIdle,SessionActivityMap,Project,ProjectSession,LLMProvider,NormalizedMessage,ChatMessage,DiffCalculator } from '@/shared/types';
+import type { ChatReplayCursor,MarkSessionIdle,SessionActivityMap,Project,ProjectSession,ChatMessage,DiffCalculator } from '@/shared/types';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
 import { createMessageHistoryRefreshCoordinator } from '@/modules/chat/utils/messageHistoryRefreshCoordinator';
 import { createCachedDiffCalculator } from '@/modules/chat/utils/messageTransforms';
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
-import { findExactSearchTargetIndex, findSearchTargetIndex, resolveSearchWindowSize } from '@/modules/chat/utils/searchTargetLocator';
-import { readSelectedProvider } from '@/shared/selectedProvider';
+import { useInitialScrollSettle } from '@/modules/chat/hooks/useInitialScrollSettle';
+import { useSearchTargetJump } from '@/modules/chat/hooks/useSearchTargetJump';
+import { useStoredChatMessages } from '@/modules/chat/hooks/useStoredChatMessages';
+import { findRenderedMessageElement } from '@/modules/chat/utils/searchTargetLocator';
 import type { SearchTarget } from '@/modules/chat/utils/searchTargetLocator';
 
 const INITIAL_VISIBLE_MESSAGES = 100;
-
-/** Messages kept below a search hit so it lands mid-viewport rather than at the edge. */
-const SEARCH_TARGET_CONTEXT_MESSAGES = 20;
-
-/**
- * Widening the window can commit thousands of rows on an old hit, each running
- * the markdown pipeline, so the scroll waits about three seconds for that render
- * — the same budget the previous DOM scan used.
- */
-const SEARCH_SCROLL_RETRIES = 20;
-const SEARCH_SCROLL_RETRY_DELAY_MS = 150;
-
-/**
- * Finds the rendered row for a resolved search target.
- *
- * Only an exact timestamp match counts while retries remain: the widened window
- * may not be committed yet, and accepting the nearest row then would scroll to
- * an arbitrary message and flash the highlight on it — the silent wrong answer
- * this rewrite exists to remove. `allowNearest` is used on the final attempt
- * because a hit on the second or later call of a collapsed tool group has no row
- * of its own; groupConsecutiveTools stamps the group with the run's FIRST
- * timestamp, so the group row is the nearest, not an exact, match.
- */
-function findRenderedMessageElement(
-  container: HTMLElement,
-  timestamp: unknown,
-  allowNearest: boolean,
-): HTMLElement | null {
-  const targetTimestamp = String(timestamp);
-  const targetTime = new Date(targetTimestamp).getTime();
-  const candidates = container.querySelectorAll<HTMLElement>('[data-message-timestamp]');
-
-  let nearest: HTMLElement | null = null;
-  let nearestDistance = Infinity;
-
-  for (const candidate of candidates) {
-    const candidateTimestamp = candidate.getAttribute('data-message-timestamp');
-    if (!candidateTimestamp) {
-      continue;
-    }
-    if (candidateTimestamp === targetTimestamp) {
-      return candidate;
-    }
-
-    if (!allowNearest) {
-      continue;
-    }
-
-    const candidateTime = new Date(candidateTimestamp).getTime();
-    if (!Number.isFinite(candidateTime) || !Number.isFinite(targetTime)) {
-      continue;
-    }
-
-    const distance = Math.abs(candidateTime - targetTime);
-    if (distance < nearestDistance) {
-      nearestDistance = distance;
-      nearest = candidate;
-    }
-  }
-
-  return nearest;
-}
-/** Stable empty list so `chatMessages` keeps its identity while no session is selected. */
-const NO_MESSAGES: NormalizedMessage[] = [];
 
 /**
  * The visible-window size that shows the row at `index` of `total` rows, with
@@ -131,62 +69,6 @@ function captureScrollRestoreState(container: HTMLDivElement): ScrollRestoreStat
 }
 
 /* ------------------------------------------------------------------ */
-/*  Helper: Convert a ChatMessage to a NormalizedMessage for the store */
-/* ------------------------------------------------------------------ */
-
-function chatMessageToNormalized(
-  msg: ChatMessage,
-  sessionId: string,
-  provider: LLMProvider,
-): NormalizedMessage | null {
-  const localId = msg.clientMessageId ?? `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const id = `local_${localId}`;
-  const ts = msg.timestamp instanceof Date
-    ? msg.timestamp.toISOString()
-    : typeof msg.timestamp === 'number'
-      ? new Date(msg.timestamp).toISOString()
-      : String(msg.timestamp);
-  const base = { id, sessionId, timestamp: ts, provider };
-
-  if (msg.isToolUse) {
-    return {
-      ...base,
-      kind: 'tool_use',
-      toolName: msg.toolName,
-      toolInput: msg.toolInput,
-      toolId: msg.toolId || id,
-    } as NormalizedMessage;
-  }
-  if (msg.isThinking) {
-    return { ...base, kind: 'thinking', content: msg.content || '' } as NormalizedMessage;
-  }
-  if (msg.isTaskNotification) {
-    return {
-      ...base,
-      kind: 'task_notification',
-      status: msg.taskNotificationStatus || 'completed',
-      summary: msg.content || '',
-    } as NormalizedMessage;
-  }
-  if (msg.type === 'error') {
-    return { ...base, kind: 'error', content: msg.content || '' } as NormalizedMessage;
-  }
-  return {
-    ...base,
-    kind: 'text',
-    role: msg.type === 'user' ? 'user' : 'assistant',
-    content: msg.content || '',
-    // Keep attachment references on the local echo so the user bubble shows
-    // its files immediately, before the server-backed copy replaces it.
-    images: Array.isArray(msg.images) && msg.images.length > 0 ? msg.images : undefined,
-    files: Array.isArray(msg.files) && msg.files.length > 0 ? msg.files : undefined,
-    // Survives the truncation that follows an edit, which clears every other
-    // live row.
-    replacesAnchorId: msg.replacesAnchorId,
-  } as NormalizedMessage;
-}
-
-/* ------------------------------------------------------------------ */
 /*  Hook                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -225,8 +107,6 @@ export function useChatSessionState({
   // and it is cleared once the row is on screen or the retries run out.
   const [searchTarget, setSearchTarget] = useState<SearchTarget | null>(null);
   const searchScrollActiveRef = useRef(false);
-  // A new hit or navigation cancels a previous full-history lookup.
-  const searchReadRef = useRef<AbortController | null>(null);
   /**
    * The pending step of the search-jump retry chain, so a session change can
    * cancel a jump that belongs to the transcript the user just left.
@@ -382,72 +262,15 @@ export function useChatSessionState({
     refreshCoordinatorRef.current?.request(sessionId, allowNetwork) ?? Promise.resolve()
   ), []);
 
-  /* ---------------------------------------------------------------- */
-  /*  Derive chatMessages from the store                              */
-  /* ---------------------------------------------------------------- */
+  // A message sent before its session has an id; useStoredChatMessages stores it once there is one.
   const [pendingUserMessage, setPendingUserMessage] = useState<ChatMessage | null>(null);
-  const flushedPendingUserMessageRef = useRef<ChatMessage | null>(null);
-
-  // Hidden Chat tabs keep collecting realtime rows without re-rendering the
-  // CSS-hidden tree. Activation itself renders once and reads the latest cache.
-  const activeSessionForStore = isActive ? activeSessionId : null;
-  const prevActiveForStoreRef = useRef<string | null>(null);
-  if (activeSessionForStore !== prevActiveForStoreRef.current) {
-    prevActiveForStoreRef.current = activeSessionForStore;
-    sessionStore.setActiveSession(activeSessionForStore);
-  }
-
-  useEffect(() => {
-    if (!pendingUserMessage) {
-      flushedPendingUserMessageRef.current = null;
-      return;
-    }
-
-    if (!activeSessionId) {
-      return;
-    }
-
-    if (flushedPendingUserMessageRef.current === pendingUserMessage) {
-      return;
-    }
-
-    const prov = readSelectedProvider();
-    const normalized = chatMessageToNormalized(pendingUserMessage, activeSessionId, prov);
-    if (normalized) {
-      sessionStore.appendRealtime(activeSessionId, normalized);
-    }
-
-    flushedPendingUserMessageRef.current = pendingUserMessage;
-    setPendingUserMessage(null);
-  }, [activeSessionId, pendingUserMessage, sessionStore]);
-
-  const storeMessages = activeSessionId ? sessionStore.getMessages(activeSessionId) : NO_MESSAGES;
-
-  const chatMessages = useMemo(() => {
-    const all = normalizedToChatMessages(storeMessages);
-    // Show pending user message when no session data exists yet (new session, pre-backend-response)
-    if (pendingUserMessage && all.length === 0) {
-      return [pendingUserMessage];
-    }
-    return all;
-  }, [storeMessages, pendingUserMessage]);
-
-  /* ---------------------------------------------------------------- */
-  /*  addMessage                                                       */
-  /* ---------------------------------------------------------------- */
-
-  const addMessage = useCallback((msg: ChatMessage) => {
-    if (!activeSessionId) {
-      // No session yet — show as pending until the backend creates one
-      setPendingUserMessage(msg);
-      return;
-    }
-    const prov = readSelectedProvider();
-    const normalized = chatMessageToNormalized(msg, activeSessionId, prov);
-    if (normalized) {
-      sessionStore.appendRealtime(activeSessionId, normalized);
-    }
-  }, [activeSessionId, sessionStore]);
+  const { chatMessages, addMessage } = useStoredChatMessages({
+    isActive,
+    activeSessionId,
+    sessionStore,
+    pendingUserMessage,
+    setPendingUserMessage,
+  });
 
   // Mirrors the state into a ref so the two deferred scroll-to-bottom timers
   // can re-read it at fire time. An effect rather than assignments next to each
@@ -646,74 +469,17 @@ export function useChatSessionState({
     setIsUserScrolledUp(false);
   }, [selectedProject?.projectId, selectedSession?.id]);
 
-  // Initial scroll to bottom — robust to lazy content reflow.
-  // The previous implementation fired one scrollToBottom() at +200ms and
-  // cleared the pending flag. When markdown blocks, code highlighting, or
-  // images finished rendering after that window, scrollHeight grew but
-  // nothing re-anchored the viewport, leaving the chat tab visually
-  // "scrolled way up" with the latest assistant message off-screen.
-  //
-  // This version re-scrolls every animation frame while scrollHeight is
-  // still changing. It used to stop after 3 stable frames, but the transcript
-  // re-renders in bursts (markdown, tool cards, failed images) that can be
-  // ~100ms apart; on phones the second burst landed after the loop had
-  // stopped and left the newest message ~700px below the fold. The anchor is
-  // now held until the height has been stable for INITIAL_SCROLL_SETTLE_MS
-  // (capped at INITIAL_SCROLL_MAX_MS), and any user scroll gesture releases
-  // it at once so it never fights the reader. Cancels cleanly on session
-  // change via the pending flag.
-  useEffect(() => {
-    if (!isActive) return;
-    if (!pendingInitialScrollRef.current || !scrollContainerRef.current || isLoadingSessionMessages) return;
-    // An empty transcript is usually the frame between selecting a session and
-    // its fetch starting (isLoadingSessionMessages is still false here), so
-    // keep the anchor armed for when the rows arrive. Clearing it at this point
-    // meant a freshly opened session never ran the anchor at all.
-    if (chatMessages.length === 0) return;
-    if (searchScrollActiveRef.current) { pendingInitialScrollRef.current = false; return; }
-
-    const INITIAL_SCROLL_SETTLE_MS = 600;
-    const INITIAL_SCROLL_MAX_MS = 4000;
-    const container = scrollContainerRef.current;
-    // Both clocks start at the first frame's timestamp.
-    let startedAt = -1;
-    let lastHeight = -1;
-    let stableSince = 0;
-    let rafId = 0;
-
-    const release = () => {
-      pendingInitialScrollRef.current = false;
-      if (rafId) cancelAnimationFrame(rafId);
-      rafId = 0;
-    };
-    const userGestureEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
-    userGestureEvents.forEach((type) => container.addEventListener(type, release, { passive: true }));
-
-    const tick = (now: number) => {
-      rafId = 0;
-      if (!pendingInitialScrollRef.current || scrollContainerRef.current !== container) return;
-      if (searchScrollActiveRef.current || pendingScrollRestoreRef.current || paginationRef.current) {
-        release();
-        return;
-      }
-      if (startedAt < 0) startedAt = now;
-      container.scrollTop = container.scrollHeight;
-      if (container.scrollHeight !== lastHeight) {
-        lastHeight = container.scrollHeight;
-        stableSince = now;
-      }
-      if (now - stableSince < INITIAL_SCROLL_SETTLE_MS && now - startedAt < INITIAL_SCROLL_MAX_MS) {
-        rafId = requestAnimationFrame(tick);
-      } else {
-        pendingInitialScrollRef.current = false;
-      }
-    };
-    rafId = requestAnimationFrame(tick);
-    return () => {
-      userGestureEvents.forEach((type) => container.removeEventListener(type, release));
-      if (rafId) cancelAnimationFrame(rafId);
-    };
-  }, [activeSessionId, chatMessages.length, isActive, isLoadingSessionMessages]);
+  useInitialScrollSettle({
+    isActive,
+    activeSessionId,
+    messageCount: chatMessages.length,
+    isLoadingSessionMessages,
+    scrollContainerRef,
+    pendingInitialScrollRef,
+    searchScrollActiveRef,
+    pendingScrollRestoreRef,
+    paginationRef,
+  });
 
   const selectedSessionId = selectedSession?.id;
   const projectId = selectedProject?.projectId;
@@ -981,132 +747,29 @@ export function useChatSessionState({
     isProcessing,
   ]);
 
-  useEffect(() => () => {
-    searchReadRef.current?.abort();
-    if (searchScrollTimerRef.current) clearTimeout(searchScrollTimerRef.current);
-  }, [selectedSessionId, projectId]);
-
-  // Search navigation target
-  useEffect(() => {
-    const session = selectedSession as Record<string, unknown> | null;
-    const targetSnippet = session?.__searchTargetSnippet;
-    const targetTimestamp = session?.__searchTargetTimestamp;
-    if (typeof targetSnippet === 'string' && targetSnippet) {
-      searchReadRef.current?.abort();
-      if (searchScrollTimerRef.current) clearTimeout(searchScrollTimerRef.current);
-      searchScrollActiveRef.current = true;
-      setSearchTarget({
-        snippet: targetSnippet,
-        timestamp: typeof targetTimestamp === 'string' ? targetTimestamp : undefined,
-      });
-    }
-  }, [selectedSession]);
-
-  // Scroll to search target
-  useEffect(() => {
-    if (!isActive || !searchTarget || chatMessages.length === 0 || isLoadingSessionMessages) return;
-
-    const target = searchTarget;
-    setSearchTarget(null);
-
-    const scrollToTarget = async () => {
-      let messagesForSearch = chatMessages;
-      let targetIndex = findExactSearchTargetIndex(chatMessages, target);
-      if (targetIndex < 0 && hasMoreMessages && !allMessagesLoadedRef.current && selectedSessionId) {
-        const controller = new AbortController();
-        searchReadRef.current = controller;
-        try {
-          const slot = await sessionStore.fetchFromServer(selectedSessionId, {
-            limit: null,
-            offset: 0,
-            signal: controller.signal,
-            canRequest: () => isActiveRef.current && activeSessionIdRef.current === selectedSessionId,
-          });
-          if (controller.signal.aborted || activeSessionIdRef.current !== selectedSessionId) return;
-          if (!isActiveRef.current) {
-            setSearchTarget(target);
-            return;
-          }
-          if (!slot || slot.status === 'error') {
-            searchScrollActiveRef.current = false;
-            return;
-          }
-          setHasMoreMessages(slot.hasMore);
-          setTotalMessages(slot.total);
-          messagesOffsetRef.current = slot.offset;
-          setAllMessagesLoaded(!slot.hasMore);
-          allMessagesLoadedRef.current = !slot.hasMore;
-          messagesForSearch = normalizedToChatMessages(sessionStore.getMessages(selectedSessionId));
-          targetIndex = findExactSearchTargetIndex(messagesForSearch, target);
-        } catch {
-          if (!controller.signal.aborted) searchScrollActiveRef.current = false;
-          return;
-        } finally {
-          if (searchReadRef.current === controller) searchReadRef.current = null;
-        }
-      }
-      if (targetIndex < 0) targetIndex = findSearchTargetIndex(messagesForSearch, target);
-      if (targetIndex < 0) {
-        // The target is not in the transcript at all. Scrolling somewhere
-        // plausible would claim a hit that does not exist.
-        searchScrollActiveRef.current = false;
-        return;
-      }
-
-      // Widen the window so the target is rendered. `visibleMessages` is a tail
-      // slice, so covering index N means rendering everything after it.
-      const requiredVisibleCount = resolveSearchWindowSize(
-        messagesForSearch.length,
-        targetIndex,
-        SEARCH_TARGET_CONTEXT_MESSAGES,
-      );
-      setVisibleMessageCount((previous) => Math.max(previous, requiredVisibleCount));
-
-      const targetTimestamp = messagesForSearch[targetIndex].timestamp;
-
-      const scrollToRenderedTarget = (retriesLeft: number) => {
-        const container = scrollContainerRef.current;
-        if (!container) return;
-
-        // The target is inside the window by construction, so this only waits
-        // for React to commit the widened list. A target collapsed inside a
-        // tool group resolves to that group, which carries the same timestamp.
-        const targetElement = findRenderedMessageElement(
-          container,
-          targetTimestamp,
-          retriesLeft === 0,
-        );
-
-        if (targetElement) {
-          targetElement.scrollIntoView({ block: 'center', behavior: 'smooth' });
-          targetElement.classList.add('search-highlight-flash');
-          setTimeout(() => targetElement.classList.remove('search-highlight-flash'), 4000);
-          searchScrollTimerRef.current = null;
-          searchScrollActiveRef.current = false;
-          return;
-        }
-
-        if (retriesLeft > 0) {
-          searchScrollTimerRef.current = setTimeout(
-            () => scrollToRenderedTarget(retriesLeft - 1),
-            SEARCH_SCROLL_RETRY_DELAY_MS,
-          );
-          return;
-        }
-
-        searchScrollTimerRef.current = null;
-        searchScrollActiveRef.current = false;
-      };
-
-      searchScrollTimerRef.current = setTimeout(
-        () => scrollToRenderedTarget(SEARCH_SCROLL_RETRIES),
-        0,
-      );
-    };
-
-    scrollToTarget();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatMessages.length, isActive, isLoadingSessionMessages, searchTarget]);
+  useSearchTargetJump({
+    isActive,
+    selectedSession,
+    selectedSessionId,
+    projectId,
+    sessionStore,
+    chatMessages,
+    isLoadingSessionMessages,
+    hasMoreMessages,
+    searchTarget,
+    setSearchTarget,
+    setHasMoreMessages,
+    setTotalMessages,
+    setAllMessagesLoaded,
+    setVisibleMessageCount,
+    isActiveRef,
+    activeSessionIdRef,
+    allMessagesLoadedRef,
+    messagesOffsetRef,
+    scrollContainerRef,
+    searchScrollActiveRef,
+    searchScrollTimerRef,
+  });
 
   // Initial token usage fetch for providers with file-backed usage data.
   useEffect(() => {

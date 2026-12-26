@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, test } from 'vitest';
 
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
@@ -126,6 +126,33 @@ test('streaming thinking auto-opens with Thinking indicator and hides ReplyModel
   );
 
   assert.ok(screen.getByLabelText('回复模型信息'));
+});
+
+test('a thinking block that the reader closes stays closed while more of it is written', () => {
+  const thought = (content: string): ChatMessage => ({
+    type: 'assistant',
+    content,
+    timestamp: '2026-11-21T19:00:00.000Z',
+    isThinking: true,
+    isStreaming: true,
+    modelSourceId: 'asst-1:thinking:1',
+  });
+  const block = (content: string) => (
+    <UiPreferencesProvider>
+      <MessageComponent message={thought(content)} prevMessage={null} createDiff={createDiff} showThinking provider="claude" />
+    </UiPreferencesProvider>
+  );
+
+  const view = render(block('Planning'));
+  const trigger = screen.getByRole('button', { name: /Thinking/ });
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+
+  fireEvent.click(trigger);
+  view.rerender(block('Planning tool calls'));
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(screen.queryByText('Planning tool calls'), null);
+  fireEvent.click(trigger);
+  assert.ok(screen.getByText('Planning tool calls'));
 });
 
 test('ToolGroupContainer displays a live Running badge when any grouped tool is in progress', () => {

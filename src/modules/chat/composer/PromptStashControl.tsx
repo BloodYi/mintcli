@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bookmark, BookmarkPlus, CornerDownLeft, Trash2 } from 'lucide-react';
 
+import { ComposerMoreContext } from '@/modules/chat/context/ComposerMoreContext';
 import {
   deletePromptStashEntry,
   popPromptStashEntry,
@@ -40,10 +42,13 @@ export default function PromptStashControl({
 }: PromptStashControlProps) {
   const entries = usePromptStashEntries();
   const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const { t } = useTranslation('chat');
+  const more = useContext(ComposerMoreContext);
+  const ownRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [anchor, setAnchor] = useState<PopoverAnchor | null>(null);
 
+  const triggerRef = more ?? ownRef;
   const updateAnchor = useCallback(() => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -54,7 +59,7 @@ export default function PromptStashControl({
     const bottom = Math.max(VIEWPORT_MARGIN, viewportHeight - rect.top + POPOVER_GAP);
     const maxHeight = Math.max(160, rect.top - POPOVER_GAP - VIEWPORT_MARGIN);
     setAnchor({ left, bottom, width, maxHeight });
-  }, []);
+  }, [triggerRef]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -88,7 +93,7 @@ export default function PromptStashControl({
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown, { capture: true });
     };
-  }, [open]);
+  }, [open, triggerRef]);
 
   const hasDraft = Boolean(currentInput.trim());
   if (!hasDraft && entries.length === 0) {
@@ -129,27 +134,27 @@ export default function PromptStashControl({
           type="button"
           onClick={handleStashCurrent}
           title="暂存当前草稿到草稿栈 (Alt+Shift+S)"
-          aria-label="暂存草稿"
+          aria-label={t('composer.stash', { defaultValue: '暂存草稿' })}
           className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
-          <BookmarkPlus className="h-4 w-4" />
+          <BookmarkPlus className="h-4 w-4" />{more && t('composer.stash', { defaultValue: '暂存草稿' })}
         </button>
       )}
 
       {entries.length > 0 && (
         <button
-          ref={triggerRef}
+          ref={ownRef}
           type="button"
           onClick={() => {
             updateAnchor();
             setOpen((prev) => !prev);
           }}
           title={`查看已暂存的草稿 (${entries.length})`}
-          aria-label={`草稿栈 (${entries.length})`}
+          aria-label={`${t('composer.stack', { defaultValue: '草稿栈' })} (${entries.length})`}
           aria-expanded={open}
           className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
-          <Bookmark className="h-3.5 w-3.5 text-primary" />
+          <Bookmark className="h-3.5 w-3.5 text-primary" />{more && t('composer.stack', { defaultValue: '草稿栈' })}
           <span className="tabular-nums">{entries.length}</span>
         </button>
       )}

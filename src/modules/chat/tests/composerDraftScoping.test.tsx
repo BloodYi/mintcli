@@ -37,8 +37,9 @@ vi.mock('@/shared/api', () => {
         preferences: () => okJson({ success: true, preferences: {} }),
         savePreferences: () => okJson({ success: true, preferences: {} }),
       },
-      commands: { list: () => okJson({ success: true, commands: [] }) },
-      files: { search: () => okJson({ success: true, files: [] }) },
+      commands: { list: () => okJson({ builtIn: [], custom: [] }) },
+      providers: { skills: () => okJson({ data: { skills: [] } }) },
+      getFiles: () => okJson([]),
     },
   };
 });

@@ -17,7 +17,7 @@ systemctl daemon-reload
 for unit in mintcli.slice mintcli.service mintcli-antigravity.service mintcli-cli-autoupdate.service; do
     group=$(systemctl show "$unit" -p ControlGroup --value 2>/dev/null || :)
     case "$group" in /mintcli.slice|/mintcli.slice/*) ;; *) continue ;; esac
-    for property in MemoryMax:memory.max MemoryHigh:memory.high MemorySwapMax:memory.swap.max; do
+    for property in MemoryMin:memory.min MemoryMax:memory.max MemoryHigh:memory.high MemorySwapMax:memory.swap.max; do
         file=/sys/fs/cgroup$group/${property#*:}
         [ -f "$file" ] || continue
         value=$(systemctl show "$unit" -p "${property%:*}" --value)

@@ -7,7 +7,13 @@ import { claudeAccounts, formatClaudeSubscriptionTier, normalizeClaudeResetStatu
 
 test('Claude profiles isolate authorization, share native history and bind identity for an entire turn', async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-accounts-'));
-  const original = { HOME: process.env.HOME, CLAUDE_ACCOUNTS_ROOT: process.env.CLAUDE_ACCOUNTS_ROOT, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY };
+  // Account B has no quota snapshot. Keep its refresh offline so the native
+  // CLI cannot keep writing into this fixture while teardown removes it.
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('{}', { status: 429 });
+  const original = { CLAUDE_CLI_PATH: process.env.CLAUDE_CLI_PATH, MINTCLI_EGRESS_ROOT: process.env.MINTCLI_EGRESS_ROOT, HOME: process.env.HOME, CLAUDE_ACCOUNTS_ROOT: process.env.CLAUDE_ACCOUNTS_ROOT, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY };
+  process.env.CLAUDE_CLI_PATH = '/bin/false';
+  process.env.MINTCLI_EGRESS_ROOT = path.join(temp, 'egress');
   process.env.HOME = temp; process.env.CLAUDE_ACCOUNTS_ROOT = path.join(temp, 'store'); process.env.ANTHROPIC_API_KEY = 'must-not-override-native-account';
   try {
     const a = claudeAccounts.save({ name: 'A', credentials: JSON.stringify({ claudeAiOauth: { accessToken: 'fixture-private-a' } }) });
@@ -29,6 +35,7 @@ test('Claude profiles isolate authorization, share native history and bind ident
     assert.throws(() => claudeAccounts.resolve('../escape'));
     assert.throws(() => claudeAccounts.save({ name: 'bad', credentials: '{}' }));
   } finally {
+    globalThis.fetch = originalFetch;
     for (const [key, value] of Object.entries(original)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     fs.rmSync(temp, { recursive: true, force: true });
   }

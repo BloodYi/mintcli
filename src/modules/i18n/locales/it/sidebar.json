@@ -125,7 +125,7 @@
     "deleteSessionsPartialFailure_other": "Impossibile eliminare {{count}} sessioni su {{total}}. Riprova."
   },
   "version": {
-    "updateAvailable": "Nuove modifiche su main",
+    "updateAvailable": "Aggiornamento disponibile",
     "restartRequired": "Aggiornamento installato — riavvia il server per applicarlo"
   },
   "search": {

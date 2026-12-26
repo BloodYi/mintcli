@@ -13,9 +13,6 @@
  */
 
 import crypto from 'crypto';
-import { promises as fs } from 'fs';
-import os from 'os';
-import path from 'path';
 import { setTimeout as delay } from 'timers/promises';
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
@@ -30,6 +27,8 @@ import {
   CLAUDE_PREDEFINED_MODELS,
   CLAUDE_ULTRACODE_EFFORT
 } from '@/modules/providers/list/claude/claude-models.provider.js';
+import { ClaudeLiveText } from '@/modules/providers/list/claude/claude-live-text.js';
+import { resolveClaudeMcpServers } from '@/modules/providers/list/claude/claude-mcp-servers.js';
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import {
   createNotificationEvent,
@@ -43,7 +42,7 @@ import {
   getReportedClaudeContextWindow,
   rememberClaudeContextWindow
 } from '@/modules/providers/services/provider-token-usage.service.js';
-import { createCompleteMessage, createNormalizedMessage } from '@/shared/utils.js';
+import { createCompleteMessage, createNormalizedMessage, readObjectRecord } from '@/shared/utils.js';
 import type {
   AnyRecord,
   BackgroundTaskSummary,
@@ -1003,7 +1002,13 @@ export function createBackgroundWorkTracker() {
  * @param {string} cwd - Project working directory attachment paths resolve against
  * @returns {Promise<Array<Object>>} SDKUserMessage records for the turn
  */
-async function buildPromptMessages(command: string, images: unknown, files: unknown, cwd: string) {
+async function buildPromptMessages(
+  command: string,
+  images: unknown,
+  files: unknown,
+  cwd: string,
+  nativeSessionId?: string | null,
+) {
   const promptWithFiles = appendFilesInputTag(command, files);
   const content = normalizeImageDescriptors(images).length === 0
     ? promptWithFiles
@@ -1012,6 +1017,7 @@ async function buildPromptMessages(command: string, images: unknown, files: unkn
   return [{
     type: 'user',
     uuid: createRequestId(),
+    ...(nativeSessionId ? { session_id: nativeSessionId } : {}),
     message: {
       role: 'user',
       content
@@ -1080,65 +1086,6 @@ function createHeldPromptStream(messages: unknown[]) {
   })();
 
   return { stream, push, release };
-}
-
-/**
- * Loads MCP server configurations from ~/.claude.json
- * @param {string} cwd - Current working directory for project-specific configs
- * @returns {Object|null} MCP servers object or null if none found
- */
-export async function loadMcpConfig(cwd: string | undefined): Promise<AnyRecord | null> {
-  try {
-    const claudeConfigPath = path.join(os.homedir(), '.claude.json');
-
-    // Check if config file exists
-    try {
-      await fs.access(claudeConfigPath);
-    } catch (error) {
-      // File doesn't exist, return null
-      // No config file
-      return null;
-    }
-
-    // Read and parse config file
-    let claudeConfig;
-    try {
-      const configContent = await fs.readFile(claudeConfigPath, 'utf8');
-      claudeConfig = JSON.parse(configContent);
-    } catch (error) {
-      console.error('Failed to parse ~/.claude.json:', (error as Error).message);
-      return null;
-    }
-
-    // Extract MCP servers (merge global and project-specific)
-    let mcpServers: AnyRecord = {};
-
-    // Add global MCP servers
-    if (claudeConfig.mcpServers && typeof claudeConfig.mcpServers === 'object') {
-      mcpServers = { ...claudeConfig.mcpServers };
-      // Global MCP servers loaded
-    }
-
-    // Add/override with local-scope servers. The MCP settings page and the CLI keep them under
-    // `projects[<path>]`; `claudeProjects` is only read for configs written by older builds.
-    if (cwd) {
-      for (const table of [claudeConfig.claudeProjects, claudeConfig.projects]) {
-        const projectConfig = table && typeof table === 'object' ? table[cwd] : null;
-        if (projectConfig && projectConfig.mcpServers && typeof projectConfig.mcpServers === 'object') {
-          mcpServers = { ...mcpServers, ...projectConfig.mcpServers };
-        }
-      }
-    }
-
-    // Return null if no servers found
-    if (Object.keys(mcpServers).length === 0) {
-      return null;
-    }
-    return mcpServers;
-  } catch (error) {
-    console.error('Error loading MCP config:', (error as Error).message);
-    return null;
-  }
 }
 
 /**
@@ -1269,26 +1216,16 @@ async function queryClaudeSDK(
       options.permissionMode === 'bypassPermissions'
       || (Boolean(options.toolsSettings?.skipPermissions) && options.permissionMode !== 'plan')
     );
+    // Changes what the CLI reports, not what it asks the model.
+    sdkOptions.includePartialMessages = ws.acceptsPartialRows === true;
+
     sdkOptions.stderr = (chunk: string) => {
       stderrTail = (stderrTail + chunk).slice(-2000);
     };
 
-    const mcpServers = await loadMcpConfig(options.cwd);
-    const extraMcpServers =
-      options.extraMcpServers && typeof options.extraMcpServers === 'object'
-        ? (options.extraMcpServers as AnyRecord)
-        : null;
-    if (mcpServers || extraMcpServers) {
-      const baseMcpServers = mcpServers ? { ...mcpServers } : {};
-      // Avoid exposing duplicate browser MCP entries when the session-scoped mintcli-browser is injected.
-      if (extraMcpServers && 'mintcli-browser' in extraMcpServers) {
-        delete baseMcpServers['cloudcli-browser'];
-        delete baseMcpServers['cloudcli-browser-use'];
-      }
-      sdkOptions.mcpServers = {
-        ...baseMcpServers,
-        ...(extraMcpServers ?? {}),
-      };
+    const mcpServers = await resolveClaudeMcpServers(options.cwd, readObjectRecord(options.extraMcpServers));
+    if (mcpServers) {
+      sdkOptions.mcpServers = mcpServers;
     }
 
     // Every turn uses streaming input so stdin stays open past the turn's
@@ -1449,6 +1386,7 @@ async function queryClaudeSDK(
         nextOptions.images,
         nextOptions.files,
         nextOptions.cwd ?? options.cwd,
+        capturedSessionId || providerSessionId,
       );
       if (injectedMessages.length === 0) {
         return false;
@@ -1502,6 +1440,7 @@ async function queryClaudeSDK(
 
     // Process streaming messages
     console.log('Starting async generator loop for session:', capturedSessionId || 'NEW');
+    const liveText = new ClaudeLiveText();
     for await (const rawMessage of queryInstance) {
       const message = rawMessage as AnyRecord;
       // Capture session ID from first message
@@ -1535,12 +1474,21 @@ async function queryClaudeSDK(
         continue;
       }
 
+      const sid = capturedSessionId || sessionId || null;
+      if (message.type === 'stream_event') {
+        const unfinished = liveText.read(message);
+        if (unfinished) {
+          ws.send({ ...unfinished, sessionId: sid });
+        }
+        continue;
+      }
+
       // Transform and normalize message via adapter
       const transformedMessage = transformMessage(message);
-      const sid = capturedSessionId || sessionId || null;
 
       // Use adapter to normalize SDK events into NormalizedMessage[]
       const normalized = context.normalizeMessage(transformedMessage, sid);
+      liveText.complete(message, normalized);
       for (const msg of normalized) {
         // Preserve parentToolUseId from SDK wrapper for subagent tool grouping
         if (transformedMessage.parentToolUseId && !msg.parentToolUseId) {
@@ -1627,7 +1575,7 @@ async function queryClaudeSDK(
         // A follow-up injected mid-text has not been replayed yet when the
         // current turn's `result` lands. Keep stdin open and defer the
         // terminal `complete` until the CLI processes the injected turn.
-        if (!abortPending && pendingInjectedUuids.size > 0) {
+        if (!abortPending && !message.is_error && pendingInjectedUuids.size > 0) {
           assistantBudgetSent = false;
           continue;
         }

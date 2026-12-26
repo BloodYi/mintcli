@@ -41,13 +41,15 @@ type ActionMenuProps = {
   disabled?: boolean;
   iconOnly?: boolean;
   portal?: boolean;
+  /** Scrolls a portaled menu beyond this height, which is also what decides whether it opens above or below. */
+  maxHeight?: number;
   header?: React.ReactNode;
   /** Replaces the trigger's icon and label (the chevron stays), for triggers that need a logo or badge. */
   triggerContent?: React.ReactNode;
   onOpenChange?: (open: boolean) => void;
 };
 
-/** Used by the mcp and sidebar modules for "…" overflow menus, chat for export, agent-connections for the desktop account switcher and project-workspace for the plugins menu. */
+/** Used by the mcp and sidebar modules for "…" overflow menus, by chat for export, and by project-workspace for the session, tools and project menus. */
 export function ActionMenu({
   label,
   items,
@@ -62,6 +64,7 @@ export function ActionMenu({
   disabled,
   iconOnly = false,
   portal = false,
+  maxHeight,
   header,
   triggerContent,
   onOpenChange,
@@ -182,8 +185,9 @@ export function ActionMenu({
     if (portal && triggerRef.current) {
       const rect = triggerRef.current.getBoundingClientRect();
       const menuWidth = 260;
-      const estimatedHeight = (header ? 52 : 0)
+      const listHeight = (header ? 52 : 0)
         + items.reduce((height, item) => height + (item.description ? 58 : 40) + (item.showDividerBefore ? 9 : 0) + (item.section ? 26 : 0), 12);
+      const estimatedHeight = Math.min(listHeight, maxHeight ?? listHeight);
       setPortalPosition({
         top: rect.bottom + 6 + estimatedHeight <= window.innerHeight - 8
           ? rect.bottom + 6
@@ -208,9 +212,10 @@ export function ActionMenu({
         'min-w-[220px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg',
         'animate-in fade-in-0 zoom-in-95',
         !portal && (align === 'right' ? 'right-0' : 'left-0'),
+        maxHeight && 'overflow-y-auto',
         menuClassName,
       )}
-      style={portal && portalPosition ? portalPosition : undefined}
+      style={portal && portalPosition ? { ...portalPosition, maxHeight } : undefined}
     >
       {header}
       {items.map((item) => {

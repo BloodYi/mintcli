@@ -48,7 +48,7 @@ type ProviderCapabilities = {
  * The capability matrix mirrors what each runtime actually implements today:
  * - permission modes match the option sets accepted by each CLI/SDK.
  * - only the Claude SDK integration surfaces interactive permission requests.
- * - Cursor has no token usage endpoint support (its store.db has no usage rows).
+ * - Cursor reports token usage from live stream-json captures and store.db context metadata.
  */
 const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
   antigravity: { provider: 'antigravity', permissionModes: ['default'], defaultPermissionMode: 'default', supportsImages: true, supportsFiles: true, supportsAbort: true, supportsPermissionRequests: false, supportsTokenUsage: false, supportsEffort: false, effortLevels: [], supportsMessageEditing: false, supportsSessionForking: false },
@@ -76,7 +76,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     supportsFiles: true,
     supportsAbort: true,
     supportsPermissionRequests: false,
-    supportsTokenUsage: false,
+    supportsTokenUsage: true,
     supportsEffort: false,
     effortLevels: [],
     supportsMessageEditing: false,

@@ -267,3 +267,45 @@ test('PRD endpoints reject path traversal and CLI option injection inputs', asyn
   }
 });
 
+
+test('every PRD template that is offered can be applied', async () => {
+  const written: string[] = [];
+  const router = createTaskmasterRouter({
+    fileSystem: { constants: { F_OK: 0, R_OK: 4 } } as typeof import('node:fs'),
+    fileSystemPromises: {
+      mkdir: async () => undefined,
+      writeFile: async (_filePath: string, content: string) => {
+        written.push(content);
+      },
+    } as unknown as typeof import('node:fs/promises'),
+    spawnProcess: (() => {
+      throw new Error('spawn must not be called for templates');
+    }) as unknown as Parameters<typeof createTaskmasterRouter>[0]['spawnProcess'],
+    resolveProjectPathById: () => '/workspace/project',
+    taskmasterService: {
+      detectMcpServer: async () => ({ hasMCPServer: false, reason: 'Not configured', hasConfig: false }),
+    },
+  });
+  const server = express().use(express.json()).use(router).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  try {
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const { templates } = await (await fetch(`${baseUrl}/prd-templates`)).json() as {
+      templates: Array<{ id: string; content: string }>;
+    };
+    assert.ok(templates.length > 1);
+
+    for (const template of templates) {
+      const response = await fetch(`${baseUrl}/apply-template/project-1`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ templateId: template.id, customizations: { 'Your Name': 'Ada' } }),
+      });
+      assert.equal(response.status, 200, template.id);
+      assert.equal(written.pop(), template.content.replaceAll('[Your Name]', 'Ada'));
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

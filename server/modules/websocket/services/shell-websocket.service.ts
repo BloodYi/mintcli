@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import pty, { type IPty } from 'node-pty';
+import type { IPty } from 'node-pty';
 import { WebSocket, type RawData } from 'ws';
 
+import { spawnTerminal } from '@/shared/terminal.js';
 import { getAppDataDir, parseIncomingJsonObject, stripAnsiSequences } from '@/shared/utils.js';
 import { claudeAccounts } from '@/modules/claude-accounts/index.js';
 
@@ -120,7 +121,7 @@ type ShellWebSocketDependencies = {
     sessionId: string,
     provider: string,
   ) => string | null | undefined;
-  spawnPty?: typeof pty.spawn;
+  spawnPty?: typeof spawnTerminal;
   /** Environment of the selected Claude account (profile directory and egress route). */
   claudeAccountEnv?: () => Record<string, string> | null;
 };
@@ -663,7 +664,7 @@ export function handleShellConnection(
         const termRows = readNumber(data.rows, 24);
         const prioritizedPath = prioritizeUserNpmGlobalBin(process.env);
 
-        shellProcess = (dependencies.spawnPty ?? pty.spawn)(shell, shellArgs, {
+        shellProcess = (dependencies.spawnPty ?? spawnTerminal)(shell, shellArgs, {
           name: 'xterm-256color',
           cols: termCols,
           rows: termRows,

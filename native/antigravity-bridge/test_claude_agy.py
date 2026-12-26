@@ -12,6 +12,19 @@ from unittest.mock import AsyncMock, patch
 
 import agy_metadata
 import app
+import account_store
+import agy_homes
+import agy_models
+import agy_stream
+import bridge_settings as settings
+import bridge_state as state
+import chat_prompts
+import chat_request
+import conversation_store
+import file_access
+import message_history
+import route_evidence
+import turn_setup
 import claude_agy
 import detached_chat
 
@@ -64,34 +77,34 @@ def _write_fake_acp_db(
 
 class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
     def test_claude_agy_prompt_omits_no_tool_default_system(self):
-        req = app.ChatRequest(
-            messages=[app.Message(role="user", content="检查当前目录的文件")],
+        req = chat_request.ChatRequest(
+            messages=[chat_request.Message(role="user", content="检查当前目录的文件")],
             use_claude_agy=True,
         )
-        claude_prompt = app._prompt_with_saved_history(req, [], claude_agy=True)
+        claude_prompt = chat_prompts.prompt_with_saved_history(req, [], claude_agy=True)
         self.assertEqual(claude_prompt, "检查当前目录的文件")
         self.assertNotIn("Do not use tools", claude_prompt)
         self.assertNotIn("Output only your reply", claude_prompt)
 
-        acp_prompt = app._prompt_with_saved_history(req, [], claude_agy=False, agent_acp=True)
+        acp_prompt = chat_prompts.prompt_with_saved_history(req, [], claude_agy=False, agent_acp=True)
         self.assertEqual(acp_prompt, "检查当前目录的文件")
         self.assertNotIn("Do not use tools", acp_prompt)
         self.assertNotIn("Output only your reply", acp_prompt)
 
-        legacy_prompt = app._prompt_with_saved_history(req, [], claude_agy=False, agent_acp=False)
+        legacy_prompt = chat_prompts.prompt_with_saved_history(req, [], claude_agy=False, agent_acp=False)
         self.assertNotIn("Do not use tools", legacy_prompt)
-        self.assertIn(app.DIRECT_EXECUTION_INSTRUCTION, legacy_prompt)
+        self.assertIn(chat_prompts.DIRECT_EXECUTION_INSTRUCTION, legacy_prompt)
 
     def test_claude_agy_system_append_keeps_download_instruction_and_custom_system(self):
-        default_append = app._claude_agy_system_append(None)
-        self.assertIn(app.DIRECT_EXECUTION_INSTRUCTION, default_append)
-        self.assertIn(app.DOWNLOAD_LINK_INSTRUCTION, default_append)
+        default_append = chat_prompts.claude_agy_system_append(None)
+        self.assertIn(chat_prompts.DIRECT_EXECUTION_INSTRUCTION, default_append)
+        self.assertIn(chat_prompts.DOWNLOAD_LINK_INSTRUCTION, default_append)
         self.assertNotIn("Do not use tools", default_append)
 
-        custom_append = app._claude_agy_system_append("Always reply in Chinese.")
+        custom_append = chat_prompts.claude_agy_system_append("Always reply in Chinese.")
         self.assertIn("Always reply in Chinese.", custom_append)
-        self.assertIn(app.DIRECT_EXECUTION_INSTRUCTION, custom_append)
-        self.assertIn(app.DOWNLOAD_LINK_INSTRUCTION, custom_append)
+        self.assertIn(chat_prompts.DIRECT_EXECUTION_INSTRUCTION, custom_append)
+        self.assertIn(chat_prompts.DOWNLOAD_LINK_INSTRUCTION, custom_append)
 
     def test_history_truncates_oversized_latest_message_instead_of_dropping_all(self):
         huge = "头部标记-" + ("中文内容" * 10000) + "-尾部标记"
@@ -100,7 +113,7 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
             {"role": "user", "content": "早期消息", "status": "complete"},
             {"role": "assistant", "content": huge, "status": "complete"},
         ]
-        recent = app._recent_saved_messages(history)
+        recent = chat_prompts._recent_saved_messages(history)
         self.assertEqual(len(recent), 1)
         self.assertLessEqual(len(recent[0].content.encode("utf-8")), 48 * 1024)
         self.assertIn("头部标记-", recent[0].content)
@@ -109,9 +122,9 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
 
         # Truncating inside a fenced code block repairs unclosed ``` fences on both sides
         fenced_huge = "前文说明\n```typescript\n" + ("const x = 1;\n" * 5000) + "```\n后文结论"
-        truncated_fenced = app._truncate_utf8_head_tail(fenced_huge, 4096)
+        truncated_fenced = chat_prompts._truncate_utf8_head_tail(fenced_huge, 4096)
         self.assertLessEqual(len(truncated_fenced.encode("utf-8")), 4096)
-        self.assertIsNone(app._scan_unclosed_fence(truncated_fenced))
+        self.assertIsNone(chat_prompts._scan_unclosed_fence(truncated_fenced))
         self.assertTrue(truncated_fenced.endswith("后文结论"))
 
     def test_claude_agy_history_includes_compact_prior_tool_summary_and_segment_reset(self):
@@ -132,8 +145,8 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
                 ],
             },
         ]
-        req = app.ChatRequest(messages=[app.Message(role="user", content="继续测试")], use_claude_agy=True)
-        rendered = app._prompt_with_saved_history(req, history, claude_agy=True)
+        req = chat_request.ChatRequest(messages=[chat_request.Message(role="user", content="继续测试")], use_claude_agy=True)
+        rendered = chat_prompts.prompt_with_saved_history(req, history, claude_agy=True)
         self.assertIn("[Prior tool actions: Read: app.py; apply_edits(a.ts, b.ts)]", rendered)
 
         # WebTurn segment_reset clears leaked partial text after the last tool while keeping earlier text
@@ -165,7 +178,7 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
             {"role": "assistant", "content": "失败回复", "status": "error"},
             {"role": "assistant", "content": "中断回复", "status": "stopped"},
         ]
-        recent = app._recent_saved_messages(history)
+        recent = chat_prompts._recent_saved_messages(history)
         self.assertEqual(len(recent), 2)
         self.assertIn("附带图片: screen.png", recent[0].content)
         self.assertIn("/tmp/screen.png", recent[0].content)
@@ -178,7 +191,7 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
             {"role": "assistant", "status": "error", "routeInfo": {"native_conversation_id": "native-bad"}},
             {"role": "assistant", "status": "stopped", "routeInfo": {"native_conversation_id": "native-stop"}},
         ]
-        replay_native, native_id = app._resolve_conversation_route("native-orig", saved)
+        replay_native, native_id = turn_setup.resolve_conversation_route("native-orig", saved)
         self.assertTrue(replay_native)
         self.assertEqual(native_id, "native-orig")
 
@@ -186,19 +199,19 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
             {"role": "assistant", "status": "complete", "routeInfo": {"native_conversation_id": "native-2"}},
             {"role": "assistant", "status": "error", "routeInfo": {"transport": "claude_agy"}},
         ]
-        replay_native, native_id = app._resolve_conversation_route("mintcli-claude-abc", saved_native_then_failed_claude)
+        replay_native, native_id = turn_setup.resolve_conversation_route("mintcli-claude-abc", saved_native_then_failed_claude)
         self.assertFalse(replay_native)
         self.assertEqual(native_id, "native-2")
 
-        replay_native, native_id = app._resolve_conversation_route("mintcli-claude-abc", [])
+        replay_native, native_id = turn_setup.resolve_conversation_route("mintcli-claude-abc", [])
         self.assertTrue(replay_native)
         self.assertEqual(native_id, "mintcli-claude-abc")
 
     async def test_default_claude_agy_model_uses_discovered_models(self):
-        with patch.object(app, "_models_cache", None), patch.object(
-            app, "models", AsyncMock(return_value={"models": [{"id": "gemini-4-neon-high", "name": "Gemini 4"}]})
+        with patch.object(agy_models, "models_cache", None), patch.object(
+            account_store, "available_models", AsyncMock(return_value={"models": [{"id": "gemini-4-neon-high", "name": "Gemini 4"}]})
         ):
-            self.assertEqual(await app._default_claude_agy_model(), "gemini-4-neon-high")
+            self.assertEqual(await turn_setup.default_claude_agy_model(), "gemini-4-neon-high")
 
     def test_detached_chat_records_claude_sdk_cache_token_metrics(self):
         with tempfile.TemporaryDirectory(prefix="mintcli-detached-test-") as tmp:
@@ -234,9 +247,9 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
                 response_model="gemini-4-neon",
                 response_model_full="gemini-4-neon-001",
             )
-            route = app._new_route_info("req-1", "gemini-4-neon-high")
+            route = route_evidence.new_route_info("req-1", "gemini-4-neon-high")
             route["transport"] = "claude_agy"
-            app._apply_claude_agy_trace(
+            route_evidence.apply_claude_agy_trace(
                 route,
                 str(home),
                 {
@@ -264,7 +277,7 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
             messages_dir = home / "messages"
             messages_dir.mkdir()
             cid = "mintcli-claude-backfilltest"
-            saved_route = app._new_route_info("req-2", "gemini-4-neon-high")
+            saved_route = route_evidence.new_route_info("req-2", "gemini-4-neon-high")
             saved_route["transport"] = "claude_agy"
             saved_route["acp_session_ids"] = [acp_sid]
             (messages_dir / f"{cid}.json").write_text(
@@ -274,8 +287,8 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
                 ]),
                 encoding="utf-8",
             )
-            with patch.object(app, "MESSAGES_DIR", messages_dir), patch.object(app, "HOME", str(home)):
-                history = app.read_message_history(cid)
+            with patch.object(settings, "MESSAGES_DIR", messages_dir), patch.object(settings, "HOME", str(home)):
+                history = message_history.read_message_history(cid)
             self.assertEqual(history[1]["routeInfo"]["returned_models"], ["gemini-4-neon"])
             self.assertEqual(history[1]["routeInfo"]["returned_model_fulls"], ["gemini-4-neon-001"])
             self.assertEqual(history[1]["routeInfo"]["status"], "available")
@@ -312,17 +325,17 @@ class ClaudeAgyPromptAndRouteTests(unittest.IsolatedAsyncioTestCase):
                 }
 
             manager = detached_chat.TurnManager(messages_dir, app.logger)
-            req = app.ChatRequest(
-                messages=[app.Message(role="user", content="test")],
+            req = chat_request.ChatRequest(
+                messages=[chat_request.Message(role="user", content="test")],
                 model="gemini-4-neon-high",
                 use_claude_agy=True,
                 turn_id="a" * 32,
             )
-            with patch.object(app, "web_turns", manager), \
-                 patch.object(app, "MESSAGES_DIR", messages_dir), \
-                 patch.object(app, "HOME", str(home)), \
-                 patch.object(app, "AGY_PERSIST_CONVERSATIONS", False), \
-                 patch.object(app, "_agy_environment", return_value={"HOME": str(home)}), \
+            with patch.object(state, "web_turns", manager), \
+                 patch.object(settings, "MESSAGES_DIR", messages_dir), \
+                 patch.object(settings, "HOME", str(home)), \
+                 patch.object(settings, "AGY_PERSIST_CONVERSATIONS", False), \
+                 patch.object(agy_homes, "agy_environment", return_value={"HOME": str(home)}), \
                  patch.object(app, "stream_claude_agy", side_effect=fake_stream):
                 response = await app.chat(req)
                 chunks = []
@@ -397,15 +410,16 @@ class ClaudeAgySubprocessTests(unittest.IsolatedAsyncioTestCase):
             return events
 
     async def test_scoped_worker_inherits_shared_memory_budget(self):
-        with patch.dict(os.environ, {"MINTCLI_CLAUDE_WORKER_SCOPE": "1"}), patch.object(
-            asyncio, "create_subprocess_exec", side_effect=OSError("test launch")
-        ) as launch:
-            with self.assertRaisesRegex(OSError, "test launch"):
-                await self._run_stream()
-        argv = launch.call_args_list[0].args
-        self.assertIn("--slice=mintcli.slice", argv)
-        self.assertIn("--property=OOMPolicy=kill", argv)
-        self.assertFalse(any("Memory" in arg for arg in argv))
+        for limit, expected in (("", []), ("10240M", ["--property=MemoryMax=10240M"])):
+            with self.subTest(limit=limit), patch.dict(
+                os.environ, {"MINTCLI_CLAUDE_WORKER_SCOPE": "1", "MINTCLI_TASK_MEMORY_MAX": limit}
+            ), patch.object(asyncio, "create_subprocess_exec", side_effect=OSError("test launch")) as launch:
+                with self.assertRaisesRegex(OSError, "test launch"):
+                    await self._run_stream()
+                argv = launch.call_args_list[0].args
+                self.assertIn("--slice=mintcli.slice", argv)
+                self.assertIn("--property=OOMPolicy=kill", argv)
+                self.assertEqual([arg for arg in argv if "Memory" in arg], expected)
 
     async def test_neon_declares_its_context_window_to_claude(self):
         self._write_mocks(
@@ -751,8 +765,8 @@ export async function* query({ prompt, options }) {
         messages_dir.mkdir()
         manager = detached_chat.TurnManager(messages_dir, app.logger)
         turn_id = "d" * 32
-        req = app.ChatRequest(
-            messages=[app.Message(role="user", content="first task")],
+        req = chat_request.ChatRequest(
+            messages=[chat_request.Message(role="user", content="first task")],
             model="gemini-4-neon-xhigh",
             use_claude_agy=True,
             cwd=str(self.root),
@@ -769,12 +783,12 @@ export async function* query({ prompt, options }) {
             "MINTCLI_MAGPIE_AGY": str(self.plugin_dir),
             "MINTCLI_CLAUDE_PATH": "/bin/true",
         }), patch.object(claude_agy, "_worker_environment", side_effect=wrapped_worker_env), \
-             patch.object(app, "MESSAGES_DIR", messages_dir), \
-             patch.object(app, "SCRATCH", self.scratch), \
-             patch.object(app, "web_turns", manager), \
-             patch.object(app, "AGY_PERSIST_CONVERSATIONS", False), \
-             patch.object(app, "_within_allowed", return_value=str(self.root)), \
-             patch.object(app, "_agy_environment", return_value=dict(os.environ)):
+             patch.object(settings, "MESSAGES_DIR", messages_dir), \
+             patch.object(settings, "SCRATCH", self.scratch), \
+             patch.object(state, "web_turns", manager), \
+             patch.object(settings, "AGY_PERSIST_CONVERSATIONS", False), \
+             patch.object(file_access, "within_allowed", return_value=str(self.root)), \
+             patch.object(agy_homes, "agy_environment", return_value=dict(os.environ)):
             resp = await app.chat(req)
             turn = manager.turns[turn_id]
             seen_events = []
@@ -890,7 +904,7 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
             ("custom-id", "Orchestrator (Neon)"),
         ):
             with self.subTest(model_id=model_id, label=label):
-                self.assertTrue(app._is_orchestrator_model(model_id, label))
+                self.assertTrue(agy_models.is_orchestrator_model(model_id, label))
 
         for model_id, label in (
             ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
@@ -900,25 +914,25 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
             ("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
         ):
             with self.subTest(model_id=model_id, label=label):
-                self.assertFalse(app._is_orchestrator_model(model_id, label))
+                self.assertFalse(agy_models.is_orchestrator_model(model_id, label))
 
-        enhanced = app._claude_agy_orchestrator_system_append("Reply in Chinese.")
-        self.assertIn(app.CLAUDE_CODE_ORCHESTRATOR_PROMPT, enhanced)
+        enhanced = chat_prompts.claude_agy_orchestrator_system_append("Reply in Chinese.")
+        self.assertIn(chat_prompts.CLAUDE_CODE_ORCHESTRATOR_PROMPT, enhanced)
         self.assertIn("Reply in Chinese.", enhanced)
-        self.assertIn(app.DOWNLOAD_LINK_INSTRUCTION, enhanced)
+        self.assertIn(chat_prompts.DOWNLOAD_LINK_INSTRUCTION, enhanced)
         self.assertNotIn("Do not use tools", enhanced)
         self.assertNotIn("You are Claude Code", enhanced)
 
     def test_pick_default_claude_agy_model_prefers_non_orchestrator(self):
         self.assertEqual(
-            app._pick_default_claude_agy_model([
+            agy_models.pick_default_claude_agy_model([
                 {"id": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
                 {"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
             ]),
             "gemini-4-neon-high",
         )
         self.assertEqual(
-            app._pick_default_claude_agy_model([
+            agy_models.pick_default_claude_agy_model([
                 {"id": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
             ]),
             "gemini-pro-orchestrator-neon",
@@ -963,21 +977,21 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
 
                     manager = detached_chat.TurnManager(messages_dir, app.logger)
                     turn_id = "b" * 32
-                    req = app.ChatRequest(
-                        messages=[app.Message(role="user", content="检查项目结构")],
+                    req = chat_request.ChatRequest(
+                        messages=[chat_request.Message(role="user", content="检查项目结构")],
                         model=model_id,
                         model_label=label,
                         use_claude_agy=True,
                         cwd=str(root),
                         turn_id=turn_id,
                     )
-                    with patch.object(app, "MESSAGES_DIR", messages_dir), \
-                         patch.object(app, "HOME", str(home)), \
-                         patch.object(app, "SCRATCH", root), \
-                         patch.object(app, "web_turns", manager), \
-                         patch.object(app, "_within_allowed", return_value=str(root)), \
-                         patch.object(app, "_agy_environment", return_value={"HOME": str(home)}), \
-                         patch.object(app, "save_conversation_async", new=AsyncMock()), \
+                    with patch.object(settings, "MESSAGES_DIR", messages_dir), \
+                         patch.object(settings, "HOME", str(home)), \
+                         patch.object(settings, "SCRATCH", root), \
+                         patch.object(state, "web_turns", manager), \
+                         patch.object(file_access, "within_allowed", return_value=str(root)), \
+                         patch.object(agy_homes, "agy_environment", return_value={"HOME": str(home)}), \
+                         patch.object(conversation_store, "save_conversation_async", new=AsyncMock()), \
                          patch.object(app, "stream_agy_acp", side_effect=fake_stream_acp), \
                          patch.object(app, "stream_claude_agy", side_effect=fail_claude_agy):
                         resp = await app.chat(req)
@@ -987,11 +1001,11 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
 
                     self.assertEqual(captured_kwargs["model"], model_id)
                     self.assertEqual(captured_kwargs["prompt"], "检查项目结构")
-                    self.assertIn(app.CLAUDE_CODE_ORCHESTRATOR_PROMPT, captured_kwargs["system_append"])
-                    self.assertIn(app.DOWNLOAD_LINK_INSTRUCTION, captured_kwargs["system_append"])
+                    self.assertIn(chat_prompts.CLAUDE_CODE_ORCHESTRATOR_PROMPT, captured_kwargs["system_append"])
+                    self.assertIn(chat_prompts.DOWNLOAD_LINK_INSTRUCTION, captured_kwargs["system_append"])
                     self.assertNotIn("Do not use tools", captured_kwargs["system_append"])
-                    with patch.object(app, "MESSAGES_DIR", messages_dir), patch.object(app, "HOME", str(home)):
-                        history = app.read_message_history(acp_sid)
+                    with patch.object(settings, "MESSAGES_DIR", messages_dir), patch.object(settings, "HOME", str(home)):
+                        history = message_history.read_message_history(acp_sid)
                     self.assertEqual(history[-1]["routeInfo"]["transport"], "acp")
                     self.assertEqual(history[-1]["routeInfo"]["prompt_mode"], "claude_code_enhanced")
                     self.assertEqual(history[-1]["routeInfo"]["returned_models"], ["gemini-4-hydrogen"])
@@ -1031,8 +1045,8 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
 
             manager = detached_chat.TurnManager(messages_dir, app.logger)
             turn_id = "c" * 32
-            req = app.ChatRequest(
-                messages=[app.Message(role="user", content="继续优化")],
+            req = chat_request.ChatRequest(
+                messages=[chat_request.Message(role="user", content="继续优化")],
                 conversation_id=stable_cid,
                 model="gemini-pro-orchestrator-neon",
                 model_label="Orchestrator (Neon)",
@@ -1040,14 +1054,14 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
                 cwd=str(root),
                 turn_id=turn_id,
             )
-            with patch.object(app, "MESSAGES_DIR", messages_dir), \
-                 patch.object(app, "HOME", str(home)), \
-                 patch.object(app, "SCRATCH", root), \
-                 patch.object(app, "web_turns", manager), \
-                 patch.object(app, "_within_allowed", return_value=str(root)), \
-                 patch.object(app, "_agy_environment", return_value={"HOME": str(home)}), \
-                 patch.object(app, "save_conversation_async", new=AsyncMock()), \
-                 patch.object(app, "set_conversation_needs_replay_async", new=AsyncMock()), \
+            with patch.object(settings, "MESSAGES_DIR", messages_dir), \
+                 patch.object(settings, "HOME", str(home)), \
+                 patch.object(settings, "SCRATCH", root), \
+                 patch.object(state, "web_turns", manager), \
+                 patch.object(file_access, "within_allowed", return_value=str(root)), \
+                 patch.object(agy_homes, "agy_environment", return_value={"HOME": str(home)}), \
+                 patch.object(conversation_store, "save_conversation_async", new=AsyncMock()), \
+                 patch.object(conversation_store, "set_conversation_needs_replay_async", new=AsyncMock()), \
                  patch.object(app, "stream_agy_acp", side_effect=fake_stream_acp):
                 resp = await app.chat(req)
                 async for _ in resp.body_iterator:
@@ -1058,8 +1072,8 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("第一条问题", captured_kwargs["prompt"])
             self.assertIn("继续优化", captured_kwargs["prompt"])
             self.assertNotIn("Do not use tools", captured_kwargs["prompt"])
-            with patch.object(app, "MESSAGES_DIR", messages_dir), patch.object(app, "HOME", str(home)):
-                history = app.read_message_history(stable_cid)
+            with patch.object(settings, "MESSAGES_DIR", messages_dir), patch.object(settings, "HOME", str(home)):
+                history = message_history.read_message_history(stable_cid)
             self.assertEqual(history[-1]["routeInfo"]["native_conversation_id"], acp_sid)
 
     async def test_native_non_claude_agy_channel_uses_official_acp(self):
@@ -1075,12 +1089,12 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory(prefix="mintcli-native-acp-test-") as tmp:
             root = Path(tmp)
-            with patch.object(app, "SCRATCH", root), \
-                 patch.object(app, "_within_allowed", return_value=str(root)), \
-                 patch.object(app, "_agy_environment", return_value={"HOME": str(root)}), \
-                 patch.object(app, "stream_agy_acp", side_effect=fake_stream_acp), \
+            with patch.object(settings, "SCRATCH", root), \
+                 patch.object(file_access, "within_allowed", return_value=str(root)), \
+                 patch.object(agy_homes, "agy_environment", return_value={"HOME": str(root)}), \
+                 patch.object(agy_stream, "stream_agy_acp", side_effect=fake_stream_acp), \
                  patch.object(app.asyncio, "create_subprocess_exec", side_effect=AssertionError("native channel must not spawn agy -p")):
-                events = [ev async for ev in app._stream_agy("hello native", "gemini-4-neon-medium", cwd=str(root))]
+                events = [ev async for ev in agy_stream.stream_agy("hello native", "gemini-4-neon-medium", cwd=str(root))]
 
         self.assertEqual(captured_kwargs["model"], "gemini-4-neon-medium")
         self.assertEqual(captured_kwargs["prompt"], "hello native")
@@ -1121,19 +1135,19 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
                 yield {"event": "metadata", "route_info": info}
 
             manager = detached_chat.TurnManager(messages_dir, app.logger)
-            with patch.object(app, "MESSAGES_DIR", messages_dir), \
-                 patch.object(app, "HOME", str(home)), \
-                 patch.object(app, "SCRATCH", root), \
-                 patch.object(app, "web_turns", manager), \
-                 patch.object(app, "_within_allowed", return_value=str(root)), \
-                 patch.object(app, "_agy_environment", return_value={"HOME": str(home)}), \
-                 patch.object(app, "save_conversation_async", new=AsyncMock()), \
-                 patch.object(app, "set_conversation_needs_replay_async", new=AsyncMock()), \
-                 patch.object(app, "stream_agy_acp", side_effect=fake_stream_acp):
+            with patch.object(settings, "MESSAGES_DIR", messages_dir), \
+                 patch.object(settings, "HOME", str(home)), \
+                 patch.object(settings, "SCRATCH", root), \
+                 patch.object(state, "web_turns", manager), \
+                 patch.object(file_access, "within_allowed", return_value=str(root)), \
+                 patch.object(agy_homes, "agy_environment", return_value={"HOME": str(home)}), \
+                 patch.object(conversation_store, "save_conversation_async", new=AsyncMock()), \
+                 patch.object(conversation_store, "set_conversation_needs_replay_async", new=AsyncMock()), \
+                 patch.object(agy_stream, "stream_agy_acp", side_effect=fake_stream_acp):
                 # 1. Brand-new native agycli chat
                 t1 = "d" * 32
-                r1 = await app.chat(app.ChatRequest(
-                    messages=[app.Message(role="user", content="自动化抢a100，只抢a100，直到抢到。")],
+                r1 = await app.chat(chat_request.ChatRequest(
+                    messages=[chat_request.Message(role="user", content="自动化抢a100，只抢a100，直到抢到。")],
                     model="gemini-4-carbon-low",
                     use_claude_agy=False,
                     cwd=str(root),
@@ -1145,8 +1159,8 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
 
                 # 2. Switch back from Claude -> agy to native agycli (replay_native=True)
                 t2 = "e" * 32
-                r2 = await app.chat(app.ChatRequest(
-                    messages=[app.Message(role="user", content="自动化抢a100，只抢a100，直到抢到。")],
+                r2 = await app.chat(chat_request.ChatRequest(
+                    messages=[chat_request.Message(role="user", content="自动化抢a100，只抢a100，直到抢到。")],
                     conversation_id=stable_cid,
                     model="gemini-4-carbon-low",
                     use_claude_agy=False,
@@ -1161,15 +1175,15 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(fresh_call["prompt"], "自动化抢a100，只抢a100，直到抢到。")
             self.assertNotIn("Do not use tools", fresh_call["prompt"])
             self.assertNotIn("Output only your reply", fresh_call["prompt"])
-            self.assertIn(app.DIRECT_EXECUTION_INSTRUCTION, fresh_call["system_append"])
-            self.assertIn(app.DOWNLOAD_LINK_INSTRUCTION, fresh_call["system_append"])
+            self.assertIn(chat_prompts.DIRECT_EXECUTION_INSTRUCTION, fresh_call["system_append"])
+            self.assertIn(chat_prompts.DOWNLOAD_LINK_INSTRUCTION, fresh_call["system_append"])
 
             self.assertIsNone(replay_call["conversation_id"])
             self.assertIn("--- Prior conversation ---", replay_call["prompt"])
             self.assertIn("Bash: stop gpu", replay_call["prompt"])
             self.assertNotIn("Do not use tools", replay_call["prompt"])
             self.assertNotIn("Output only your reply", replay_call["prompt"])
-            self.assertIn(app.DIRECT_EXECUTION_INSTRUCTION, replay_call["system_append"])
+            self.assertIn(chat_prompts.DIRECT_EXECUTION_INSTRUCTION, replay_call["system_append"])
 
     async def test_acp_info_endpoint_caches_and_refreshes(self):
         calls = 0
@@ -1244,8 +1258,8 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(resolved["keep_coding_instructions"])
             self.assertEqual(resolved["body"], "GLOBAL_PERSONA_BODY")
 
-            orch_append = app._claude_agy_orchestrator_system_append("Extra rule.", output_style=resolved)
-            self.assertIn(app.CLAUDE_CODE_ORCHESTRATOR_PROMPT, orch_append)
+            orch_append = chat_prompts.claude_agy_orchestrator_system_append("Extra rule.", output_style=resolved)
+            self.assertIn(chat_prompts.CLAUDE_CODE_ORCHESTRATOR_PROMPT, orch_append)
             self.assertIn("GLOBAL_PERSONA_BODY", orch_append)
             self.assertIn("Extra rule.", orch_append)
 
@@ -1262,8 +1276,8 @@ class ClaudeAgyOrchestratorRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(resolved_local)
             self.assertEqual(resolved_local["name"], "local-persona")
             self.assertFalse(resolved_local["keep_coding_instructions"])
-            orch_no_coding = app._claude_agy_orchestrator_system_append(None, output_style=resolved_local)
-            self.assertNotIn(app.CLAUDE_CODE_ORCHESTRATOR_PROMPT, orch_no_coding)
+            orch_no_coding = chat_prompts.claude_agy_orchestrator_system_append(None, output_style=resolved_local)
+            self.assertNotIn(chat_prompts.CLAUDE_CODE_ORCHESTRATOR_PROMPT, orch_no_coding)
             self.assertIn("PROJECT_PERSONA_BODY", orch_no_coding)
 
             # Project setting outputStyle="default" cleanly disables custom style

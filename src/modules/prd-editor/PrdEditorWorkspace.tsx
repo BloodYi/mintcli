@@ -1,12 +1,13 @@
-import { lazy, Suspense, useState } from 'react';
+import { Suspense, useState } from 'react';
 
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 import { cn } from '@/shared/utils';
 import { ensurePrdExtension } from '@/modules/prd-editor/utils/fileName';
 import GenerateTasksModal from '@/modules/prd-editor/modals/GenerateTasksModal';
 import PrdEditorFooter from '@/modules/prd-editor/PrdEditorFooter';
 import PrdEditorHeader from '@/modules/prd-editor/PrdEditorHeader';
 
-const PrdEditorBody = lazy(() => import('@/modules/prd-editor/PrdEditorBody'));
+const PrdEditorBody = lazyPanel(() => import('@/modules/prd-editor/PrdEditorBody'));
 
 type PrdEditorWorkspaceProps = {
   content: string;

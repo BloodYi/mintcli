@@ -12,7 +12,7 @@ import type { AnyRecord as Row, MonitorModelPrice, MonitorPricing, MonitorTierPr
  * Prices come from the MIT-licensed LiteLLM catalog (BerriAI/litellm
  * `model_prices_and_context_window.json`, the same public source ccusage and
  * tokscale use). Only first-party list prices are kept: Anthropic, OpenAI,
- * Google (Gemini API / Vertex) and DeepSeek. DeepSeek's open-weight snapshots that
+ * Google (Gemini API / Vertex), xAI (Grok) and DeepSeek. DeepSeek's open-weight snapshots that
  * LiteLLM lists only through a host use Novita's price. A bundled snapshot keeps
  * costs available offline; the server refreshes it at most once a day.
  */
@@ -23,10 +23,10 @@ const REFRESH_MS = 24 * 3600_000;
 const RETRY_MS = 30 * 60_000;
 const FETCH_TIMEOUT_MS = 30_000;
 const FIRST_PARTY_BARE = new Set(['anthropic', 'openai', 'vertex_ai-language-models']);
-/** Raised when entries gain fields; an older on-disk cache is then ignored instead of losing surcharges for a day. */
-const CATALOG_VERSION = 2;
+/** Raised when entries gain fields or providers; an older on-disk cache is then ignored instead of missing prices for a day. */
+const CATALOG_VERSION = 3;
 const SERVICE_TIERS = ['priority', 'ultrafast', 'flex'] as const;
-const EFFORT_SUFFIX = /-(?:minimal|low|medium|high|xhigh|max|thinking|latest|\d{8})$/;
+const EFFORT_SUFFIX = /-(?:minimal|low|medium|high|xhigh|extra-high|max|thinking|fast|latest|\d{8}|\d+[km])$/;
 // Short release-channel tags such as `-trial`, `-n` or `-s`. Numeric tails (a different version)
 // and long tails (e.g. `-orchestrator`) stay unmatched.
 const SHORT_TAG_SUFFIX = /-[a-z][a-z0-9]{0,4}$/;
@@ -137,7 +137,8 @@ export function filterLiteLlmCatalog(raw: Row): Record<string, PricingCatalogEnt
     const firstParty = deepSeek
       ? provider === 'deepseek' || provider === 'novita'
       : key.includes('/')
-        ? provider === 'gemini' && /^gemini\/[^/]+$/.test(key)
+        ? (provider === 'gemini' && /^gemini\/[^/]+$/.test(key))
+          || (provider === 'xai' && /^xai\/[^/]+$/.test(key))
         : FIRST_PARTY_BARE.has(provider);
     if (!firstParty) continue;
     const mode = value.mode;
@@ -153,16 +154,18 @@ export function filterLiteLlmCatalog(raw: Row): Record<string, PricingCatalogEnt
 }
 
 /**
- * Lower-cased label without a context tag (`[1m]`) or provider prefix. AGY display names become IDs
- * (`Gemini 4 Neon (High)` → `gemini-4-neon-high`). DeepSeek IDs lose a relay prefix and regain the
- * dotted version (`sn-deepseek-v4-1-flash-1214` → `deepseek-v4.1-flash-1214`).
+ * Lower-cased label without a context tag (`[1m]`) or provider prefix. AGY and Cursor display names
+ * become IDs (`Gemini 4 Neon (High)` → `gemini-4-neon-high`, `Grok 4.7 256K Extra High` →
+ * `grok-4.7-256k-extra-high`). Cursor's `cursor-grok-*` prefix is stripped, and DeepSeek IDs lose a
+ * relay prefix and regain the dotted version (`sn-deepseek-v4-1-flash-1214` → `deepseek-v4.1-flash-1214`).
  */
 function cleanModelName(model: string): string {
-  return model.trim().toLowerCase()
+  return model.replace(/[\u200b-\u200d\ufeff]/g, '').trim().toLowerCase()
     .replace(/\[[^\]]*\]$/, '')
-    .replace(/^(?:anthropic|openai|google|models|gemini|deepseek)\//, '')
+    .replace(/^(?:anthropic|openai|google|models|gemini|deepseek|xai|x-ai)\//, '')
     .replace(/\s*\(([a-z]+)\)$/, '-$1')
     .replace(/\s+/g, '-')
+    .replace(/^cursor-(?=grok-)/, '')
     .replace(/^claude-(opus|sonnet|haiku|fable)-(\d+)\.(\d+)/, 'claude-$1-$2-$3')
     .replace(/^[a-z]{2,3}-(?=deepseek-)/, '')
     .replace(/^(deepseek-v\d+)-(\d)(?=-|$)/, '$1.$2');
@@ -215,7 +218,7 @@ export function resolveModelPrice(catalog: PricingCatalog, model: string): Monit
   };
   const lookup = (name: string, match: (index: number) => MonitorModelPrice['match']): MonitorModelPrice | null => {
     for (const [index, candidate] of pricingCandidates(name).entries()) {
-      for (const key of [candidate, `gemini/${candidate}`, `deepseek/${candidate}`]) {
+      for (const key of [candidate, `gemini/${candidate}`, `deepseek/${candidate}`, `xai/${candidate}`]) {
         const entry = catalog.entries[key];
         if (!entry) continue;
         return {

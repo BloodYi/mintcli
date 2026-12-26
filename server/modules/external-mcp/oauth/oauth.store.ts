@@ -1,11 +1,9 @@
 import { constants, createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify as cryptoVerify } from 'node:crypto';
 import net from 'node:net';
 
-import type Database from 'better-sqlite3';
-
 import { accessRouteStatus } from '@/modules/access-routes/index.js';
 import { connectionService } from '@/modules/codex-connections/index.js';
-import { appConfigDb, getConnection } from '@/modules/database/index.js';
+import { appConfigDb, featureDatabase, keepsRecordsInMemory } from '@/modules/database/index.js';
 import { AppError } from '@/shared/utils.js';
 
 import {
@@ -82,36 +80,13 @@ CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
 CREATE INDEX IF NOT EXISTS idx_mcp_oauth_tokens_user ON mcp_oauth_tokens(user_id, created_at DESC);
 `;
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryClients = new Map<string, OAuthClientRecord>();
 const memoryCodes = new Map<string, OAuthCodeRecord>();
 const memoryTokens = new Map<string, OAuthTokenRecord>();
 let memoryDotsConfig: DotsConfig | null = null;
 let customCimdFetch: typeof fetch | null = null;
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('External MCP', SCHEMA_SQL);
 
 export function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
@@ -455,7 +430,7 @@ function saveClient(record: OAuthClientRecord): OAuthClientRecord {
 
 export const oauthStore = {
   getConfig(): DotsConfig {
-    if (shouldUseMemoryOnly()) {
+    if (keepsRecordsInMemory()) {
       return memoryDotsConfig ? { ...memoryDotsConfig } : { ...DEFAULT_DOTS_CONFIG };
     }
     try {
@@ -470,7 +445,7 @@ export const oauthStore = {
   updateConfig(patch: Partial<DotsConfig>): DotsConfig {
     const current = this.getConfig();
     const merged = normalizeDotsConfig({ ...current, ...patch });
-    if (shouldUseMemoryOnly()) {
+    if (keepsRecordsInMemory()) {
       memoryDotsConfig = merged;
       return { ...merged };
     }

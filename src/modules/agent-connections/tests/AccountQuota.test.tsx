@@ -5,7 +5,9 @@ import { api } from '@/shared/api';
 vi.mock('@/shared/api', () => ({ api: { agentConnections: { quota: vi.fn(), claudeResetStatus: vi.fn(), useClaudeReset: vi.fn() }, codexConnections: { consumeReset: vi.fn() } }, readApiJson: async (response: Response) => response.json() }));
 vi.mock('@/modules/egress', () => ({ EgressButton: () => null }));
 vi.mock('@/modules/token-monitor', () => ({ MonitorButton: () => null }));
-beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); });
+const appearance = vi.hoisted(() => ({ quotaWidgetMode: 'auto' }));
+vi.mock('@/shared/hooks/useUiAppearance', () => ({ useUiAppearance: () => ({ settings: appearance }) }));
+beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); appearance.quotaWidgetMode = 'auto'; });
 afterEach(cleanup);
 
 it('shows distinct visible reset times for the five-hour and weekly windows', async () => {
@@ -92,6 +94,7 @@ it('preserves collapse preferences and restores reset times when expanded', asyn
 });
 
 it('floating desktop card shows compact windows and folds into a pill that keeps every percentage', async () => {
+  appearance.quotaWidgetMode = 'expanded';
   vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, planType: 'Max', checkedAt: Date.parse('2030-02-01T03:47:27Z'), windows: [
     { bucket: '5 小时', remainingPercent: 37, resetsAt: Date.parse('2030-02-01T07:30:00Z') / 1000 },
     { bucket: '7 天 (all models)', remainingPercent: 61, resetsAt: Date.parse('2030-02-03T06:00:00Z') / 1000 },
@@ -123,6 +126,7 @@ it('floating desktop card shows compact windows and folds into a pill that keeps
 });
 
 it('floating pill summarizes each agy group by its tightest window', async () => {
+  appearance.quotaWidgetMode = 'expanded';
   localStorage.setItem('account-quota-collapsed', 'true');
   vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: [
     { model: 'Gemini Models', type: 'five_hour', bucket: 'Five Hour Limit Remaining', remainingPercent: 57, resetsAt: null },
@@ -240,7 +244,8 @@ it('separates embedded mobile Codex reset controls into their own wrapping row w
   expect(within(toggleBtn).getByText('剩余额度')).toBeTruthy();
 });
 
-it('auto-folds floating desktop quota while a side drawer opens without overwriting saved preference and adapts right spacing', async () => {
+it('auto-folds floating desktop quota while a side drawer opens without overwriting saved preference', async () => {
+  appearance.quotaWidgetMode = 'expanded';
   vi.mocked(api.agentConnections.quota).mockResolvedValue(Response.json({
     connectionId: 'codex:pc',
     planType: 'Pro',
@@ -250,16 +255,14 @@ it('auto-folds floating desktop quota while a side drawer opens without overwrit
     ],
   }));
 
-  const view = render(<AccountQuota id="codex:pc" floating reserveRightSlot={false} />);
+  const view = render(<AccountQuota id="codex:pc" floating />);
   const card = await screen.findByRole('region', { name: '当前账号额度' });
-  expect(card.className).toContain('right-4');
   expect(card.className).toContain('z-20');
   expect(card.className).toContain('overflow-y-auto');
 
-  // Opening a side drawer temporarily folds the floating card into the compact pill while reserving right space when messages exist.
-  view.rerender(<AccountQuota id="codex:pc" floating compactOnOverlay reserveRightSlot />);
+  // Opening a side drawer temporarily folds the floating card into the compact pill.
+  view.rerender(<AccountQuota id="codex:pc" floating compactOnOverlay />);
   const pill = screen.getByRole('button', { name: '展开账号额度' });
-  expect(pill.className).toContain('right-[4.25rem]');
   expect(localStorage.getItem('account-quota-collapsed')).toBeNull();
 
   // Clicking the pill while the drawer is open still lets the user inspect the card on demand.
@@ -267,11 +270,12 @@ it('auto-folds floating desktop quota while a side drawer opens without overwrit
   expect(screen.getByRole('region', { name: '当前账号额度' })).toBeTruthy();
 
   // Closing the drawer keeps the user's preference intact.
-  view.rerender(<AccountQuota id="codex:pc" floating compactOnOverlay={false} reserveRightSlot />);
+  view.rerender(<AccountQuota id="codex:pc" floating compactOnOverlay={false} />);
   expect(screen.getByRole('region', { name: '当前账号额度' })).toBeTruthy();
 });
 
 it('renders Workspace/Enterprise managed quota summaries and Gemini Admin Console link without error fallback', async () => {
+  appearance.quotaWidgetMode = 'expanded';
   vi.mocked(api.agentConnections.quota).mockResolvedValue(Response.json({
     connectionId: 'antigravity:agy-7ee7d4e8',
     status: 'managed',
@@ -317,6 +321,7 @@ it('renders Workspace/Enterprise managed quota summaries and Gemini Admin Consol
 });
 
 it('shows an explicit re-login alert when auth is expired instead of rendering stale quota bars', async () => {
+  appearance.quotaWidgetMode = 'expanded';
   vi.mocked(api.agentConnections.quota).mockResolvedValue(Response.json({
     connectionId: 'codex:revoked',
     status: 'auth_expired',
@@ -337,6 +342,7 @@ it('shows an explicit re-login alert when auth is expired instead of rendering s
 });
 
 it('renders Cursor Premium plan tier, weekly remaining quota and official dashboard link', async () => {
+  appearance.quotaWidgetMode = 'expanded';
   vi.mocked(api.agentConnections.quota).mockResolvedValue(Response.json({
     connectionId: 'cursor:default',
     status: 'available',
@@ -354,4 +360,97 @@ it('renders Cursor Premium plan tier, weekly remaining quota and official dashbo
   const win = within(card).getByRole('region', { name: '周期额度 · 7 天额度' });
   expect(within(win).getByText('95%')).toBeTruthy();
   expect(within(card).getByRole('link', { name: '查看官方额度 ↗' }).getAttribute('href')).toBe('https://cursor.com/dashboard?tab=usage');
+});
+
+const claudeWindows = [
+  { bucket: '5 小时', remainingPercent: 37, resetsAt: Date.parse('2030-02-01T07:30:00Z') / 1000 },
+  { bucket: '7 天 (all models)', remainingPercent: 61, resetsAt: Date.parse('2030-02-03T06:00:00Z') / 1000 },
+  { bucket: '7 天 (Opus only)', remainingPercent: 12, resetsAt: Date.parse('2030-02-03T06:00:00Z') / 1000 },
+];
+
+function renderInHeader(id: string) {
+  const slot = document.createElement('header');
+  document.body.appendChild(slot);
+  const view = render(<AccountQuota id={id} floating headerSlot={slot} />);
+  return { slot, view };
+}
+
+it('is one line in the header by default and opens the whole card below it on request', async () => {
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, planType: 'Max', windows: claudeWindows }));
+  vi.mocked(api.agentConnections.claudeResetStatus).mockImplementation(async id => Response.json(claudeStatus(id)));
+  const { slot, view } = renderInHeader('claude:a');
+  const line = await within(slot).findByRole('button', { name: '账号额度：5h 37%，7d 61%，Opus 12%' });
+  // Nothing lies over the conversation any more.
+  expect(view.container.textContent).toBe('');
+  expect(screen.queryByRole('region', { name: '当前账号额度' })).toBeNull();
+  // Where the header is too narrow for all of it, the entry that runs out first is the one that stays.
+  expect(within(line).getByText('12%').parentElement?.className).not.toContain('workspace-header-wide');
+  expect(within(line).getByText('37%').parentElement?.className).toContain('workspace-header-wide');
+
+  fireEvent.click(line);
+  const card = screen.getByRole('region', { name: '当前账号额度' });
+  expect(within(card).getByText('Max')).toBeTruthy();
+  expect(within(card).getByRole('region', { name: '5 小时额度' }).querySelector('time')?.getAttribute('datetime')).toBe('2030-02-01T07:30:00.000Z');
+  expect(line.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole('region', { name: '当前账号额度' })).toBeNull();
+
+  fireEvent.click(line);
+  expect(screen.getByRole('region', { name: '当前账号额度' })).toBeTruthy();
+  fireEvent.keyDown(document.body, { key: 'Escape' });
+  expect(screen.queryByRole('region', { name: '当前账号额度' })).toBeNull();
+  expect(localStorage.getItem('account-quota-collapsed')).toBeNull();
+  slot.remove();
+});
+
+it('a dialog opened from the card outlives it and gets the first Escape', async () => {
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: claudeWindows }));
+  vi.mocked(api.agentConnections.claudeResetStatus).mockImplementation(async id => Response.json(claudeStatus(id)));
+  const { slot } = renderInHeader('claude:a');
+  fireEvent.click(await within(slot).findByRole('button', { name: /^账号额度/ }));
+  fireEvent.click(await screen.findByRole('button', { name: '使用重置卡（3）' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.pointerDown(within(dialog).getByRole('button', { name: '确认使用一张' }));
+  expect(screen.getByRole('region', { name: '当前账号额度', hidden: true })).toBeTruthy();
+  fireEvent.keyDown(document.body, { key: 'Escape' });
+  await vi.waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.getByRole('region', { name: '当前账号额度' })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: '使用重置卡（3）' }));
+  await screen.findByRole('dialog');
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole('dialog')).toBeTruthy();
+  slot.remove();
+});
+
+it('the short form keeps only the entry that runs out first', async () => {
+  appearance.quotaWidgetMode = 'compact';
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json({ connectionId: id, windows: claudeWindows }));
+  vi.mocked(api.agentConnections.claudeResetStatus).mockImplementation(async id => Response.json(claudeStatus(id)));
+  const { slot } = renderInHeader('claude:a');
+  const line = await within(slot).findByRole('button', { name: /^账号额度：/ });
+  expect(line.textContent).toBe('Opus12%');
+  slot.remove();
+});
+
+it('the header line says when the account needs a new sign-in or has a managed quota', async () => {
+  vi.mocked(api.agentConnections.quota).mockImplementation(async id => Response.json(id === 'codex:revoked'
+    ? { connectionId: id, status: 'auth_expired', authExpired: true, windows: claudeWindows }
+    : { connectionId: id, status: 'managed', quotaMode: 'managed', planType: 'Gemini Teams Premium', windows: [] }));
+  const { slot, view } = renderInHeader('codex:revoked');
+  expect((await within(slot).findByText('授权已失效'))).toBeTruthy();
+  expect(slot.textContent).not.toContain('%');
+  view.rerender(<AccountQuota id="antigravity:team" floating headerSlot={slot} />);
+  expect((await within(slot).findByText('团队配额'))).toBeTruthy();
+  slot.remove();
+});
+
+it('hidden means that nothing is shown and nothing is asked for', async () => {
+  appearance.quotaWidgetMode = 'hidden';
+  const { slot, view } = renderInHeader('claude:a');
+  await act(async () => { await Promise.resolve(); });
+  expect(slot.textContent).toBe('');
+  expect(view.container.textContent).toBe('');
+  expect(api.agentConnections.quota).not.toHaveBeenCalled();
+  slot.remove();
 });

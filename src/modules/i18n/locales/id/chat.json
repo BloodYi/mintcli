@@ -128,6 +128,7 @@
     "loading": "Memuat…"
   },
   "input": {
+    "mobilePlaceholder": "Tulis pesan…",
     "placeholder": "Ketik / untuk perintah, @ untuk file, atau tanyakan apa saja kepada {{provider}}...",
     "placeholderDefault": "Ketik pesan...",
     "disabled": "Input dinonaktifkan",
@@ -156,6 +157,15 @@
     }
   },
   "composer": {
+    "more": "Lainnya",
+    "sideChat": "Obrolan samping",
+    "subagents": "Subagen",
+    "parallel": "Jalankan model secara paralel",
+    "stash": "Simpan draf",
+    "stack": "Tumpukan draf",
+    "copyLink": "Salin tautan perintah",
+    "companion": "Teman desktop",
+    "usageCost": "Penggunaan dan biaya",
     "reasoning": "Penalaran",
     "model": "Model",
     "effortDefault": "Default",

@@ -1,8 +1,9 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useContext, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Clock } from 'lucide-react';
 
+import { ComposerMoreContext } from '@/modules/chat/context/ComposerMoreContext';
 import { cn } from '@/shared/utils';
 import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
 import {
@@ -48,7 +49,8 @@ export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessage
   // Portalled and anchored like the model and permission menus: the composer
   // sits inside the scrolling transcript's stacking context, so a popover
   // positioned inside it is clipped by the message pane.
-  const { triggerRef, menuRef, anchor, updateAnchor } = useComposerMenuAnchor(isOpen, close, 272);
+  const more = useContext(ComposerMoreContext);
+  const { triggerRef, menuRef, anchor, updateAnchor } = useComposerMenuAnchor(isOpen, close, 272, { anchorRef: more });
   // Seeded an hour out, because a picker that opens on "now" is never what
   // scheduling means.
   const [customValue, setCustomValue] = useState(() => toLocalInputValue(new Date(Date.now() + 3_600_000)));
@@ -65,7 +67,7 @@ export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessage
   return (
     <>
       <button
-        ref={triggerRef}
+        ref={more ? undefined : triggerRef}
         type="button"
         disabled={disabled}
         onClick={() => {
@@ -82,7 +84,7 @@ export function ScheduleMessagePopover({ disabled, onSchedule }: ScheduleMessage
           isOpen && 'text-foreground',
         )}
       >
-        <Clock className="h-4 w-4" />
+        <Clock className="h-4 w-4" />{more && ariaLabel}
       </button>
 
       {isOpen && anchor && createPortal(

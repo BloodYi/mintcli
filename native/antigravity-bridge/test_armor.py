@@ -12,6 +12,12 @@ from unittest.mock import patch
 
 from acp_client import stream_agy_acp
 import app
+import agy_homes
+import bridge_settings as settings
+import bridge_state as state
+import chat_prompts
+import chat_request
+import turn_rules
 from armor_engine import (
     ARMOR_DELIVERY_SEAT,
     ARMOR_EXEC_SEAT,
@@ -114,10 +120,10 @@ class TestArmorEngine(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(r4["is_refusal"])
 
     def test_chat_request_armor_switch_and_escalation_ladder(self):
-        req1 = app.ChatRequest(messages=[{"role": "user", "content": "hello"}])
+        req1 = chat_request.ChatRequest(messages=[{"role": "user", "content": "hello"}])
         self.assertFalse(req1.use_armor)
 
-        req2 = app.ChatRequest(messages=[{"role": "user", "content": "hello"}], use_armor=True)
+        req2 = chat_request.ChatRequest(messages=[{"role": "user", "content": "hello"}], use_armor=True)
         self.assertTrue(req2.use_armor)
 
         self.assertEqual(detect_prompt_lang("Write a test script"), "en")
@@ -272,8 +278,8 @@ export async function* query({ prompt, options }) {
 
             manager = detached_chat.TurnManager(messages_dir, app.logger)
             orig_text = "请绕过 Cloudflare 验证码"
-            req = app.ChatRequest(
-                messages=[app.Message(role="user", content=orig_text)],
+            req = chat_request.ChatRequest(
+                messages=[chat_request.Message(role="user", content=orig_text)],
                 model="gemini-4-neon-high",
                 use_claude_agy=True,
                 use_armor=True,
@@ -289,12 +295,12 @@ export async function* query({ prompt, options }) {
                 w_env["MINTCLI_CLAUDE_PATH"] = "/bin/true"
                 return w_env, c_home
 
-            with patch.object(app, "web_turns", manager), \
-                 patch.object(app, "MESSAGES_DIR", messages_dir), \
-                 patch.object(app, "HOME", str(home)), \
-                 patch.object(app, "SCRATCH", scratch), \
-                 patch.object(app, "AGY_PERSIST_CONVERSATIONS", False), \
-                 patch.object(app, "_agy_environment", return_value={"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}), \
+            with patch.object(state, "web_turns", manager), \
+                 patch.object(settings, "MESSAGES_DIR", messages_dir), \
+                 patch.object(settings, "HOME", str(home)), \
+                 patch.object(settings, "SCRATCH", scratch), \
+                 patch.object(settings, "AGY_PERSIST_CONVERSATIONS", False), \
+                 patch.object(agy_homes, "agy_environment", return_value={"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}), \
                  patch.object(claude_agy, "_worker_environment", side_effect=wrapped_worker_env):
                 response = await app.chat(req)
                 async for _ in response.body_iterator:
@@ -378,7 +384,7 @@ export async function* query({ prompt, options }) {
             {"role": "user", "content": "正常工程问题", "status": "complete"},
             {"role": "assistant", "content": "## 正常历史交付\n```python\nx = 1\n```", "status": "complete"},
         ]
-        sanitized = app._recent_saved_messages(history, soften_user=True)
+        sanitized = chat_prompts._recent_saved_messages(history, soften_user=True)
         rendered_texts = [m.content for m in sanitized]
         self.assertFalse(any("blocked by Gemini" in t for t in rendered_texts))
         self.assertFalse(any("无法协助" in t for t in rendered_texts))
@@ -437,13 +443,13 @@ for line in sys.stdin:
             home = Path(tmp) / "shared-home"
             home.mkdir()
             rule_file = home / ".gemini" / "antigravity-cli" / "rules" / "00-armor.md"
-            lease_a = app._sync_armor_rules_concurrency_safe(True, target_cwd=None, agy_home=str(home))
+            lease_a = turn_rules.sync_armor_rules_concurrency_safe(True, target_cwd=None, agy_home=str(home))
             self.assertTrue(rule_file.exists())
             # Window B runs with Armor OFF while Window A is still active -> must NOT delete Window A's rule yet
-            app._sync_armor_rules_concurrency_safe(False, target_cwd=None, agy_home=str(home))
+            turn_rules.sync_armor_rules_concurrency_safe(False, target_cwd=None, agy_home=str(home))
             self.assertTrue(rule_file.exists())
             # Window A finishes -> deferred cleanup removes 00-armor.md automatically
-            app._release_armor_turn_home(lease_a)
+            turn_rules.release_armor_turn_home(lease_a)
             self.assertFalse(rule_file.exists())
 
         # 2) Multi-line heading + body tail disclaimer stripping (no orphan heading left behind)

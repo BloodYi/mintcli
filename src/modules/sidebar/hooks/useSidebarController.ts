@@ -3,9 +3,13 @@ import type { TFunction } from 'i18next';
 
 import { api } from '@/shared/api';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
+import { useArchivedItems } from '@/modules/sidebar/hooks/useArchivedItems';
+import { useConversationSearch } from '@/modules/sidebar/hooks/useConversationSearch';
 import { usePinnedSessions } from '@/modules/sidebar/hooks/usePinnedSessions';
+import { useProjectStars } from '@/modules/sidebar/hooks/useProjectStars';
+import { useRecentConversations } from '@/modules/sidebar/hooks/useRecentConversations';
 import { usePaletteOps } from '@/modules/command-palette';
-import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationProjectResult, ConversationSearchResults, LLMProvider, Project, ProjectSession, ProjectSortOrder, RecentConversationListItem, SearchProgress, ActiveSidebarRename, PendingSidebarDeletion, SessionTitleSearchResult, SessionWithProvider, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
+import type { ArchivedSessionListItem, LLMProvider, Project, ProjectSession, ProjectSortOrder, ActiveSidebarRename, PendingSidebarDeletion, SessionWithProvider, SidebarSearchMode, SidebarSessionSelection } from '@/shared/types';
 import {
   filterProjects,
   getAllSessions,
@@ -33,29 +37,6 @@ function readExpandedProjects(): Set<string> | null {
     return null;
   }
 }
-
-type ArchivedSessionsApiPayload = {
-  success?: boolean;
-  data?: {
-    sessions?: ArchivedSessionListItem[];
-  };
-};
-
-type ArchivedProjectsApiPayload = {
-  success?: boolean;
-  data?: {
-    projects?: ArchivedProjectListItem[];
-  };
-};
-
-type RecentConversationsApiPayload = {
-  success?: boolean;
-  data?: {
-    conversations?: RecentConversationListItem[];
-    total?: number;
-    hasMore?: boolean;
-  };
-};
 
 type UseSidebarControllerArgs = {
   projects: Project[];
@@ -164,33 +145,16 @@ export function useSidebarController({
   const sessionIdsBeingDeletedRef = useRef<Set<string>>(new Set());
   const [showVersionModal, setShowVersionModal] = useState(false);
   const [searchMode, setSearchMode] = useState<SidebarSearchMode>('projects');
-  const [conversationResults, setConversationResults] = useState<ConversationSearchResults | null>(null);
-  const [isSearching, setIsSearching] = useState(false);
-  const [searchProgress, setSearchProgress] = useState<SearchProgress | null>(null);
-  const [archivedProjects, setArchivedProjects] = useState<ArchivedProjectListItem[]>([]);
-  const [archivedSessions, setArchivedSessions] = useState<ArchivedSessionListItem[]>([]);
-  const [isArchivedSessionsLoading, setIsArchivedSessionsLoading] = useState(false);
   const pinnedSessionIds = usePinnedSessions();
   // A pin can move an unloaded session into a project's first page.
   const previousPinsRef = useRef(pinnedSessionIds);
-  const [recentConversations, setRecentConversations] = useState<RecentConversationListItem[]>([]);
-  const [recentConversationsTotal, setRecentConversationsTotal] = useState(0);
-  const [recentConversationsHasMore, setRecentConversationsHasMore] = useState(false);
-  const [isRecentConversationsLoading, setIsRecentConversationsLoading] = useState(false);
-  const [isLoadingMoreRecentConversations, setIsLoadingMoreRecentConversations] = useState(false);
-  const [recentConversationsError, setRecentConversationsError] = useState(false);
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
-  const [optimisticStarByProjectId, setOptimisticStarByProjectId] = useState<Map<string, boolean>>(new Map());
   const [loadingMoreProjects, setLoadingMoreProjects] = useState<Set<string>>(new Set());
   // The projects whose next session page is being fetched; `loadingMoreProjects`
   // only mirrors it for the button. A ref, because the click handler has to know
   // at once whether a load is running, and a flag set inside a state updater is
   // not set yet when read back: React may hold the updater until the next render.
   const projectIdsLoadingMoreSessionsRef = useRef<Set<string>>(new Set());
-  const searchSeqRef = useRef(0);
-  const recentConversationsSeqRef = useRef(0);
-  const eventSourceRef = useRef<EventSource | null>(null);
-  const starToggleSequenceByProjectRef = useRef<Map<string, number>>(new Map());
   const migrationStartedRef = useRef(false);
   const onRefreshRef = useRef(onRefresh);
 
@@ -261,107 +225,6 @@ export function useSidebarController({
     onRefreshRef.current = onRefresh;
   }, [onRefresh]);
 
-  const fetchArchivedSessions = useCallback(async () => {
-    setIsArchivedSessionsLoading(true);
-
-    try {
-      const [archivedProjectsResponse, archivedSessionsResponse] = await Promise.all([
-        api.archivedProjects(),
-        api.getArchivedSessions(),
-      ]);
-
-      if (!archivedProjectsResponse.ok) {
-        throw new Error(`Failed to load archived projects: ${archivedProjectsResponse.status}`);
-      }
-
-      if (!archivedSessionsResponse.ok) {
-        throw new Error(`Failed to load archived sessions: ${archivedSessionsResponse.status}`);
-      }
-
-      const archivedProjectsPayload = (await archivedProjectsResponse.json()) as ArchivedProjectsApiPayload;
-      const archivedSessionsPayload = (await archivedSessionsResponse.json()) as ArchivedSessionsApiPayload;
-      const nextProjects = Array.isArray(archivedProjectsPayload.data?.projects) ? archivedProjectsPayload.data.projects : [];
-      const archivedProjectIds = new Set(nextProjects.map((project) => project.projectId));
-      const nextStandaloneSessions = Array.isArray(archivedSessionsPayload.data?.sessions)
-        ? archivedSessionsPayload.data.sessions.filter((session) => !session.projectId || !archivedProjectIds.has(session.projectId))
-        : [];
-
-      setArchivedProjects(nextProjects);
-      setArchivedSessions(nextStandaloneSessions);
-    } catch (error) {
-      console.error('[Sidebar] Failed to load archived sessions:', error);
-    } finally {
-      setIsArchivedSessionsLoading(false);
-    }
-  }, []);
-
-  const fetchRecentConversationsPage = useCallback(async (offset: number, append: boolean) => {
-    const requestSequence = ++recentConversationsSeqRef.current;
-    if (append) {
-      setIsLoadingMoreRecentConversations(true);
-    } else {
-      setIsRecentConversationsLoading(true);
-    }
-    setRecentConversationsError(false);
-
-    try {
-      const response = await api.recentConversations({ limit: 40, offset });
-      if (!response.ok) {
-        throw new Error(`Failed to load recent conversations: ${response.status}`);
-      }
-
-      const payload = (await response.json()) as RecentConversationsApiPayload;
-      const conversations = Array.isArray(payload.data?.conversations)
-        ? payload.data.conversations
-        : [];
-
-      if (requestSequence !== recentConversationsSeqRef.current) {
-        return;
-      }
-
-      setRecentConversations((previous) => {
-        if (!append) {
-          return conversations;
-        }
-
-        const existingIds = new Set(previous.map((conversation) => conversation.sessionId));
-        return [
-          ...previous,
-          ...conversations.filter((conversation) => !existingIds.has(conversation.sessionId)),
-        ];
-      });
-      setRecentConversationsTotal(Number(payload.data?.total ?? conversations.length));
-      setRecentConversationsHasMore(Boolean(payload.data?.hasMore));
-    } catch (error) {
-      if (requestSequence !== recentConversationsSeqRef.current) {
-        return;
-      }
-      console.error('[Sidebar] Failed to load recent conversations:', error);
-      setRecentConversationsError(true);
-    } finally {
-      if (requestSequence === recentConversationsSeqRef.current) {
-        setIsRecentConversationsLoading(false);
-        setIsLoadingMoreRecentConversations(false);
-      }
-    }
-  }, []);
-
-  const reloadRecentConversations = useCallback(() => {
-    void fetchRecentConversationsPage(0, false);
-  }, [fetchRecentConversationsPage]);
-
-  const loadMoreRecentConversations = useCallback(() => {
-    if (isLoadingMoreRecentConversations || !recentConversationsHasMore) {
-      return;
-    }
-    void fetchRecentConversationsPage(recentConversations.length, true);
-  }, [
-    fetchRecentConversationsPage,
-    isLoadingMoreRecentConversations,
-    recentConversations.length,
-    recentConversationsHasMore,
-  ]);
-
   useEffect(() => {
     if (migrationStartedRef.current) {
       return;
@@ -388,9 +251,30 @@ export function useSidebarController({
     void migrateLegacyStars();
   }, [onRefresh]);
 
-  useEffect(() => {
-    void fetchArchivedSessions();
-  }, [fetchArchivedSessions]);
+  const {
+    archivedProjects,
+    archivedSessions,
+    isArchivedSessionsLoading,
+    filteredArchivedProjects,
+    filteredArchivedSessions,
+    fetchArchivedSessions,
+    restoreArchivedProject,
+    restoreArchivedSession,
+  } = useArchivedItems({ searchMode, debouncedSearchQuery, onRefresh, t });
+  const {
+    recentConversations,
+    recentConversationsWithCurrentTitles,
+    recentConversationsTotal,
+    recentConversationsHasMore,
+    isRecentConversationsLoading,
+    isLoadingMoreRecentConversations,
+    recentConversationsError,
+    setRecentConversations,
+    setRecentConversationsTotal,
+    fetchRecentConversationsPage,
+    reloadRecentConversations,
+    loadMoreRecentConversations,
+  } = useRecentConversations(projects);
 
   useEffect(() => {
     if (searchMode !== 'conversations' || debouncedSearchQuery.length > 0) {
@@ -406,77 +290,7 @@ export function useSidebarController({
     void onRefreshRef.current();
   }, [pinnedSessionIds]);
 
-  // The Conversations list is only fetched when its tab opens, while `projects`
-  // is patched the moment a session is renamed from the workspace header. Fold
-  // those title changes into the rows already loaded, or a header rename would
-  // leave the highlighted conversation on its old name. The loaded rows are
-  // returned as-is when no session carries a different custom name, so
-  // unrelated `projects` updates do not re-render the list, and an empty
-  // summary never overwrites the id the server shows for an unnamed session.
-  const recentConversationsWithCurrentTitles = useMemo(() => {
-    if (recentConversations.length === 0) {
-      return recentConversations;
-    }
-
-    // Trimmed, because that is how the server derives a row's `sessionTitle`.
-    const summaryBySessionId = new Map<string, string>();
-    for (const project of projects) {
-      for (const session of project.sessions ?? []) {
-        const summary = typeof session.summary === 'string' ? session.summary.trim() : '';
-        if (summary) {
-          summaryBySessionId.set(session.id, summary);
-        }
-      }
-    }
-
-    let changed = false;
-    const next = recentConversations.map((conversation) => {
-      const summary = summaryBySessionId.get(conversation.sessionId);
-      if (summary === undefined || summary === conversation.sessionTitle) {
-        return conversation;
-      }
-      changed = true;
-      return { ...conversation, sessionTitle: summary };
-    });
-    return changed ? next : recentConversations;
-  }, [projects, recentConversations]);
-
-  useEffect(() => {
-    if (searchMode !== 'archived') {
-      return;
-    }
-
-    // Refresh archive contents when the archived tab opens so restore actions
-    // and background synchronizer updates are reflected without a full reload.
-    void fetchArchivedSessions();
-  }, [fetchArchivedSessions, searchMode]);
-
-  useEffect(() => {
-    setOptimisticStarByProjectId((previous) => {
-      if (previous.size === 0) {
-        return previous;
-      }
-
-      const next = new Map(previous);
-      let changed = false;
-
-      for (const [projectId, optimisticValue] of previous.entries()) {
-        const project = projects.find((candidate) => candidate.projectId === projectId);
-        if (!project) {
-          next.delete(projectId);
-          changed = true;
-          continue;
-        }
-
-        if (Boolean(project.isStarred) === optimisticValue) {
-          next.delete(projectId);
-          changed = true;
-        }
-      }
-
-      return changed ? next : previous;
-    });
-  }, [projects]);
+  const { toggleStarProject, isProjectStarred, projectsWithResolvedStarState } = useProjectStars(projects, t);
 
   // Debounce search text updates so both project filtering and conversation
   // SSE requests avoid running on every keypress.
@@ -490,125 +304,8 @@ export function useSidebarController({
     };
   }, [searchFilter]);
 
-  // Debounced conversation search with SSE streaming
-  useEffect(() => {
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close();
-      eventSourceRef.current = null;
-    }
-
-    const query = debouncedSearchQuery;
-    if ((searchMode !== 'conversations' && searchMode !== 'projects')
-      || !query || query !== searchFilter.trim()) {
-      searchSeqRef.current += 1;
-      setConversationResults(null);
-      setSearchProgress(null);
-      setIsSearching(false);
-      return;
-    }
-
-    setIsSearching(true);
-    setConversationResults(null);
-    setSearchProgress(null);
-    const seq = ++searchSeqRef.current;
-
-    if (seq !== searchSeqRef.current) {
-      return;
-    }
-
-    const url = api.searchConversationsUrl(query);
-    const es = new EventSource(url);
-    eventSourceRef.current = es;
-
-    const accumulated: ConversationProjectResult[] = [];
-    let titleResults: SessionTitleSearchResult[] = [];
-    let totalMatches = 0;
-
-    es.addEventListener('title-results', (evt) => {
-      if (seq !== searchSeqRef.current) { es.close(); return; }
-      try {
-        const data = JSON.parse(evt.data) as { titleResults: SessionTitleSearchResult[] };
-        titleResults = Array.isArray(data.titleResults) ? data.titleResults : [];
-        setConversationResults({
-          results: [...accumulated],
-          titleResults: [...titleResults],
-          totalMatches,
-          query,
-        });
-      } catch {
-        // Ignore malformed SSE data
-      }
-    });
-
-    es.addEventListener('result', (evt) => {
-      if (seq !== searchSeqRef.current) { es.close(); return; }
-      try {
-        const data = JSON.parse(evt.data) as {
-          projectResult: ConversationProjectResult;
-          totalMatches: number;
-          scannedProjects: number;
-          totalProjects: number;
-        };
-        accumulated.push(data.projectResult);
-        totalMatches = data.totalMatches;
-        setConversationResults({
-          results: [...accumulated],
-          titleResults: [...titleResults],
-          totalMatches,
-          query,
-        });
-        setSearchProgress({ scannedProjects: data.scannedProjects, totalProjects: data.totalProjects });
-      } catch {
-        // Ignore malformed SSE data
-      }
-    });
-
-    es.addEventListener('progress', (evt) => {
-      if (seq !== searchSeqRef.current) { es.close(); return; }
-      try {
-        const data = JSON.parse(evt.data) as { totalMatches: number; scannedProjects: number; totalProjects: number };
-        totalMatches = data.totalMatches;
-        setSearchProgress({ scannedProjects: data.scannedProjects, totalProjects: data.totalProjects });
-      } catch {
-        // Ignore malformed SSE data
-      }
-    });
-
-    es.addEventListener('done', () => {
-      if (seq !== searchSeqRef.current) { es.close(); return; }
-      es.close();
-      eventSourceRef.current = null;
-      setIsSearching(false);
-      setSearchProgress(null);
-      setConversationResults({
-        results: [...accumulated],
-        titleResults: [...titleResults],
-        totalMatches,
-        query,
-      });
-    });
-
-    es.addEventListener('error', () => {
-      if (seq !== searchSeqRef.current) { es.close(); return; }
-      es.close();
-      eventSourceRef.current = null;
-      setIsSearching(false);
-      setSearchProgress(null);
-      setConversationResults({
-        results: [...accumulated],
-        titleResults: [...titleResults],
-        totalMatches,
-        query,
-      });
-    });
-
-    return () => {
-      if (eventSourceRef.current) {
-        eventSourceRef.current.close();
-        eventSourceRef.current = null;
-      }
-    };
-  }, [debouncedSearchQuery, searchFilter, searchMode]);
+  const { conversationResults, isSearching, searchProgress, clearConversationResults } =
+    useConversationSearch({ debouncedSearchQuery, searchFilter, searchMode });
 
   // All sidebar state keys (expanded, starred, loading, etc.) use the DB
   // `projectId` as their identifier after the migration.
@@ -659,79 +356,6 @@ export function useSidebarController({
     [onSessionSelect],
   );
 
-  const resolveProjectStarState = useCallback(
-    (projectId: string): boolean => {
-      if (optimisticStarByProjectId.has(projectId)) {
-        return Boolean(optimisticStarByProjectId.get(projectId));
-      }
-
-      return projects.some((project) => project.projectId === projectId && Boolean(project.isStarred));
-    },
-    [optimisticStarByProjectId, projects],
-  );
-
-  const toggleStarProject = useCallback((projectId: string) => {
-    const previousStarState = resolveProjectStarState(projectId);
-    const optimisticStarState = !previousStarState;
-    const latestSequence = (starToggleSequenceByProjectRef.current.get(projectId) ?? 0) + 1;
-    starToggleSequenceByProjectRef.current.set(projectId, latestSequence);
-
-    setOptimisticStarByProjectId((previous) => {
-      const next = new Map(previous);
-      next.set(projectId, optimisticStarState);
-      return next;
-    });
-
-    const updateStar = async () => {
-      try {
-        const response = await api.toggleProjectStar(projectId);
-        if (!response.ok) {
-          const payload = (await response.json()) as { error?: string | { message?: string } };
-          const errorPayload = payload.error;
-          const message =
-            typeof errorPayload === 'string'
-              ? errorPayload
-              : errorPayload && typeof errorPayload === 'object' && errorPayload.message
-                ? errorPayload.message
-                : t('messages.updateProjectError');
-          throw new Error(message);
-        }
-
-        const payload = (await response.json()) as { isStarred?: boolean };
-        const isLatestSequence = starToggleSequenceByProjectRef.current.get(projectId) === latestSequence;
-        if (!isLatestSequence) {
-          return;
-        }
-
-        setOptimisticStarByProjectId((previous) => {
-          const next = new Map(previous);
-          next.set(projectId, Boolean(payload.isStarred));
-          return next;
-        });
-      } catch (error) {
-        const isLatestSequence = starToggleSequenceByProjectRef.current.get(projectId) === latestSequence;
-        if (!isLatestSequence) {
-          return;
-        }
-
-        setOptimisticStarByProjectId((previous) => {
-          const next = new Map(previous);
-          next.set(projectId, previousStarState);
-          return next;
-        });
-        console.error('[Sidebar] Failed to toggle project star:', error);
-        alert(t('messages.updateProjectError'));
-      }
-    };
-
-    void updateStar();
-  }, [resolveProjectStarState, t]);
-
-  const isProjectStarred = useCallback(
-    (projectId: string) => resolveProjectStarState(projectId),
-    [resolveProjectStarState],
-  );
-
   const getProjectSessions = useCallback((project: Project) => getAllSessions(project), []);
 
   const loadMoreSessionsForProject = useCallback(async (projectId: string) => {
@@ -766,29 +390,6 @@ export function useSidebarController({
       });
     }
   }, [onLoadMoreSessions, t]);
-
-  const projectsWithResolvedStarState = useMemo(() => {
-    if (optimisticStarByProjectId.size === 0) {
-      return projects;
-    }
-
-    return projects.map((project) => {
-      const optimisticStarState = optimisticStarByProjectId.get(project.projectId);
-      if (optimisticStarState === undefined) {
-        return project;
-      }
-
-      const currentStarState = Boolean(project.isStarred);
-      if (currentStarState === optimisticStarState) {
-        return project;
-      }
-
-      return {
-        ...project,
-        isStarred: optimisticStarState,
-      };
-    });
-  }, [optimisticStarByProjectId, projects]);
 
   const sortedProjects = useMemo(
     () => sortProjects(projectsWithResolvedStarState, projectSortOrder),
@@ -825,56 +426,6 @@ export function useSidebarController({
     () => filterProjects(searchMode === 'running' ? runningProjects : sortedProjects, debouncedSearchQuery),
     [debouncedSearchQuery, runningProjects, searchMode, sortedProjects],
   );
-
-  const filteredArchivedSessions = useMemo(() => {
-    const normalizedSearch = debouncedSearchQuery.trim().toLowerCase();
-    if (!normalizedSearch) {
-      return archivedSessions;
-    }
-
-    return archivedSessions.filter((session) => {
-      const searchableFields = [
-        session.sessionTitle,
-        session.projectDisplayName,
-        session.projectPath ?? '',
-        session.provider,
-      ];
-
-      return searchableFields.some((value) => value.toLowerCase().includes(normalizedSearch));
-    });
-  }, [archivedSessions, debouncedSearchQuery]);
-
-  const filteredArchivedProjects = useMemo(() => {
-    const normalizedSearch = debouncedSearchQuery.trim().toLowerCase();
-    if (!normalizedSearch) {
-      return archivedProjects;
-    }
-
-    return archivedProjects.filter((project) => {
-      const projectMatches = [
-        project.displayName,
-        project.fullPath || '',
-      ].some((value) => value.toLowerCase().includes(normalizedSearch));
-
-      if (projectMatches) {
-        return true;
-      }
-
-      return getAllSessions(project).some((session) => {
-        const sessionSummary =
-          typeof session.summary === 'string' && session.summary.trim().length > 0
-            ? session.summary
-            : typeof session.name === 'string'
-              ? session.name
-              : '';
-
-        return [
-          sessionSummary,
-          session.__provider,
-        ].some((value) => value.toLowerCase().includes(normalizedSearch));
-      });
-    });
-  }, [archivedProjects, debouncedSearchQuery]);
 
   // Keyed by projectId so the rename survives display-name mutations that arrive
   // while the input is open.
@@ -969,7 +520,7 @@ export function useSidebarController({
       console.error('[Sidebar] Error deleting session:', error);
       alert(t('messages.deleteSessionError'));
     }
-  }, [fetchArchivedSessions, onSessionDelete, pendingDeletion, t]);
+  }, [fetchArchivedSessions, onSessionDelete, pendingDeletion, setRecentConversations, setRecentConversationsTotal, t]);
 
   const setProjectSessionSelection = useCallback((selection: SidebarSessionSelection) => {
     setSessionSelection(selection);
@@ -1092,7 +643,7 @@ export function useSidebarController({
         }),
       );
     }
-  }, [activeSessions, backgroundSessionIds, fetchArchivedSessions, onSessionDelete, pendingDeletion, recentConversations, sessionSelection, t]);
+  }, [activeSessions, backgroundSessionIds, fetchArchivedSessions, onSessionDelete, pendingDeletion, recentConversations, sessionSelection, setRecentConversations, setRecentConversationsTotal, t]);
 
   const requestProjectDelete = useCallback(
     (project: Project) => {
@@ -1174,52 +725,6 @@ export function useSidebarController({
     onSessionSelect(sessionPayload);
   }, [archivedProjects, handleProjectSelect, onSessionSelect, projects]);
 
-  const restoreArchivedProject = useCallback(async (projectId: string) => {
-    try {
-      const response = await api.restoreProject(projectId);
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error('[Sidebar] Failed to restore project:', {
-          status: response.status,
-          error: errorText,
-        });
-        alert(t('messages.restoreProjectFailed', 'Failed to restore project. Please try again.'));
-        return;
-      }
-
-      await Promise.all([
-        Promise.resolve(onRefresh()),
-        fetchArchivedSessions(),
-      ]);
-    } catch (error) {
-      console.error('[Sidebar] Error restoring project:', error);
-      alert(t('messages.restoreProjectError', 'Error restoring project. Please try again.'));
-    }
-  }, [fetchArchivedSessions, onRefresh, t]);
-
-  const restoreArchivedSession = useCallback(async (sessionId: string) => {
-    try {
-      const response = await api.restoreSession(sessionId);
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error('[Sidebar] Failed to restore session:', {
-          status: response.status,
-          error: errorText,
-        });
-        alert(t('messages.restoreSessionFailed', 'Failed to restore session. Please try again.'));
-        return;
-      }
-
-      await Promise.all([
-        Promise.resolve(onRefresh()),
-        fetchArchivedSessions(),
-      ]);
-    } catch (error) {
-      console.error('[Sidebar] Error restoring session:', error);
-      alert(t('messages.restoreSessionError', 'Error restoring session. Please try again.'));
-    }
-  }, [fetchArchivedSessions, onRefresh, t]);
-
   const refreshProjects = useCallback(async () => {
     setIsRefreshing(true);
     try {
@@ -1268,7 +773,7 @@ export function useSidebarController({
         setActiveRename(null);
       }
     },
-    [onRefresh, t],
+    [onRefresh, setRecentConversations, t],
   );
 
   /**
@@ -1379,16 +884,7 @@ export function useSidebarController({
     conversationResults,
     isSearching,
     searchProgress,
-    clearConversationResults: useCallback(() => {
-      searchSeqRef.current += 1;
-      if (eventSourceRef.current) {
-        eventSourceRef.current.close();
-        eventSourceRef.current = null;
-      }
-      setIsSearching(false);
-      setSearchProgress(null);
-      setConversationResults(null);
-    }, []),
+    clearConversationResults,
     setSearchFilter,
     setPendingDeletion,
     setShowVersionModal,

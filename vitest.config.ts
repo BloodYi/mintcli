@@ -1,10 +1,20 @@
 import { fileURLToPath, URL } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
+import { languageFiles } from './scripts/vite-language-files.mjs';
+
 // The client test suite runs under jsdom because the hook and component tests
 // added alongside the state refactor rely on real effects, DOM events and
 // localStorage — none of which run under react-dom/server.
 export default defineConfig({
+  plugins: [
+    languageFiles(),
+    {
+      // main.tsx renders once the texts are loaded. Tests get the same: importing i18n waits for them.
+      name: 'wait-for-texts',
+      transform: (code, id) => (id.endsWith('/src/modules/i18n/config.ts') ? `${code}\nawait i18nReady;` : undefined),
+    },
+  ],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

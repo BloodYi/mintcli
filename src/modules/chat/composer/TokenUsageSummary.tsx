@@ -72,6 +72,9 @@ function inferContextWindowLimit(provider?: string, model?: string): number {
   if (m.includes('1m') || m.includes('gemini-2.5') || m.includes('gemini-3') || m.includes('gemini-4')) {
     return 1_000_000;
   }
+  if (m.includes('256k') || m.includes('grok-4.')) {
+    return 256_000;
+  }
   if (m.includes('gpt-5') || m.includes('codex')) {
     return 272_000;
   }
@@ -307,6 +310,7 @@ function TokenUsageSummary({ usage, onClick, provider, model, connectionId }: To
           <ActivityIcon className="h-3.5 w-3.5" />
         </span>
 
+        <span className="sm:hidden">{t('chat:composer.usageCost')}</span>
         <span className="font-mono font-medium text-foreground">{formatTokenCount(usedTokens)}</span>
 
         {contextPercent > 0 && (

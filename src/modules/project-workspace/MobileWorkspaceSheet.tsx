@@ -2,11 +2,13 @@ import {
   ClipboardCheck,
   Folder,
   GitBranch,
+  ListChecks,
   MessageSquare,
   MonitorPlay,
   Puzzle,
   Settings,
   SlidersHorizontal,
+  Sparkles,
   SquarePen,
   Terminal,
   X,
@@ -16,6 +18,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { PluginIcon, usePlugins } from '@/modules/plugins';
+import { OPEN_DOT_ASSISTANT_EVENT, OPEN_WORKSPACE_CENTER_EVENT } from '@/shared/constants';
 import type { AppTab, Project, ProjectSession, SettingsMainTab } from '@/shared/types';
 import { Dialog, DialogContent, DialogTitle } from '@/shared/ui';
 import { cn, getSessionTitle } from '@/shared/utils';
@@ -244,6 +247,22 @@ export default function MobileWorkspaceSheet({
                   <span className="truncate">{t('mainContent.newSession', { defaultValue: '新对话' })}</span>
                 </button>
               )}
+
+              {/* Both open in the workspace header, which also holds them on the desktop. */}
+              {[
+                { event: OPEN_WORKSPACE_CENTER_EVENT, label: '任务中心', icon: ListChecks },
+                { event: OPEN_DOT_ASSISTANT_EVENT, label: 'Dot 助手', icon: Sparkles },
+              ].map(({ event, label, icon: Icon }) => (
+                <button
+                  key={event}
+                  type="button"
+                  onClick={() => closeAndRun(() => window.dispatchEvent(new Event(event)))}
+                  className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-border/55 bg-muted/35 px-2.5 text-xs font-medium text-foreground transition-colors active:scale-[0.98] hover:bg-muted/60"
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{label}</span>
+                </button>
+              ))}
 
               {onOpenQuickSettings && (
                 <button

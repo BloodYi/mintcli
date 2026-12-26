@@ -5,8 +5,10 @@ import { AppError } from '@/shared/index.js';
 
 type Window = { bucket: string; minutes: number | null; usedPercent: number | null; remainingPercent: number | null; resetsAt: number | null };
 type ResetCredit = { id: string; title: string | null; description: string | null; expiresAt: number | null };
+export type CodexCreditsSnapshot = { hasCredits: boolean; unlimited: boolean; balance: string | null };
 /** Used by connectionService to type unified Codex quota snapshots including auth-expired states. */
 export type CodexQuotaSnapshot = { status: string; authExpired?: boolean; planType?: string; windows: Window[]; checkedAt: number; reason?: string;
+  ordinaryUsageAllowed?: boolean | null; spendControlReached?: boolean | null; credits?: CodexCreditsSnapshot | null;
   resetCredits?: { availableCount: number; credits: ResetCredit[] | null } | null; resetOutcome?: string };
 type Snapshot = CodexQuotaSnapshot;
 type ResetAttempt = { idempotencyKey: string; creditId?: string };
@@ -42,13 +44,34 @@ function resetCredits(value: unknown): Snapshot['resetCredits'] {
   return { availableCount: count, credits };
 }
 
+function parseCredits(value: unknown): CodexCreditsSnapshot | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.hasCredits !== 'boolean' && typeof raw.unlimited !== 'boolean' && raw.balance === undefined) return null;
+  return {
+    hasCredits: raw.hasCredits === true,
+    unlimited: raw.unlimited === true,
+    balance: typeof raw.balance === 'string' && raw.balance.trim()
+      ? raw.balance.trim().slice(0, 64)
+      : typeof raw.balance === 'number' && Number.isFinite(raw.balance)
+        ? String(raw.balance)
+        : null,
+  };
+}
+
 function snapshot(value: Record<string, unknown>, planType: string): Snapshot {
   const byId = value.rateLimitsByLimitId as Record<string, Record<string, unknown>> | undefined;
   const legacy = value.rateLimits as Record<string, unknown> | undefined;
   const buckets = byId && Object.keys(byId).length ? Object.entries(byId) : legacy ? [[String(legacy.limitId || 'codex'), legacy] as const] : [];
   const windows: Window[] = [];
+  let credits: CodexCreditsSnapshot | null = null;
+  let spendControlReached: boolean | null = null;
   for (const [id, bucket] of buckets) {
     if (!bucket || typeof bucket !== 'object') continue;
+    if (!credits) credits = parseCredits(bucket.credits);
+    if (spendControlReached === null && typeof bucket.spendControlReached === 'boolean') {
+      spendControlReached = bucket.spendControlReached;
+    }
     for (const slot of ['primary', 'secondary']) {
       const window = bucket[slot] as Record<string, unknown> | null;
       if (!window || typeof window !== 'object') continue;
@@ -57,8 +80,22 @@ function snapshot(value: Record<string, unknown>, planType: string): Snapshot {
         usedPercent: used, remainingPercent: used === null ? null : Math.round((100 - used) * 10) / 10, resetsAt: number(window.resetsAt) });
     }
   }
-  return { status: windows.length ? 'available' : 'unavailable', planType, windows, checkedAt: Date.now(), resetCredits: resetCredits(value.rateLimitResetCredits),
-    ...(windows.length ? {} : { reason: '官方本次没有返回额度窗口。' }) };
+  if (!credits && legacy) credits = parseCredits(legacy.credits);
+  if (spendControlReached === null && legacy && typeof legacy.spendControlReached === 'boolean') {
+    spendControlReached = legacy.spendControlReached;
+  }
+  const ordinaryUsageAllowed = typeof value.ordinaryUsageAllowed === 'boolean' ? value.ordinaryUsageAllowed : null;
+  return {
+    status: windows.length ? 'available' : 'unavailable',
+    planType,
+    windows,
+    checkedAt: Date.now(),
+    ...(ordinaryUsageAllowed !== null ? { ordinaryUsageAllowed } : {}),
+    ...(spendControlReached !== null ? { spendControlReached } : {}),
+    ...(credits ? { credits } : {}),
+    resetCredits: resetCredits(value.rateLimitResetCredits),
+    ...(windows.length ? {} : { reason: '官方本次没有返回额度窗口。' }),
+  };
 }
 
 function requestQuota(env: Record<string, string>, refreshToken = false, reset?: ResetAttempt): Promise<Snapshot> {

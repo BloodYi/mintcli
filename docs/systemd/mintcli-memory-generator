@@ -17,6 +17,10 @@ if [ "${1:-}" = --budget-kib ]; then
 fi
 out=${1:?missing systemd generator directory}
 budget=$(budget_mib "$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)")
+# What the tasks of the server may use, and those of the bridge. Together they can reach the
+# shared limit, so the server and the bridge are guaranteed half of the rest each.
+tasks=$((budget * 5 / 6))
+reserve=$(((budget - tasks) / 2))
 mkdir -p "$out/mintcli.slice.d"
 cat >"$out/mintcli.slice.d/zzzzzz-shared-memory.conf" <<END
 [Slice]
@@ -33,5 +37,22 @@ Slice=mintcli.slice
 MemoryHigh=infinity
 MemoryMax=infinity
 MemorySwapMax=infinity
+END
+done
+
+# Older versions of systemd cannot start a program in a group below that of its unit.
+version=$(systemctl --version | awk 'NR == 1 {print int($2)}')
+[ "${version:-0}" -ge 254 ] || exit 0
+
+# These two start in the group "main" of their unit and move every process they start into the
+# group "tasks", which gets the limit. Memory counts for the group that exists when it is taken,
+# so "main" gets its guarantee before the program starts.
+for service in mintcli mintcli-antigravity; do
+    cat >>"$out/$service.service.d/zzzzzz-shared-memory.conf" <<END
+MemoryMin=${reserve}M
+Delegate=memory pids
+DelegateSubgroup=main
+ExecStartPre=-/bin/sh -c 'cd /sys/fs/cgroup/mintcli.slice/%n && echo +memory +pids >cgroup.subtree_control && mkdir -p main && echo ${reserve}M >main/memory.min'
+Environment=MINTCLI_TASK_MEMORY_MAX=${tasks}M
 END
 done

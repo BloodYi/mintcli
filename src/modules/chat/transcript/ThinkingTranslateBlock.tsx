@@ -79,12 +79,14 @@ export const ThinkingTranslateBlock = React.memo<ThinkingTranslateBlockProps>(
             />
           )}
         </div>
-        <ReasoningContent>
-          {error && (
-            <p className="mb-2 text-xs text-red-500">{error}</p>
-          )}
-          {renderContent(displayText, showingTranslation)}
-        </ReasoningContent>
+        {(isOpen || isExporting) && (
+          <ReasoningContent>
+            {error && (
+              <p className="mb-2 text-xs text-red-500">{error}</p>
+            )}
+            {renderContent(displayText, showingTranslation)}
+          </ReasoningContent>
+        )}
       </Reasoning>
     );
   },

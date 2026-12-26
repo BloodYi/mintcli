@@ -53,7 +53,7 @@ describe('Community skins, DeskCompanion, and unified dashboard pill', () => {
     }
   });
 
-  it('renders DeskCompanion and cycles dynamic -> static -> off', () => {
+  it('renders DeskCompanion and cycles dynamic -> static -> off -> dynamic', () => {
     render(
       <ThemeProvider>
         <DeskCompanion
@@ -64,7 +64,7 @@ describe('Community skins, DeskCompanion, and unified dashboard pill', () => {
       </ThemeProvider>,
     );
 
-    const button = screen.getByRole('button', { name: /桌边搭子/ });
+    const button = screen.getByRole('button', { name: /composer\.companion/ });
     expect(button.textContent).toContain('思考中');
     expect(button.textContent).toContain('动态');
 
@@ -72,7 +72,11 @@ describe('Community skins, DeskCompanion, and unified dashboard pill', () => {
     expect(button.textContent).toContain('换装');
 
     fireEvent.click(button);
-    expect(screen.queryByRole('button', { name: /桌边搭子/ })).toBeNull();
+    const disabled = screen.getByRole('button', { name: 'composer.companion' });
+    expect(disabled.getAttribute('aria-pressed')).toBe('false');
+    expect(disabled.querySelector('img')).toBeNull();
+    fireEvent.click(disabled);
+    expect(screen.getByRole('button', { name: /composer\.companion/ }).textContent).toContain('动态');
   });
 
   it('shows compact pill and hover dashboard card with Codex/Claude/AGY quota', async () => {

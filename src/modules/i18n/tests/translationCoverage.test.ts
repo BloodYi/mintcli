@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, test } from 'vitest';
+import { beforeAll, describe, expect, test } from 'vitest';
 
 import { i18n } from '@/modules/i18n';
 import zhCNGit from '@/modules/i18n/locales/zh-CN/git.json';
@@ -10,9 +10,9 @@ import zhTWGit from '@/modules/i18n/locales/zh-TW/git.json';
 
 /**
  * Guards the class of bug behind the "Git panel is still English in Chinese"
- * report: `fallbackLng: 'en'` makes a missing key render English silently, so a
- * locale that simply never shipped a namespace looks like a translation-quality
- * problem instead of the missing-file problem it is.
+ * report: a missing key renders English silently, so a locale that simply never
+ * shipped a namespace looks like a translation-quality problem instead of the
+ * missing-file problem it is.
  *
  * The Git namespace is the one these assertions cover because it is the
  * namespace the Chinese locales were missing entirely. Other namespaces still
@@ -57,6 +57,8 @@ const zhGitBundles = {
   'zh-CN': zhCNGit,
   'zh-TW': zhTWGit,
 } as const;
+
+beforeAll(async () => { await i18n.loadLanguages([...CHINESE_LOCALES]); });
 
 describe('Chinese locales ship a complete Git namespace', () => {
   // Without this floor every assertion below would pass vacuously if the

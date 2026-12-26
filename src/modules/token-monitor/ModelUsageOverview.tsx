@@ -54,6 +54,8 @@ function providerLabel(provider: string): string {
   if (provider === 'antigravity') return 'AGY';
   if (provider === 'codex') return 'Codex';
   if (provider === 'claude') return 'Claude';
+  if (provider === 'cursor') return 'Cursor';
+  if (provider === 'opencode') return 'OpenCode';
   return provider;
 }
 
@@ -604,18 +606,18 @@ export function ModelUsageOverview({ data }: { data: MonitorSessionsPayload | nu
               className="rounded-lg border border-border/80 bg-background p-2.5 text-xs"
             >
               <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                  <span className="break-all font-mono font-semibold text-foreground">
+                <div className="flex min-w-0 flex-auto flex-wrap items-center gap-1.5">
+                  <span className="min-w-0 break-words font-mono font-semibold text-foreground">
                     {row.displayName}
                   </span>
                   <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${badge.className}`}>
                     {badge.text}
                   </span>
-                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                  <span className="min-w-0 break-words text-[11px] text-muted-foreground">
                     {row.providers.map(providerLabel).join(' / ')}
                   </span>
                 </div>
-                <div className="flex shrink-0 items-baseline gap-2 font-mono">
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 font-mono">
                   {speedText && (
                     <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
                       ⚡ {speedText}

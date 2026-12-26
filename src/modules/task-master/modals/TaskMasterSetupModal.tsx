@@ -1,15 +1,16 @@
-import { lazy, Suspense, useState } from 'react';
+import { Suspense, useState } from 'react';
 import { Plus, Terminal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 import { cn } from '@/shared/utils';
-import type { TaskMasterProject } from '@/shared/types';
+import type { Project } from '@/shared/types';
 
-const Shell = lazy(async () => ({default: (await import('@/modules/shell')).Shell}));
+const Shell = lazyPanel(async () => ({default: (await import('@/modules/shell')).Shell}));
 
 type TaskMasterSetupModalProps = {
   isOpen: boolean;
-  project: TaskMasterProject | null;
+  project: Project | null;
   onClose: () => void;
   onAfterClose?: (() => void) | null;
 };

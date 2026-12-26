@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 
-import type { ChatReplayCursor,ServerEvent,MarkSessionIdle,MarkSessionProcessing,PendingPermissionRequest,ProjectSession,LLMProvider,NormalizedMessage,GetSessionActivity,MarkSessionBackground } from '@/shared/types';
+import type { ChatReplayCursor,ServerEvent,MarkSessionIdle,MarkSessionProcessing,PendingPermissionRequest,ProjectSession,LLMProvider,NormalizedMessage,GetSessionActivity,MarkSessionBackground,TextDeltaEvent } from '@/shared/types';
 import { showCompletionTitleIndicator } from '@/modules/chat/utils/pageTitleNotification';
 import { playChatCompletionSound, playNotificationSound } from '@/shared/utils';
 import type { SessionStore } from '@/modules/chat/hooks/useSessionStore';
@@ -150,6 +150,9 @@ export function useChatRealtimeHandlers({
           if (msg.isProcessing) {
             onSessionProcessing?.(sid);
           } else {
+            // The run ended while this page was not connected, and a finished
+            // run is not replayed: a reply it was writing gets no last word.
+            sessionStore.finalizeStreaming(sid);
             // Idle ack: ignore it if a newer request started after the
             // subscribe was sent — the ack describes the older state.
             onSessionIdle?.(sid, {
@@ -247,6 +250,12 @@ export function useChatRealtimeHandlers({
       /* -------------------------------------------------------------- */
       /*  Provider NormalizedMessage handling                            */
       /* -------------------------------------------------------------- */
+
+      // A reply that is being written: the server has already spaced the pieces.
+      if (msg.kind === 'text_delta') {
+        if (sid) sessionStore.appendTextDelta(sid, msg as unknown as TextDeltaEvent);
+        return;
+      }
 
       // --- Streaming: buffer for performance ---
       if (msg.kind === 'stream_delta') {

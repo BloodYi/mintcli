@@ -2,9 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 
-import type Database from 'better-sqlite3';
-
-import { getConnection } from '@/modules/database/index.js';
+import { featureDatabase } from '@/modules/database/index.js';
 import { providerRuntimeService } from '@/modules/providers/index.js';
 import {
   connectedClients,
@@ -84,34 +82,11 @@ CREATE INDEX IF NOT EXISTS idx_github_pr_watches_status ON github_pr_watches(sta
 CREATE INDEX IF NOT EXISTS idx_github_pr_watches_project ON github_pr_watches(project_path);
 `;
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryWatches = new Map<string, PrWatchRecord>();
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let pollInProgress = false;
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('GitHub', SCHEMA_SQL);
 
 function broadcastWatchUpdate(watch: PrWatchRecord): void {
   const serialized = JSON.stringify({

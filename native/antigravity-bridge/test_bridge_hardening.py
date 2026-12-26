@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app
+import bridge_settings as settings
 import detached_chat
 
 
@@ -85,9 +86,9 @@ class BridgeHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.uploads.mkdir(parents=True, exist_ok=True)
         self.scratch.mkdir(parents=True, exist_ok=True)
         self.patches = [
-            patch.object(app, "UPLOADS", self.uploads),
-            patch.object(app, "SCRATCH", self.scratch),
-            patch.object(app, "ALLOWED_ROOTS", [str(self.root.resolve()), str(self.uploads.resolve())]),
+            patch.object(settings, "UPLOADS", self.uploads),
+            patch.object(settings, "SCRATCH", self.scratch),
+            patch.object(settings, "ALLOWED_ROOTS", [str(self.root.resolve()), str(self.uploads.resolve())]),
             patch.object(app, "_sessions", {}),
             patch.object(app, "_login_failures", {}),
         ]

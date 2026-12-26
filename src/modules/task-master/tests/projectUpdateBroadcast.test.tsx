@@ -29,7 +29,6 @@ vi.mock('@/shared/api', () => ({
     projectTaskmaster,
     taskmaster: {
       tasks: vi.fn(async () => ({ ok: true, json: async () => ({ tasks: [] }) })),
-      mcpStatus: vi.fn(async () => ({ ok: true, json: async () => ({}) })),
     },
   },
 }));
@@ -41,6 +40,10 @@ const AUTH = { user: { id: 1 }, token: 'token', isLoading: false };
 
 vi.mock('@/modules/auth', () => ({
   useAuth: () => AUTH,
+}));
+
+vi.mock('@/modules/task-master/context/TasksSettingsContext', () => ({
+  useTasksSettings: () => ({ tasksEnabled: true }),
 }));
 
 const WEBSOCKET = {

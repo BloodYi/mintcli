@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 
 import { Octokit } from '@octokit/rest';
 
-import { appConfigDb, githubTokensDb } from '@/modules/database/index.js';
+import { appConfigDb, githubTokensDb, keepsRecordsInMemory } from '@/modules/database/index.js';
 import { textGenerationService } from '@/modules/text-generation/index.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -83,17 +83,8 @@ export type ExternalIssueItem = {
 const EXTERNAL_TRACKER_KEY = 'issue_tracker_external_config';
 let memoryTrackerConfig: StoredExternalTrackerConfig = {};
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
 function readStoredTrackerConfig(): StoredExternalTrackerConfig {
-  if (shouldUseMemoryOnly()) return { ...memoryTrackerConfig };
+  if (keepsRecordsInMemory()) return { ...memoryTrackerConfig };
   try {
     const raw = appConfigDb.get(EXTERNAL_TRACKER_KEY);
     if (!raw) return {};
@@ -105,7 +96,7 @@ function readStoredTrackerConfig(): StoredExternalTrackerConfig {
 }
 
 function writeStoredTrackerConfig(next: StoredExternalTrackerConfig): void {
-  if (shouldUseMemoryOnly()) {
+  if (keepsRecordsInMemory()) {
     memoryTrackerConfig = { ...next };
     return;
   }

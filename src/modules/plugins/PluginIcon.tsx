@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react';
-import DOMPurify from 'dompurify';
 import { Activity, BarChart3, Blocks, Gauge, Puzzle, Sparkles, Terminal, Wrench, type LucideIcon } from 'lucide-react';
 
 import { api } from '@/shared/api';
@@ -46,7 +45,9 @@ const FORBIDDEN_SVG_ATTRS = [
   'style',
 ];
 
-function sanitizeSvg(svgText: string): string | null {
+async function sanitizeSvg(svgText: string): Promise<string | null> {
+  // Only plugins that bring their own icon file need the sanitizer, so the first page load goes without it.
+  const { default: DOMPurify } = await import('dompurify');
   const sanitized = DOMPurify.sanitize(svgText, {
     USE_PROFILES: { svg: true, svgFilters: true },
     FORBID_TAGS: FORBIDDEN_SVG_TAGS,
@@ -81,9 +82,9 @@ export default function PluginIcon({ pluginName, iconFile, className }: Props) {
         if (!r.ok) return;
         return r.text();
       })
-      .then((text) => {
+      .then(async (text) => {
         if (!text) return;
-        const sanitized = sanitizeSvg(text);
+        const sanitized = await sanitizeSvg(text);
         if (sanitized) {
           svgCache.set(url, sanitized);
           setSvg(sanitized);

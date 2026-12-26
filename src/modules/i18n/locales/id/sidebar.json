@@ -125,7 +125,7 @@
     "deleteSessionsPartialFailure_other": "{{count}} dari {{total}} sesi gagal dihapus. Silakan coba lagi."
   },
   "version": {
-    "updateAvailable": "Perubahan baru di main",
+    "updateAvailable": "Pembaruan tersedia",
     "restartRequired": "Pembaruan terpasang — mulai ulang server untuk menerapkan"
   },
   "search": {

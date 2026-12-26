@@ -88,6 +88,8 @@
     "openInEditor": "在编辑器中打开"
   },
   "mainContent": {
+    "sessionActions": "会话操作",
+    "switchProject": "切换项目",
     "loading": "正在加载 mintcli",
     "settingUpWorkspace": "正在设置您的工作空间...",
     "chooseProject": "选择您的项目",
@@ -100,6 +102,8 @@
     "projectFiles": "项目文件"
   },
   "fileTree": {
+    "searching": "正在搜索文件夹…",
+    "partialResults": "只显示了部分结果。请缩小搜索范围，或展开对应的文件夹。",
     "loading": "正在加载文件...",
     "files": "文件",
     "simpleView": "简单视图",
@@ -241,31 +245,8 @@
     }
   },
   "versionUpdate": {
-    "title": "有可用更新",
-    "newVersionReady": "新版本已准备就绪",
-    "currentVersion": "当前版本",
-    "latestVersion": "最新版本",
-    "whatsNew": "新内容：",
-    "viewFullRelease": "查看完整发布",
-    "updateProgress": "更新进度：",
-    "manualUpgrade": "手动升级：",
-    "npmUpgradeCommand": "git clone https://github.com/BloodYi/mintcli.git && cd mintcli && npm install && npm run build",
-    "manualUpgradeHint": "或点击'立即更新'以自动运行更新。",
-    "updateCompleted": "更新成功完成！",
-    "restartServer": "请重启服务器以应用更改。",
-    "updateFailed": "更新失败",
-    "buttons": {
-      "close": "关闭",
-      "later": "稍后",
-      "copyCommand": "复制命令",
-      "updateNow": "立即更新",
-      "updating": "更新中..."
-    },
     "ariaLabels": {
-      "closeModal": "关闭版本升级模态框",
       "showSidebar": "显示侧边栏",
-      "settings": "设置",
-      "updateAvailable": "有可用更新",
       "closeSidebar": "关闭侧边栏",
       "resizeSidebar": "调整侧边栏宽度"
     }

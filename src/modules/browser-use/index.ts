@@ -1,4 +1,7 @@
-export { default as BrowserUsePanel } from '@/modules/browser-use/BrowserUsePanel';
+import { lazyPanel } from '@/shared/ui/lazyPanel';
+
+// The Browser tab's own screen. Most page loads never open it, so its code is fetched when it first renders.
+export const BrowserUsePanel = lazyPanel(() => import('@/modules/browser-use/BrowserUsePanel'));
 export { default as FloatingBrowserPreview } from '@/modules/browser-use/FloatingBrowserPreview';
 export { default as ChatBrowserWidget } from '@/modules/browser-use/ChatBrowserWidget';
 export { BrowserToolCard } from '@/modules/browser-use/BrowserToolCard';

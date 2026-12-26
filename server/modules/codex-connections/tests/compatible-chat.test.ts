@@ -58,3 +58,44 @@ test('Chat Completions persists native history, carries follow-up context, and m
     closeConnection(); fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a third-party reply is shown while it is written, and never the key in it', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mintcli-api-chat-'));
+  process.env.DATABASE_PATH = path.join(root, 'auth.db');
+  const { initializeDatabase, sessionsDb, closeConnection } = await import('@/modules/database/index.js');
+  const { runCompatibleChat } = await import('../compatible-chat.service.js');
+  await initializeDatabase();
+  const file = path.join(root, 'thread.jsonl');
+  fs.writeFileSync(file, JSON.stringify({ type: 'session_meta', payload: { id: 'test-live', cwd: root } }) + '\n');
+  sessionsDb.createSession('test-live', 'codex', root, 'API test', undefined, undefined, file);
+  const selected = { id: 'test-api', kind: 'api' as const, name: 'API', home: root, apiKey: 'unit-test-key', baseUrl: 'https://1.1.1.1/v1', protocol: 'chat_completions' as const, model: 'test-model', env: {} };
+  const pieces = ['Your key is ', 'unit-', 'test-', 'key, a unit', ' of text.'];
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    async start(controller) {
+      for (const content of pieces) {
+        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`));
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+      controller.close();
+    },
+  }), { headers: { 'content-type': 'text/event-stream' } }));
+
+  try {
+    const rows: Array<{ kind: string; id: string; content: string; isStreaming?: boolean }> = [];
+    await runCompatibleChat('hello', { sessionId: 'test-live' }, { isWebSocketWriter: true, acceptsPartialRows: true, send: (row) => rows.push(row as never) }, selected);
+    const text = rows.filter((row) => row.kind === 'text');
+    const written = text.filter((row) => row.isStreaming).map((row) => row.content);
+    assert.equal(written[0], 'Your key is ');
+    assert.ok(written.every((content) => 'Your key is [密钥已隐藏], a unit of text.'.startsWith(content)), JSON.stringify(written));
+    assert.ok(written.includes('Your key is [密钥已隐藏], a '), 'what may become the key again is held back');
+    assert.deepEqual([text.at(-1)?.content, text.at(-1)?.isStreaming], ['Your key is [密钥已隐藏], a unit of text.', undefined]);
+    assert.equal(new Set(text.map((row) => row.id)).size, 1);
+
+    rows.length = 0;
+    await runCompatibleChat('hello again', { sessionId: 'test-live' }, { isWebSocketWriter: true, send: (row) => rows.push(row as never) }, selected);
+    assert.equal(rows.filter((row) => row.kind === 'text').length, 1);
+  } finally {
+    closeConnection(); fs.rmSync(root, { recursive: true, force: true });
+  }
+});

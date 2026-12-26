@@ -33,6 +33,7 @@ import type {
   ProviderSkillSource,
   QueuedChatMessage,
   SubagentActivity,
+  TaskmasterTask,
   WorkspacePathValidationResult,
 } from '@/shared/types.js';
 
@@ -105,6 +106,20 @@ export function asyncHandler(
   };
 }
 
+/**
+ * Reads one text value from `req.query`.
+ *
+ * Express parses a repeated parameter into an array and `a[b]=c` into an
+ * object; the first text of an array is used, and anything else counts as
+ * missing. Always returns a string ('' when there is none), so callers only
+ * test for emptiness. Used by the Git and Projects routes.
+ */
+export function readQueryString(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0];
+  return '';
+}
+
 // ---------------------------
 //----------------- QUEUED CHAT MESSAGE UTILITIES ------------
 /**
@@ -159,6 +174,17 @@ export class AppError extends Error {
     this.statusCode = options.statusCode ?? 500;
     this.details = options.details;
   }
+}
+
+/**
+ * The text to show for anything that was thrown: an error's message, or the
+ * value itself as text, since JavaScript lets code throw any value.
+ *
+ * Used by the Git, Agent, File Tree and System modules to put a failure into a
+ * response or a log line. It drops the stack, so log the error itself where that matters.
+ */
+export function readErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -858,6 +884,34 @@ export const readStringRecord = (value: unknown): Record<string, string> | undef
 };
 
 // ---------------------------
+//----------------- TASKMASTER UTILITIES ------------
+/**
+ * Lists the tasks in a parsed `.taskmaster/tasks/tasks.json`.
+ *
+ * Understands the three layouts the tasks page shows: a plain list, one `tasks`
+ * array, and one such array per tag, whose tasks are returned together. Any
+ * other content yields an empty list. Used by the projects module for its task
+ * counts and by the Claude runtime to see whether a project has tasks at all.
+ */
+export const readTaskmasterTasks = (tasksFile: unknown): TaskmasterTask[] => {
+  if (!tasksFile || typeof tasksFile !== 'object') {
+    return [];
+  }
+  if (Array.isArray(tasksFile)) {
+    return tasksFile as TaskmasterTask[];
+  }
+
+  const { tasks } = tasksFile as { tasks?: unknown };
+  if (Array.isArray(tasks)) {
+    return tasks as TaskmasterTask[];
+  }
+
+  return Object.values(tasksFile).flatMap((tag: { tasks?: unknown } | null) => (
+    tag && typeof tag === 'object' && Array.isArray(tag.tasks) ? tag.tasks as TaskmasterTask[] : []
+  ));
+};
+
+// ---------------------------
 //----------------- PROVIDER MODEL LOOKUP UTILITIES ------------
 /**
  * Builds the standard "default current model" result used when a provider
@@ -1534,6 +1588,20 @@ export function flattenPromptForWindowsShell(prompt: string): string {
  * OSC and CSI are listed first so their terminators are consumed by the
  * specific alternative rather than by the generic one.
  */
+//----------------- DIAGNOSTIC TEXT ------------
+
+/**
+ * Used by the operations monitor and system process summaries before returning
+ * diagnostic text to the client. Masks common bearer tokens, API key formats,
+ * and sensitive assignments. Do not use this as a reason to log secret material.
+ */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]')
+    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{16,}|mcpo[ar]_[A-Za-z0-9_-]{12,}|ck_[A-Za-z0-9_-]{12,})\b/g, '[REDACTED]')
+    .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*["']?)[^\s"',;]{8,}/gi, '$1[REDACTED]');
+}
+
 const ANSI_ESCAPE_SEQUENCE_REGEX =
   /\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)|(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]|\u001B[ -/]*[0-~]/g;
 

@@ -368,20 +368,11 @@ export class CursorSessionsProvider implements IProviderSessions {
   }
 
   /**
-   * Normalizes live Cursor CLI NDJSON events. Persisted Cursor history is
-   * normalized from SQLite blobs in fetchHistory().
+   * Normalizes what the Cursor CLI prints besides its NDJSON events, which
+   * CursorLiveText reads. Persisted Cursor history is normalized from SQLite
+   * blobs in fetchHistory().
    */
   normalizeMessage(rawMessage: unknown, sessionId: string | null): NormalizedMessage[] {
-    const raw = readObjectRecord(rawMessage);
-    if (raw?.type === 'assistant' && raw.message?.content?.[0]?.text) {
-      return [createNormalizedMessage({
-        kind: 'stream_delta',
-        content: raw.message.content[0].text,
-        sessionId,
-        provider: PROVIDER,
-      })];
-    }
-
     if (typeof rawMessage === 'string' && rawMessage.trim()) {
       return [createNormalizedMessage({
         kind: 'stream_delta',

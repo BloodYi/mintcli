@@ -4,7 +4,7 @@ import { cn } from '@/shared/utils';
 import { api } from '@/shared/api';
 import { useTaskMaster } from '@/modules/task-master/context/TaskMasterContext';
 import { useTaskBoardState } from '@/modules/task-master/hooks/useTaskBoardState';
-import type { PrdFile, TaskBoardView, TaskMasterProject, TaskMasterTask, TaskSelection } from '@/shared/types';
+import type { PrdFile, Project, TaskBoardView, TaskMasterTask, TaskSelection } from '@/shared/types';
 import TaskBoardContent from '@/modules/task-master/TaskBoardContent';
 import TaskBoardToolbar from '@/modules/task-master/TaskBoardToolbar';
 import TaskEmptyState from '@/modules/task-master/TaskEmptyState';
@@ -18,7 +18,7 @@ type TaskBoardProps = {
   className?: string;
   showParentTasks?: boolean;
   defaultView?: TaskBoardView;
-  currentProject?: TaskMasterProject | null;
+  currentProject?: Project | null;
   onTaskCreated?: (() => void) | null;
   onShowPRDEditor?: ((file?: PrdFile) => void) | null;
   existingPRDs?: PrdFile[];
@@ -67,11 +67,7 @@ export default function TaskBoard({
     clearFilters,
   } = useTaskBoardState({ tasks, defaultView });
 
-  const hasTaskMasterDirectory = Boolean(
-    currentProject?.taskMasterConfigured
-      || currentProject?.taskmaster?.hasTaskmaster
-      || projectTaskMaster?.hasTaskmaster,
-  );
+  const hasTaskMasterDirectory = Boolean(projectTaskMaster?.hasTaskmaster);
 
   const loadPrdAndOpenEditor = async (prd: PrdFile) => {
     // Projects are addressed by DB projectId; see the projectName → projectId migration.
@@ -98,8 +94,6 @@ export default function TaskBoard({
   };
 
   const refreshAfterSetup = () => {
-    // setCurrentProject re-reads the project's TaskMaster details itself, so
-    // the refreshProjects() that used to precede it was the same request twice.
     if (currentProject) {
       setCurrentProject(currentProject);
     }

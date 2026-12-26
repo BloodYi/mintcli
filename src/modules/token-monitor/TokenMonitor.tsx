@@ -70,23 +70,22 @@ export type MonitorSnapshot = {
 
 /**
  * Cached upstream release check; unavailable is distinct from no update.
- * `parserChanged` is null when the server cannot prove the bundled parser inputs are unchanged.
+ * `parserChanged` tells whether a newer release changes parser code mintcli runs; null means not checked yet.
  */
 type MonitorUpdate = {
   checkedAt: number; installedVersion: string; latestVersion: string | null; updateAvailable: boolean; status: string; url: string;
-  parserChanged?: boolean | null; parserChangedFiles?: string[];
+  parserChanged?: boolean | null; parserChangedCode?: string[];
 };
 
-// Only releases that change (or may change) the bundled parser warrant the reminder dot.
-const updateNeedsReminder = (update: MonitorUpdate | null) =>
-  Boolean(update && (update.status === 'unavailable' || update.updateAvailable && update.parserChanged !== false));
+// Optional releases and failed release checks stay in the footer; only a necessary update lights the reminder dot.
+const updateNeedsReminder = (update: MonitorUpdate | null) => Boolean(update?.updateAvailable && update.parserChangedCode?.length);
 
 function releaseStatusText(update: MonitorUpdate) {
   if (update.status !== 'ok') return '上游版本检查暂不可用，稍后自动重试';
   if (!update.updateAvailable) return `上游版本已检查：${update.latestVersion}`;
-  if (update.parserChanged === false) return `上游新版本 ${update.latestVersion} 未改动本适配器使用的解析器文件，不提醒；可选更新版本记录`;
-  if (update.parserChanged) return `发现上游新版本 ${update.latestVersion}，解析器有 ${update.parserChangedFiles?.length ?? 0} 个文件变化，可更新适配器并检查接口兼容性`;
-  return `发现上游新版本 ${update.latestVersion}，暂无法确认解析器是否变化，可更新适配器并检查接口兼容性`;
+  if (update.parserChanged === false) return `上游新版本 ${update.latestVersion} 未改动 mintcli 使用的解析代码，无需更新`;
+  if (update.parserChangedCode?.length) return `上游新版本 ${update.latestVersion} 修改了 mintcli 使用的解析代码（${update.parserChangedCode.length} 处），建议更新`;
+  return `发现上游新版本 ${update.latestVersion}，暂时无法确认是否影响 mintcli，稍后自动重试`;
 }
 
 type MonitorContextValue = { open: boolean; toggle: () => void; snapshot: MonitorSnapshot | null; warning: boolean };
@@ -361,7 +360,7 @@ export function TokenMonitorProvider({ sessionId, model, responding, children }:
           {current?.status === 'ok' && !current.replies.length && <p className="text-sm text-muted-foreground">尚未记录到模型回复。</p>}
           {current && <p className="text-xs text-muted-foreground">更新于 {new Date(current.checkedAt).toLocaleTimeString()}</p>}
         </>}
-        <div className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground"><a href="https://github.com/Javis603/token-monitor" target="_blank" rel="noopener noreferrer" className="underline">Javis603/token-monitor</a> · <a href="https://github.com/junhoyeo/tokscale" target="_blank" rel="noopener noreferrer" className="underline">tokscale</a> · <a href="https://github.com/BerriAI/litellm" target="_blank" rel="noopener noreferrer" className="underline">LiteLLM 价格表</a> · mintcli 适配版 v1.31.0{update && <> · 解析器 {update.installedVersion}<div className="mt-1 flex items-start gap-2"><p className="min-w-0 flex-1">{releaseStatusText(update)} ·<a href={update.url} target="_blank" rel="noopener noreferrer" className="underline">查看更新</a></p><MonitorUpdater available={update.status === 'ok' && update.updateAvailable} /></div></>}</div>
+        <div className="mt-4 border-t border-border pt-3 text-xs text-muted-foreground"><a href="https://github.com/Javis603/token-monitor" target="_blank" rel="noopener noreferrer" className="underline">Javis603/token-monitor</a> · <a href="https://github.com/junhoyeo/tokscale" target="_blank" rel="noopener noreferrer" className="underline">tokscale</a> · <a href="https://github.com/BerriAI/litellm" target="_blank" rel="noopener noreferrer" className="underline">LiteLLM 价格表</a> · mintcli 适配版 v1.32.0{update && <> · 解析器 {update.installedVersion}<div className="mt-1 flex items-start gap-2"><p className="min-w-0 flex-1">{releaseStatusText(update)} ·<a href={update.url} target="_blank" rel="noopener noreferrer" className="underline">查看更新</a></p><MonitorUpdater available={update.status === 'ok' && update.updateAvailable} /></div></>}</div>
       </DialogContent>
     </Dialog>
   </MonitorContext.Provider></ReplyModelProvider>;

@@ -118,6 +118,7 @@
     "technicalDetails": "Technische Details"
   },
   "input": {
+    "mobilePlaceholder": "Nachricht schreiben…",
     "placeholder": "/ für Befehle, @ für Dateien eingeben oder {{provider}} etwas fragen...",
     "placeholderDefault": "Nachricht eingeben...",
     "disabled": "Eingabe deaktiviert",
@@ -142,6 +143,7 @@
   "providerSelection": {
     "title": "KI-Assistent wählen",
     "description": "Anbieter auswählen, um eine neue Unterhaltung zu starten",
+    "clickToChange": "Klicken, um das Modell zu wechseln",
     "selectModel": "Modell auswählen",
     "providerInfo": {
       "anthropic": "von Anthropic",
@@ -247,6 +249,15 @@
     "answeredBy": "Beantwortet von {{model}}"
   },
   "composer": {
+    "more": "Mehr",
+    "sideChat": "Nebenchat",
+    "subagents": "Unteragenten",
+    "parallel": "Modelle parallel starten",
+    "stash": "Entwurf ablegen",
+    "stack": "Entwurfsstapel",
+    "copyLink": "Prompt-Link kopieren",
+    "companion": "Schreibtischbegleiter",
+    "usageCost": "Nutzung und Kosten",
     "permissionHeading": "Wie sollen Aktionen von {{provider}} genehmigt werden?",
     "permissionCycleHint": "Tab im Eingabefeld drücken, um den Modus zu wechseln",
     "permissionTriggerLabel": "{{mode}}: {{heading}}",

@@ -154,6 +154,7 @@
     "loading": "Načítání…"
   },
   "input": {
+    "mobilePlaceholder": "Napište zprávu…",
     "placeholder": "Napište / pro příkazy, @ pro soubory nebo dotaz, na který odpoví {{provider}}...",
     "placeholderDefault": "Napište zprávu...",
     "disabled": "Vstup je vypnutý",
@@ -182,6 +183,15 @@
     }
   },
   "composer": {
+    "more": "Více",
+    "sideChat": "Vedlejší chat",
+    "subagents": "Dílčí agenti",
+    "parallel": "Spustit modely souběžně",
+    "stash": "Uložit koncept",
+    "stack": "Zásobník konceptů",
+    "copyLink": "Kopírovat odkaz na zadání",
+    "companion": "Stolní společník",
+    "usageCost": "Využití a náklady",
     "reasoning": "Uvažování",
     "model": "Model",
     "effortDefault": "Výchozí",

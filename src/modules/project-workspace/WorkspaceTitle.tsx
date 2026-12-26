@@ -1,18 +1,19 @@
-import { lazy, Suspense, useState } from 'react';
-import { ArrowRightLeft, Loader2, Share2, Sparkles } from 'lucide-react';
+import { Suspense, useState } from 'react';
+import { ArrowRightLeft, Ellipsis, Pencil, Share2, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { api } from '@/shared/api';
-import { LLMProviderLogo } from '@/shared/ui';
+import { ActionMenu, LLMProviderLogo } from '@/shared/ui';
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 import type { AppTab, LLMProvider, Project, ProjectSession } from '@/shared/types';
 import { usePlugins } from '@/modules/plugins';
 import { getSessionTitle } from '@/shared/utils';
 import { useSessionTitleRename } from '@/modules/project-workspace/hooks/useSessionTitleRename';
 
-const LazyProviderHandoffModal = lazy(() =>
+const LazyProviderHandoffModal = lazyPanel(() =>
   import('@/modules/chat').then((m) => ({ default: m.ProviderHandoffModal })),
 );
-const LazyGuestShareModal = lazy(() =>
+const LazyGuestShareModal = lazyPanel(() =>
   import('@/modules/chat').then((m) => ({ default: m.GuestShareModal })),
 );
 
@@ -54,7 +55,8 @@ function getTabTitle(activeTab: AppTab, shouldShowTasksTab: boolean, t: (key: st
 /**
  * Rendered by WorkspaceHeader to label the workspace with the active session or
  * tab name. On the chat tab the session title can be double-clicked to rename
- * the session in place, as a second way in beside the sidebar's rename.
+ * the session in place, as a second way in beside the sidebar's rename. What
+ * else can be done with the session sits in the menu behind the title.
  */
 export default function WorkspaceTitle({
   activeTab,
@@ -93,8 +95,29 @@ export default function WorkspaceTitle({
     onRenameSession,
   });
 
+  const generateTitle = async () => {
+    if (!selectedSession?.id || generatingTitle) return;
+    setGeneratingTitle(true);
+    try {
+      const res = await api.textGeneration.generateSessionTitle({
+        sessionId: selectedSession.id,
+        apply: true,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { title?: string };
+        if (data.title) {
+          await onRenameSession(selectedSession.id, data.title);
+        }
+      }
+    } catch {
+      // Silently ignore when lightweight text model is not configured.
+    } finally {
+      setGeneratingTitle(false);
+    }
+  };
+
   return (
-    <div className={compact ? 'flex min-w-0 items-center gap-1.5' : 'scrollbar-hide flex min-w-28 flex-1 items-center gap-2 overflow-x-auto'}>
+    <div className={compact ? 'flex min-w-0 items-center gap-1.5' : 'flex min-w-28 items-center gap-2'}>
       {showSessionIcon && (
         <div className={compact ? 'flex h-4 w-4 flex-shrink-0 items-center justify-center' : 'flex h-5 w-5 flex-shrink-0 items-center justify-center'}>
           <LLMProviderLogo provider={selectedSession?.__provider} className={compact ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
@@ -131,58 +154,43 @@ export default function WorkspaceTitle({
                 >
                   {sessionTitle}
                 </h2>
-                {!compact && selectedSession?.id && (
-                  <button
-                    type="button"
-                    disabled={generatingTitle}
-                    onClick={async () => {
-                      if (!selectedSession?.id || generatingTitle) return;
-                      setGeneratingTitle(true);
-                      try {
-                        const res = await api.textGeneration.generateSessionTitle({
-                          sessionId: selectedSession.id,
-                          apply: true,
-                        });
-                        if (res.ok) {
-                          const data = (await res.json()) as { title?: string };
-                          if (data.title) {
-                            await onRenameSession(selectedSession.id, data.title);
-                          }
-                        }
-                      } catch {
-                        // Silently ignore when lightweight text model is not configured.
-                      } finally {
-                        setGeneratingTitle(false);
-                      }
-                    }}
-                    title="使用轻量文本模型自动重生成会话标题"
-                    aria-label="自动生成会话标题"
-                    className="shrink-0 rounded p-0.5 text-muted-foreground/60 transition-colors hover:bg-muted hover:text-primary disabled:opacity-40"
-                  >
-                    {generatingTitle ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
-                  </button>
-                )}
-                {!compact && selectedSession?.id && (
-                  <button
-                    type="button"
-                    onClick={() => setHandoffOpen(true)}
-                    title="会中切换引擎交接（Portable Context Handoff）"
-                    aria-label="切换引擎交接"
-                    className="shrink-0 rounded p-0.5 text-muted-foreground/60 transition-colors hover:bg-muted hover:text-primary"
-                  >
-                    <ArrowRightLeft className="h-3 w-3" />
-                  </button>
-                )}
-                {!compact && selectedSession?.id && (
-                  <button
-                    type="button"
-                    onClick={() => setShareOpen(true)}
-                    title="生成 24h 访客临时围观链接（Guest Link）"
-                    aria-label="分享访客链接"
-                    className="shrink-0 rounded p-0.5 text-muted-foreground/60 transition-colors hover:bg-muted hover:text-primary"
-                  >
-                    <Share2 className="h-3 w-3" />
-                  </button>
+                {!compact && selectedSession.id && (
+                  <ActionMenu
+                    label={t('mainContent.sessionActions')}
+                    icon={Ellipsis}
+                    iconOnly
+                    portal
+                    align="left"
+                    variant="ghost"
+                    size="icon"
+                    triggerClassName="h-6 w-6 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
+                    items={[
+                      { key: 'rename', label: '重命名', badge: '双击标题', icon: Pencil, onSelect: startRenaming },
+                      {
+                        key: 'generate-title',
+                        label: '自动生成标题',
+                        description: '用轻量文本模型重新取名',
+                        icon: Sparkles,
+                        loading: generatingTitle,
+                        onSelect: () => void generateTitle(),
+                      },
+                      {
+                        key: 'handoff',
+                        label: '切换引擎交接',
+                        description: '带上当前上下文，换一个引擎继续',
+                        icon: ArrowRightLeft,
+                        showDividerBefore: true,
+                        onSelect: () => setHandoffOpen(true),
+                      },
+                      {
+                        key: 'share',
+                        label: '分享访客链接',
+                        description: '生成 24 小时内有效的临时围观链接',
+                        icon: Share2,
+                        onSelect: () => setShareOpen(true),
+                      },
+                    ]}
+                  />
                 )}
               </div>
             )}

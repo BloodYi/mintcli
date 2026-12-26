@@ -16,12 +16,34 @@ router.get('/official-logins/:flowId', asyncHandler(async (req, res) => { res.js
 router.post('/official-logins/:flowId/code', asyncHandler(async (req, res) => { res.json(officialLoginService.submit(String(req.params.flowId), req.body?.code)); }));
 router.delete('/official-logins/:flowId', asyncHandler(async (req, res) => { res.json(officialLoginService.cancel(String(req.params.flowId))); }));
 
-router.get('/', asyncHandler(async (_req, res) => { res.json(await agentConnectionsService.catalog(_req.query.refresh === 'true')); }));
+router.get('/', asyncHandler(async (req, res) => {
+  res.json(await agentConnectionsService.catalog(req.query.refresh === 'true' ? 'new' : req.query.known === 'true' ? 'known' : 'current'));
+}));
 router.get('/quotas', asyncHandler(async (req, res) => {
   res.json(await agentConnectionsService.quotasSummary(
     req.query.refresh === 'true',
     (req as typeof req & { user?: { id?: number } }).user?.id,
   ));
+}));
+router.get('/overage-balances', asyncHandler(async (req, res) => {
+  res.json(await agentConnectionsService.overageBalances(req.query.refresh === 'true'));
+}));
+router.get('/:id/overage', asyncHandler(async (req, res) => {
+  res.json(await agentConnectionsService.getOverageBalance(String(req.params.id), req.query.force === 'true'));
+}));
+router.post('/:id/overage', asyncHandler(async (req, res) => {
+  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, unknown> : null;
+  if (!body || typeof body.enabled !== 'boolean') {
+    throw new AppError('请提供布尔值 enabled（true 开启 / false 关闭）', { code: 'INVALID_OVERAGE_REQUEST', statusCode: 400 });
+  }
+  const rawLimit = body.hardLimitDollars;
+  if (rawLimit !== undefined && (typeof rawLimit !== 'number' || !Number.isFinite(rawLimit) || rawLimit <= 0 || rawLimit > 2_147_483_647)) {
+    throw new AppError('hardLimitDollars 必须是正数', { code: 'INVALID_OVERAGE_REQUEST', statusCode: 400 });
+  }
+  res.json(await agentConnectionsService.setOverageBalance(String(req.params.id), {
+    enabled: body.enabled,
+    ...(rawLimit !== undefined ? { hardLimitDollars: rawLimit } : {}),
+  }));
 }));
 router.post('/:id/select', asyncHandler(async (req, res) => {
   const sessionId = req.body?.sessionId;

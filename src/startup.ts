@@ -6,7 +6,7 @@
  * in. Over a slow connection those round trips are most of the loading time, so
  * they are started here together; `sendAhead` hands each answer to its reader.
  */
-import { authenticatedRequest, sessionMessagesUrl } from '@/shared/api';
+import { KNOWN_ACCOUNTS_URL, authenticatedRequest, sessionMessagesUrl } from '@/shared/api';
 import { isAuthTokenExpired } from '@/shared/authToken';
 import { SESSION_MESSAGES_PAGE_SIZE } from '@/shared/constants';
 import { sendAhead } from '@/shared/sentAhead';
@@ -24,11 +24,15 @@ if (!IS_PLATFORM && route && token && !isAuthTokenExpired(token)) {
     '/api/user/onboarding-status',
     '/api/user/preferences',
     '/api/projects',
+    KNOWN_ACCOUNTS_URL,
     ...(sessionId ? [
       `/api/providers/sessions/${sessionId}`,
       sessionMessagesUrl(sessionId, { limit: SESSION_MESSAGES_PAGE_SIZE, offset: 0 }),
     ] : []),
   ], authenticatedRequest());
-  // App.tsx loads the same chunk once the sign-in check is through, and reports a failure.
+  // App.tsx loads the workspace once the sign-in check is through, and the workspace then loads
+  // the chat. Asking for both here saves two waits; the code that needs them reports a failure.
+  // The chat is named by its file because the module's index does not contain it, only a lazy import.
   import('@/modules/project-workspace').catch(() => undefined);
+  import('@/modules/chat/ChatInterface').catch(() => undefined);
 }

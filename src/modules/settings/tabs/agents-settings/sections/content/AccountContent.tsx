@@ -1,10 +1,11 @@
 import { AlertTriangle, LogIn, Settings2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { OverageBalancesPanel } from '@/modules/agent-connections';
 import ProviderCliVersion from '@/modules/settings/tabs/agents-settings/sections/content/ProviderCliVersion';
 import { Badge, Button, LLMProviderLogo } from '@/shared/ui';
 import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
-import type { AgentProvider, ProviderAuthStatus, ProviderAuthSubscriptionOverride } from '@/shared/types';
+import type { AgentProvider, OverageProvider, ProviderAuthStatus, ProviderAuthSubscriptionOverride } from '@/shared/types';
 
 type AccountContentProps = {
   agent: AgentProvider;
@@ -116,6 +117,7 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
       <OpenAccountManagerButton description="添加、登录和切换 Antigravity 账号，查看各账号额度。" />
       <p role="status" className="text-sm text-muted-foreground">{authStatus.loading ? '正在检查 Antigravity 连接…' : authStatus.authenticated ? `已连接${authStatus.email ? ' · ' + authStatus.email : ''}` : 'Antigravity 尚未连接，请检查原生服务和账号授权。'}</p>
       <ProviderCliVersion key={agent} agent={agent} installedVersion={authStatus.installedVersion ?? null} textClass="text-foreground" subtextClass="text-muted-foreground" />
+      <OverageBalancesPanel providerFilter="antigravity" showApiSlot={false} />
       <p className="border-t border-border/50 pt-3 text-sm text-muted-foreground">Antigravity 通过原生服务连接；权限、MCP 和技能由原生服务管理。</p>
     </div>;
   }
@@ -130,6 +132,9 @@ export default function AccountContent({ agent, authStatus, onLogin }: AccountCo
         )}
         {!authStatus.loading && authStatus.subscriptionOverride && <SubscriptionOverrideNotice override={authStatus.subscriptionOverride} />}
         <ProviderCliVersion key={agent} agent={agent} installedVersion={authStatus.installedVersion ?? null} textClass={config.textClass} subtextClass={config.subtextClass} />
+        {(['codex', 'claude', 'cursor'] as const).includes(agent as Exclude<OverageProvider, 'antigravity'>) && (
+          <OverageBalancesPanel providerFilter={agent as OverageProvider} showApiSlot={false} />
+        )}
       </div>
     );
   }

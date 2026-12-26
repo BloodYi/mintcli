@@ -13,7 +13,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException
-import app
+import account_quota
+import account_store
+import agy_homes
+import bridge_settings as settings
 import acp_client
 
 
@@ -24,14 +27,14 @@ class CliLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.pid_log = self.root / "pids"
         self.wrapper = self.root / "fake-agy"
         self.patches = [
-            patch.object(app, "AGY_BIN", str(self.wrapper)),
-            patch.object(app, "SCRATCH", self.root),
-            patch.object(app, "ACTIVE_TOKEN_FILE", self.root / "missing-token"),
-            patch.object(app, "_quota_cache", {"data": None, "timestamp": 0.0, "retry_at": 0.0}),
-            patch.object(app, "_quota_lock", asyncio.Lock()),
-            patch.object(app, "QUOTA_TIMEOUT_SECONDS", 0.2, create=True),
+            patch.object(settings, "AGY_BIN", str(self.wrapper)),
+            patch.object(settings, "SCRATCH", self.root),
+            patch.object(settings, "ACTIVE_TOKEN_FILE", self.root / "missing-token"),
+            patch.object(account_quota, "quota_cache", {"data": None, "timestamp": 0.0, "retry_at": 0.0}),
+            patch.object(account_quota, "_quota_lock", asyncio.Lock()),
+            patch.object(account_quota, "QUOTA_TIMEOUT_SECONDS", 0.2, create=True),
             patch.object(acp_client, "ACP_SETUP_TIMEOUT_SECONDS", 0.15, create=True),
-            patch.object(app, "_agy_environment", lambda: dict(os.environ)),
+            patch.object(agy_homes, "agy_environment", lambda: dict(os.environ)),
             patch.dict(os.environ, {"FAKE_PID_LOG": str(self.pid_log)}),
         ]
         for item in self.patches:
@@ -71,7 +74,7 @@ class CliLifecycleTests(unittest.IsolatedAsyncioTestCase):
                             f"CLI process {pid} was left running")
 
     async def quota(self):
-        return await asyncio.wait_for(app._fetch_quota_from_agy(), timeout=4)
+        return await asyncio.wait_for(account_quota.fetch_quota_from_agy(), timeout=4)
 
     async def test_quota_timeout_reaps_both_and_backs_off(self):
         self.fake("signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n")
@@ -87,14 +90,14 @@ class CliLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.pids()), 2)
         self.assert_stopped(self.pids())
         with self.assertRaises(HTTPException) as cached:
-            await app._fetch_quota_from_agy(force=True)
+            await account_quota.fetch_quota_from_agy(force=True)
         self.assertIn("Retry-After", cached.exception.headers)
         self.assertEqual(len(self.pids()), 2)
 
     async def test_quota_cancellation_reaps_both(self):
         self.fake("signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n")
-        with patch.object(app, "QUOTA_TIMEOUT_SECONDS", 10, create=True):
-            task = asyncio.create_task(app._fetch_quota_from_agy())
+        with patch.object(account_quota, "QUOTA_TIMEOUT_SECONDS", 10, create=True):
+            task = asyncio.create_task(account_quota.fetch_quota_from_agy())
             await self.wait_pids(2)
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):
@@ -122,8 +125,8 @@ class CliLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_quota_success_and_account_cache_reset(self):
         self.fake("if '-p=/usage' in sys.argv:\n print('Gemini 4 Argon\\tWeekly Limit Remaining\\t90%\\tTomorrow')\nelse:\n print('Remaining credits 7')\n")
-        app._quota_cache.update(retry_at=time.monotonic() + 60, error_status=504)
-        app._clear_quota_cache()
+        account_quota.quota_cache.update(retry_at=time.monotonic() + 60, error_status=504)
+        account_store._clear_quota_cache()
         result = await self.quota()
         self.assertEqual(result["credits"], 7)
         self.assertEqual(result["quotas"][0]["percentage"], 90)
@@ -139,7 +142,7 @@ class CliLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "Claude and GPT models\tWeekly Limit Remaining\t100%\t\n"
             "Claude and GPT models\tFive Hour Limit Remaining\t100%\n"
         )
-        parsed = app._parse_usage_output(sample)
+        parsed = account_quota._parse_usage_output(sample)
         self.assertEqual(len(parsed), 4)
         self.assertEqual([item["percentage"] for item in parsed], [92, 91, 100, 100])
         self.assertEqual(parsed[2]["resets_at"], "")
@@ -155,13 +158,13 @@ class CliLifecycleTests(unittest.IsolatedAsyncioTestCase):
             " print('Claude and GPT models\\tFive Hour Limit Remaining\\t100%')\n"
         )
         with (
-            patch.object(app, "ACCOUNTS_DIR", accounts_dir),
-            patch.object(app, "_account_quota_cache", {}),
-            patch.object(app, "_account_quota_locks", {}),
-            patch.object(app, "_agy_environment", lambda account_id=None: dict(os.environ)),
+            patch.object(settings, "ACCOUNTS_DIR", accounts_dir),
+            patch.object(account_quota, "_account_quota_cache", {}),
+            patch.object(account_quota, "_account_quota_locks", {}),
+            patch.object(agy_homes, "agy_environment", lambda account_id=None: dict(os.environ)),
         ):
             first = await asyncio.wait_for(
-                app._fetch_quota_for_account("acc-two", force=False, include_credits=False),
+                account_quota.fetch_quota_for_account("acc-two", force=False, include_credits=False),
                 timeout=4,
             )
             self.assertEqual(first["account_id"], "acc-two")
@@ -170,9 +173,9 @@ class CliLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.pids()), 1)
             self.assertTrue((self.root / "account_quotas.json").exists())
             # Clearing memory cache still serves persisted disk snapshot without spawning CLI again.
-            app._account_quota_cache.clear()
+            account_quota._account_quota_cache.clear()
             second = await asyncio.wait_for(
-                app._fetch_quota_for_account("acc-two", force=False, include_credits=False),
+                account_quota.fetch_quota_for_account("acc-two", force=False, include_credits=False),
                 timeout=4,
             )
             self.assertTrue(second["cached"])

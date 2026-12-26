@@ -9,7 +9,7 @@ import { createProjectCloneRouter } from '@/modules/projects/project-clone.route
 import { createPendingCloneRequests } from '@/modules/projects/services/project-clone-request.service.js';
 import { startCloneProject } from '@/modules/projects/services/project-clone.service.js';
 import { getProjectTaskMaster } from '@/modules/projects/services/projects-has-taskmaster.service.js';
-import { AppError, asyncHandler, createApiSuccessResponse, getPrimaryWorkspaceRoot, validateWorkspacePath } from '@/shared/utils.js';
+import { AppError, asyncHandler, createApiSuccessResponse, getPrimaryWorkspaceRoot, readQueryString, validateWorkspacePath } from '@/shared/utils.js';
 
 const execFileAsync = promisify(execFile);
 import { getArchivedProjectsWithSessions, getProjectSessionsPage, getProjectsWithSessions } from '@/modules/projects/services/projects-with-sessions-fetch.service.js';
@@ -27,20 +27,8 @@ const PENDING_CLONE_REQUEST_TTL_MS = 60_000;
 
 const router = express.Router();
 
-function readQueryStringValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-
-  if (Array.isArray(value) && typeof value[0] === 'string') {
-    return value[0];
-  }
-
-  return '';
-}
-
 function readOptionalNumericQueryValue(value: unknown): number | null {
-  const rawValue = readQueryStringValue(value).trim();
+  const rawValue = readQueryString(value).trim();
   if (!rawValue) {
     return null;
   }
@@ -50,7 +38,7 @@ function readOptionalNumericQueryValue(value: unknown): number | null {
 }
 
 function parseNonNegativeIntQuery(value: unknown, name: string, fallback: number): number {
-  const rawValue = readQueryStringValue(value).trim();
+  const rawValue = readQueryString(value).trim();
   if (!rawValue) {
     return fallback;
   }
@@ -70,8 +58,8 @@ router.get(
   '/',
   asyncHandler(async (req, res) => {
     const skipSynchronization =
-      readQueryStringValue(req.query.skipSynchronization).trim() === '1' ||
-      readQueryStringValue(req.query.skipSync).trim() === '1';
+      readQueryString(req.query.skipSynchronization).trim() === '1' ||
+      readQueryString(req.query.skipSync).trim() === '1';
     const sessionsLimit = readOptionalNumericQueryValue(req.query.sessionsLimit) ?? undefined;
     const sessionsOffset = readOptionalNumericQueryValue(req.query.sessionsOffset) ?? undefined;
     const projects = await getProjectsWithSessions({

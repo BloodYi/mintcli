@@ -363,6 +363,9 @@ const del = withBody('DELETE');
 // Exported for the consumers that cannot go through `authenticatedFetch`:
 // `EventSource` and `XMLHttpRequest` need a bare URL.
 
+/** The account list as it was last known, which comes at once. Used by startup.ts, which asks for it ahead of its reader. */
+export const KNOWN_ACCOUNTS_URL = '/api/agent-connections?known=true';
+
 /**
  * Persisted messages for one session. Omitting `limit` requests the whole
  * transcript; passing one always pairs it with an explicit offset so automatic
@@ -433,11 +436,10 @@ const pluginAssetPath = (pluginName: string, assetFile: string) =>
 // import a named method instead of assembling URLs of their own.
 
 // Public GitHub requests must never inherit MintCLI authentication headers.
-async function readMintRevision(path: string, signal: AbortSignal, allowMissingRevision = false) {
+async function readMintRevision(path: string, signal: AbortSignal) {
   const response = await fetch('https://api.github.com/repos/BloodYi/mintcli/' + path, {
     signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store',
   });
-  if (allowMissingRevision && response.status === 404) return null;
   if (!response.ok) throw new Error('Version check failed');
   return response.json();
 }
@@ -449,19 +451,17 @@ export const api = {
       const head = await readMintRevision('git/ref/heads/main', signal);
       const latest: unknown = head?.object?.sha;
       if (typeof latest !== 'string' || !/^[a-f0-9]{40}$/.test(latest)) throw new Error('Invalid revision');
-      if (!/^[a-f0-9]{40}$/.test(commit)) return { latest, status: 'unknown' as const };
+      if (!commit) return { latest, status: 'unknown' as const };
       if (latest === commit) return { latest, status: 'current' as const };
       // A custom build can be ahead of main or on a different branch.
       // Page one includes changed files. Treat incomplete comparisons conservatively.
-      const comparison = await readMintRevision(`compare/${commit}...${latest}?page=1&per_page=1`, signal, true);
-      if (comparison === null) return { latest, status: 'custom' as const };
+      const comparison = await readMintRevision(`compare/${commit}...${latest}?page=1&per_page=1`, signal);
       switch (comparison.status) {
-        case 'identical': return { latest, status: 'current' as const };
         case 'ahead': {
           const files = comparison.files;
           const documentation = (path: unknown) => typeof path === 'string'
             && /^(?:README(?:[.][a-z-]+)?|docs\/.+)[.]md$/i.test(path);
-          if (Array.isArray(files) && files.length < 300
+          if (Array.isArray(files) && files.length > 0 && files.length < 300
               && files.every(file => documentation(file?.filename)
                 && (file.status !== 'renamed' || documentation(file.previous_filename)))) {
             return { latest, status: 'current' as const };
@@ -572,8 +572,13 @@ export const api = {
     officialLoginStatus: (id: string) => get('/api/agent-connections/official-logins/' + encodeURIComponent(id)),
     submitOfficialLogin: (id: string, code: string) => post('/api/agent-connections/official-logins/' + encodeURIComponent(id) + '/code', { code }),
     cancelOfficialLogin: (id: string) => del('/api/agent-connections/official-logins/' + encodeURIComponent(id)),
-    list: (force = false) => get('/api/agent-connections' + (force ? '?refresh=true' : '')),
+    /** `known` answers at once and can be outdated, `new` asks every account again. */
+    list: (freshness?: 'known' | 'new') => get(freshness === 'known' ? KNOWN_ACCOUNTS_URL : '/api/agent-connections' + query({ refresh: freshness === 'new' })),
     quotas: (refresh = false, signal?: AbortSignal) => get('/api/agent-connections/quotas' + query({ refresh }), { signal }),
+    overageBalances: (refresh = false, signal?: AbortSignal) => get('/api/agent-connections/overage-balances' + query({ refresh }), { signal }),
+    overage: (id: string, force = false, signal?: AbortSignal) => get('/api/agent-connections/' + encodeURIComponent(id) + '/overage' + query({ force }), { signal }),
+    setOverage: (id: string, body: { enabled: boolean; hardLimitDollars?: number }) =>
+      post('/api/agent-connections/' + encodeURIComponent(id) + '/overage', body),
     select: (id: string, sessionId?: string | null) => post('/api/agent-connections/' + encodeURIComponent(id) + '/select', sessionId ? { sessionId } : {}),
     quota: (id: string, force = false, signal?: AbortSignal) => get('/api/agent-connections/' + encodeURIComponent(id) + '/quota' + query({ force }), { signal }),
     saveClaude: (body: unknown) => post('/api/agent-connections/claude/accounts', body),
@@ -621,11 +626,22 @@ export const api = {
     logout: () => post('/api/auth/logout'),
   },
 
+  // These public links carry their own authorization. Never attach a workspace session.
+  guest: {
+    view: (token: string, signal: AbortSignal) =>
+      fetch(`/api/guest/${encodeURIComponent(token)}`, { credentials: 'omit', cache: 'no-store', signal }),
+    propose: (token: string, payload: { guestName: string; message: string }) =>
+      fetch(`/api/guest/${encodeURIComponent(token)}/propose`, {
+        method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+  },
+
   // Protected endpoints
   // config endpoint removed - no longer needed (frontend uses window.location)
   // After the projectName → projectId migration the path/query identifier is
   // the DB-assigned `projectId`; parameter names reflect that for clarity.
-  projects: () => get('/api/projects'),
+  projects: (options: ApiRequestOptions = {}) => get('/api/projects', options),
   archivedProjects: () => get('/api/projects/archived'),
   projectSessions: (
     projectId: string,
@@ -762,8 +778,12 @@ export const api = {
     get(fileContentPath(projectId, filePath), options),
   saveFile: (projectId: string, filePath: string, content: string) =>
     put(`/api/file-tree/projects/${projectId}/file`, { filePath, content }),
-  getFiles: (projectId: string, options: ApiRequestOptions = {}) =>
-    get(`/api/file-tree/projects/${projectId}/files${query({ respectGitignore: true })}`, options),
+  // Browsing loads one directory. Name pickers and search return only matching branches.
+  getFiles: (
+    projectId: string,
+    options: ApiRequestOptions = {},
+    listing: { directory?: string; match?: string; namesOnly?: boolean } = {},
+  ) => get(`/api/file-tree/projects/${encodeURIComponent(projectId)}/files${query({ respectGitignore: true, ...listing })}`, options),
   searchProjectContent: (
     projectId: string,
     params: { q: string; caseSensitive?: boolean; regex?: boolean; glob?: string; limit?: number },
@@ -1009,7 +1029,6 @@ export const api = {
       put(`/api/taskmaster/update-task/${projectId}/${taskId}`, updates),
 
     tasks: (projectId: string) => get(`/api/taskmaster/tasks/${encodeURIComponent(projectId)}`),
-    mcpStatus: () => get('/api/taskmaster/mcp-status'),
     installationStatus: () => get('/api/taskmaster/installation-status'),
 
     prdFiles: (projectId: string) => get(`/api/taskmaster/prd/${encodeURIComponent(projectId)}`),
@@ -1371,8 +1390,8 @@ export const api = {
   },
 
   system: {
-    update: () => post('/api/system/update'),
-    hostResources: (options: ApiRequestOptions = {}) => get('/api/system/host-resources', options),
+    hostResources: (options: ApiRequestOptions = {}, summary = false) =>
+      get(`/api/system/host-resources${query({ summary })}`, options),
     killPid: (pid: number) => post('/api/system/host-resources/kill-pid', { pid }),
   },
 };

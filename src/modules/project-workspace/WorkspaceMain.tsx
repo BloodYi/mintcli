@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useState } from 'react';
 
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 import { useAgyApiConnection, useThinkTranslateConfig } from '@/modules/antigravity';
 import { ChatInterface } from '@/modules/chat';
 import { PluginTabContent } from '@/modules/plugins';
@@ -17,13 +18,17 @@ import MobileAccountSheet from '@/modules/project-workspace/MobileAccountSheet';
 import MobileWorkspaceSheet from '@/modules/project-workspace/MobileWorkspaceSheet';
 import WorkspaceStateView from '@/modules/project-workspace/WorkspaceStateView';
 import WorkspaceErrorBoundary from '@/modules/project-workspace/WorkspaceErrorBoundary';
+import NewChatProjectPicker from '@/modules/project-workspace/NewChatProjectPicker';
 import ProjectContentSearchDialog from '@/modules/project-workspace/ProjectContentSearchDialog';
 
-const FileTree = React.lazy(async () => ({ default: (await import('@/modules/file-tree')).FileTree }));
+const FileTree = lazyPanel(async () => ({ default: (await import('@/modules/file-tree')).FileTree }));
 
-const StandaloneShell = React.lazy(async () => ({ default: (await import('@/modules/standalone-shell')).StandaloneShell }));
+const StandaloneShell = lazyPanel(async () => ({ default: (await import('@/modules/standalone-shell')).StandaloneShell }));
 
-const GitPanel = React.lazy(async () => ({ default: (await import('@/modules/git-panel')).GitPanel }));
+const GitPanel = lazyPanel(async () => ({ default: (await import('@/modules/git-panel')).GitPanel }));
+
+// One element for the whole page: it reads the projects itself, and a new element would re-render memo(ChatInterface).
+const NEW_CHAT_PROJECT_PICKER = <NewChatProjectPicker />;
 
 type WorkspaceMainProps = {
   selectedProject: Project | null;
@@ -82,7 +87,8 @@ function WorkspaceMain({
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
   const [mobileAccountSlot, setMobileAccountSlot] = useState<HTMLDivElement | null>(null);
   const [mobileToolsSlot, setMobileToolsSlot] = useState<HTMLDivElement | null>(null);
-  const [mobileExportSlot, setMobileExportSlot] = useState<HTMLDivElement | null>(null);
+  // Where the chat's export button goes: into the workspace sheet on phones, beside the title in the header otherwise.
+  const [exportSlot, setExportSlot] = useState<HTMLDivElement | null>(null);
   // Header element the chat's desktop account switcher portals into; set by WorkspaceHeader's callback ref.
   const [desktopAccountSlot, setDesktopAccountSlot] = useState<HTMLDivElement | null>(null);
   const [contentSearchOpen, setContentSearchOpen] = useState(false);
@@ -133,6 +139,12 @@ function WorkspaceMain({
   const [revealDirectory, setRevealDirectory] = useState<DirectoryRevealRequest | null>(null);
 
   const shouldShowTasksTab = Boolean(tasksEnabled && isTaskMasterInstalled);
+  // The tasks panel asks for its documents when it mounts, so it waits for its first visit. After
+  // that it stays mounted while hidden, which keeps its filters.
+  const [tasksTabVisited, setTasksTabVisited] = useState(false);
+  useEffect(() => {
+    if (activeTab === 'tasks') setTasksTabVisited(true);
+  }, [activeTab]);
   const shouldShowBrowserTab = browserUseEnabled;
 
   const {
@@ -172,6 +184,10 @@ function WorkspaceMain({
   // an editor-divider drag.
   const showAllTasks = useCallback(() => {
     setActiveTab('tasks');
+  }, [setActiveTab]);
+
+  const showBrowserTab = useCallback(() => {
+    setActiveTab('browser');
   }, [setActiveTab]);
 
   const openFile = useCallback((filePath: string) => {
@@ -246,6 +262,7 @@ function WorkspaceMain({
         onOpenPlugins={handleOpenPlugins}
         onOpenContentSearch={() => setContentSearchOpen(true)}
         onDesktopAccountSlotChange={isMobile ? undefined : setDesktopAccountSlot}
+        onExportSlotChange={isMobile ? undefined : setExportSlot}
       />
 
       <ProjectContentSearchDialog
@@ -275,7 +292,7 @@ function WorkspaceMain({
             onShowSettings={onShowSettings}
             onOpenQuickSettings={handleOpenQuickSettings}
             onToolsSlotChange={setMobileToolsSlot}
-            onExportSlotChange={setMobileExportSlot}
+            onExportSlotChange={setExportSlot}
           />
         </>
       )}
@@ -292,7 +309,7 @@ function WorkspaceMain({
                   desktopAccountSlot={isMobile ? null : desktopAccountSlot}
                   isEditorDocked={!isMobile && Boolean(editingFile) && !editorExpanded}
                   mobileToolsSlot={isMobile ? mobileToolsSlot : null}
-                  mobileExportSlot={isMobile ? mobileExportSlot : null}
+                  exportSlot={exportSlot}
                   onCloseMobileAccount={isMobile ? handleCloseMobileAccount : undefined}
                   onCloseMobileControls={isMobile ? handleCloseMobileControls : undefined}
                   onActiveConnectionChange={setActiveConnection}
@@ -315,7 +332,8 @@ function WorkspaceMain({
                   externalMessageUpdate={externalMessageUpdate}
                   newSessionTrigger={newSessionTrigger}
                   onShowAllTasks={tasksEnabled ? showAllTasks : null}
-                  onOpenBrowserTab={shouldShowBrowserTab ? () => setActiveTab('browser') : undefined}
+                  onOpenBrowserTab={shouldShowBrowserTab ? showBrowserTab : undefined}
+                  projectPicker={NEW_CHAT_PROJECT_PICKER}
                 />
               </React.Suspense>
             </WorkspaceErrorBoundary>
@@ -356,8 +374,7 @@ function WorkspaceMain({
             </div>
           )}
 
-          </React.Suspense>
-          {shouldShowTasksTab && <TaskMasterPanel isVisible={activeTab === 'tasks'} />}
+          {shouldShowTasksTab && tasksTabVisited && <TaskMasterPanel isVisible={activeTab === 'tasks'} />}
 
           {shouldShowBrowserTab && activeTab === 'browser' && (
             <div className="h-full overflow-hidden">
@@ -378,6 +395,7 @@ function WorkspaceMain({
               />
             </div>
           )}
+          </React.Suspense>
         </div>
 
         <EditorSidebar

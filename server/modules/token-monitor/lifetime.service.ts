@@ -45,6 +45,7 @@ const SOURCE_PROVIDER: Record<string, string> = {
   'agy-session': 'antigravity', 'agy-unlisted': 'antigravity',
   'codex-subagent': 'codex', 'codex-unlisted': 'codex',
   'claude-subagent': 'claude', 'claude-unlisted': 'claude',
+  'cursor-unlisted': 'cursor',
 };
 
 /** Model labels the ledger needs prices for. Used by the monitor service before `usageSummary`. */

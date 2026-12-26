@@ -394,6 +394,9 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
     const timestamp = normalizeProviderTimestamp(raw.time ?? raw.timestamp);
     const part = readEventPart(raw);
     const toolState = readObjectRecord(part.state) ?? {};
+    // A part has a start as soon as the model begins it, and an end when it is complete.
+    const partTime = readObjectRecord(part.time);
+    const isUnfinished = Boolean(partTime?.start) && !partTime?.end;
     const partMessageId = readOptionalString(part.messageID);
     const partId = readOptionalString(part.id);
     // Same id the history reader gives this part, so a reload does not duplicate it.
@@ -410,12 +413,12 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
       }
 
       const content = extractText(raw.text ?? raw.delta ?? raw.message ?? part.text);
-      if (!content.trim()) {
+      if (!content.trim() && !isUnfinished) {
         return [];
       }
 
-      // A nested text part arrives once, complete: as its own assistant row it
-      // keeps the history id instead of merging with the next part's stream.
+      // As its own assistant row a nested text part keeps the history id
+      // instead of merging with the next part's stream.
       if (typeof part.text === 'string') {
         return [createNormalizedMessage({
           id: baseId,
@@ -425,6 +428,7 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
           kind: 'text',
           role: 'assistant',
           content,
+          ...(isUnfinished ? { isStreaming: true } : {}),
         })];
       }
 
@@ -440,7 +444,7 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
 
     if (type === 'reasoning') {
       const content = extractText(raw.text ?? raw.delta ?? raw.message ?? part.text);
-      if (!content.trim()) {
+      if (!content.trim() && !isUnfinished) {
         return [];
       }
 
@@ -451,6 +455,7 @@ export class OpenCodeSessionsProvider implements IProviderSessions {
         provider: PROVIDER,
         kind: 'thinking',
         content,
+        ...(isUnfinished ? { isStreaming: true } : {}),
       })];
     }
 

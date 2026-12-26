@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 
 import { api } from '@/shared/api';
@@ -114,35 +114,8 @@ const projectsHaveChanges = (
       nextProject.fullPath !== prevProject.fullPath ||
       Boolean(nextProject.isStarred) !== Boolean(prevProject.isStarred) ||
       serialize(nextProject.sessionMeta) !== serialize(prevProject.sessionMeta) ||
-      serialize(nextProject.sessions) !== serialize(prevProject.sessions) ||
-      serialize(nextProject.taskmaster) !== serialize(prevProject.taskmaster)
+      serialize(nextProject.sessions) !== serialize(prevProject.sessions)
     );
-  });
-};
-
-const mergeTaskMasterCache = (nextProjects: Project[], previousProjects: Project[]): Project[] => {
-  if (previousProjects.length === 0) {
-    return nextProjects;
-  }
-
-  // Keyed by `projectId` (the DB primary key) so caches stay correct across
-  // renames and other mutations that might have changed the display name.
-  const previousTaskMasterByProject = new Map(
-    previousProjects
-      .filter((project) => Boolean(project.taskmaster))
-      .map((project) => [project.projectId, project.taskmaster]),
-  );
-
-  return nextProjects.map((project) => {
-    const cachedTaskMasterInfo = previousTaskMasterByProject.get(project.projectId);
-    if (!cachedTaskMasterInfo) {
-      return project;
-    }
-
-    return {
-      ...project,
-      taskmaster: cachedTaskMasterInfo,
-    };
   });
 };
 
@@ -321,7 +294,6 @@ const projectFromRegistration = (project: Project): Project => ({
   isStarred: project.isStarred,
   sessions: project.sessions ?? [],
   sessionMeta: project.sessionMeta ?? { hasMore: false, total: countLoadedProjectSessions(project) },
-  taskmaster: project.taskmaster,
 });
 
 const removeSessionFromProject = (project: Project, sessionIdToDelete: string): Project => {
@@ -377,6 +349,65 @@ const readPersistedTab = (): AppTab => {
     // localStorage unavailable
   }
   return 'chat';
+};
+
+/** Where this browser keeps the project it worked in last: `{ projectId, at }`. */
+const LAST_PROJECT_STORAGE_KEY = 'last-project';
+
+const rememberLastProject = (projectId: string): void => {
+  try {
+    localStorage.setItem(LAST_PROJECT_STORAGE_KEY, JSON.stringify({ projectId, at: Date.now() }));
+  } catch {
+    // Without storage the newest session activity alone decides.
+  }
+};
+
+const readLastProject = (): { projectId: string; at: number } | null => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(LAST_PROJECT_STORAGE_KEY) ?? 'null') as { projectId?: unknown; at?: unknown } | null;
+    return typeof stored?.projectId === 'string' && typeof stored.at === 'number'
+      ? { projectId: stored.projectId, at: stored.at }
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const latestActivityAt = (project: Project): number => getProjectSessions(project)
+  .reduce((latest, session) => Math.max(latest, Date.parse(session.lastActivity ?? '') || 0), 0);
+
+/**
+ * The project a page opened without a session starts its new chat in, so that
+ * it opens on an input box instead of a request to choose. A prompt link names
+ * its project itself. Otherwise it is the one used last: opened last in this
+ * browser, or worked in since then on another device, which shows as newer
+ * session activity.
+ */
+const pickStartProject = (projects: Project[]): Project | null => {
+  const linkedProjectId = new URLSearchParams(window.location.search).get('project');
+  const linkedProject = projects.find((project) => project.projectId === linkedProjectId);
+  if (linkedProject) {
+    return linkedProject;
+  }
+
+  const lastProject = readLastProject();
+  let startProject: Project | null = null;
+  let latestUse = -1;
+  for (const project of projects) {
+    const openedAt = project.projectId === lastProject?.projectId ? lastProject.at : 0;
+    const usedAt = Math.max(openedAt, latestActivityAt(project));
+    if (usedAt > latestUse) {
+      startProject = project;
+      latestUse = usedAt;
+    }
+  }
+  return startProject;
+};
+
+/** Reloading a page keeps the tab that was open; opening the app does not bring back a file list or a terminal. */
+const wasPageReloaded = (): boolean => {
+  const [navigation] = performance.getEntriesByType?.('navigation') ?? [];
+  return (navigation as PerformanceNavigationTiming | undefined)?.type === 'reload';
 };
 
 export function useProjectsState({
@@ -526,8 +557,7 @@ export function useProjectsState({
       }
 
       setProjects((prevProjects) => {
-        const projectsWithTaskMaster = mergeTaskMasterCache(projectData, prevProjects);
-        const mergedProjects = mergeExpandedSessionPages(prevProjects, projectsWithTaskMaster);
+        const mergedProjects = mergeExpandedSessionPages(prevProjects, projectData);
 
         if (prevProjects.length === 0) {
           return mergedProjects;
@@ -646,48 +676,6 @@ export function useProjectsState({
     ));
   }, []);
 
-  // Hydrates TaskMaster details for the given `projectId`. The project
-  // identifier comes directly from the DB-driven /api/projects response.
-  const hydrateProjectTaskMaster = useCallback(async (projectId: string) => {
-    if (!projectId) {
-      return;
-    }
-
-    try {
-      const response = await api.projectTaskmaster(projectId);
-      if (!response.ok) {
-        return;
-      }
-
-      const data = (await response.json()) as { taskmaster?: Project['taskmaster'] };
-      const taskMasterInfo = data.taskmaster;
-      if (!taskMasterInfo) {
-        return;
-      }
-
-      setProjects((previousProjects) =>
-        previousProjects.map((project) =>
-          project.projectId === projectId
-            ? { ...project, taskmaster: taskMasterInfo }
-            : project,
-        ),
-      );
-
-      setSelectedProject((previousProject) => {
-        if (!previousProject || previousProject.projectId !== projectId) {
-          return previousProject;
-        }
-
-        return {
-          ...previousProject,
-          taskmaster: taskMasterInfo,
-        };
-      });
-    } catch (error) {
-      console.error(`Error fetching TaskMaster info for project ${projectId}:`, error);
-    }
-  }, []);
-
   const openSettings = useCallback((tab = 'tools') => {
     setSettingsInitialTab(tab);
     setShowSettings(true);
@@ -702,20 +690,30 @@ export function useProjectsState({
     void fetchProjects();
   }, [fetchProjects]);
 
-  useEffect(() => {
-    if (!selectedProject?.projectId) {
+  // Without a session in the URL, start on a new chat in the project used last. Before the first
+  // paint, or the page would show "choose a project" for a moment.
+  useLayoutEffect(() => {
+    if (isLoadingProjects || selectedProject || sessionId) {
       return;
     }
 
-    void hydrateProjectTaskMaster(selectedProject.projectId);
-  }, [hydrateProjectTaskMaster, selectedProject?.projectId]);
+    const startProject = pickStartProject(projects);
+    if (!startProject) {
+      return;
+    }
 
-  // Auto-select the project when there is only one, so the user lands on the new session page
-  useEffect(() => {
-    if (!isLoadingProjects && projects.length === 1 && !selectedProject && !sessionId) {
-      setSelectedProject(projects[0]);
+    setSelectedProject(startProject);
+    if (!wasPageReloaded()) {
+      setActiveTab('chat');
     }
   }, [isLoadingProjects, projects, selectedProject, sessionId]);
+
+  const selectedProjectId = selectedProject?.projectId;
+  useEffect(() => {
+    if (selectedProjectId) {
+      rememberLastProject(selectedProjectId);
+    }
+  }, [selectedProjectId]);
 
   // Realtime sidebar updates. The backend pushes per-session deltas
   // (`session_upserted`) instead of full project snapshots, so each event is
@@ -1101,8 +1099,7 @@ export function useProjectsState({
     try {
       const response = await api.projects();
       const freshProjects = (await response.json()) as Project[];
-      const projectsWithTaskMaster = mergeTaskMasterCache(freshProjects, projects);
-      const mergedProjects = mergeExpandedSessionPages(projects, projectsWithTaskMaster);
+      const mergedProjects = mergeExpandedSessionPages(projects, freshProjects);
 
       setProjects((prevProjects) =>
         projectsHaveChanges(prevProjects, mergedProjects) ? mergedProjects : prevProjects,

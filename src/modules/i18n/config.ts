@@ -3,47 +3,14 @@
  *
  * Configures i18next for internationalization support.
  * Features:
- * - Lazy-loading of translation namespaces
+ * - One file per language, loaded when the language is used
  * - Language detection from localStorage
- * - Fallback to English for missing translations
- * - Development mode warnings for missing keys
+ * - Gaps in a translation are filled with English texts, which come in the same file (scripts/vite-language-files.mjs)
  */
 
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
-
-// Import translation resources
-import enCommon from '@/modules/i18n/locales/en/common.json';
-import enSettings from '@/modules/i18n/locales/en/settings.json';
-import enAuth from '@/modules/i18n/locales/en/auth.json';
-import enSidebar from '@/modules/i18n/locales/en/sidebar.json';
-import enChat from '@/modules/i18n/locales/en/chat.json';
-import enCodeEditor from '@/modules/i18n/locales/en/codeEditor.json';
-// oxlint-disable-next-line importx/order
-import enTasks from '@/modules/i18n/locales/en/tasks.json';
-// oxlint-disable-next-line importx/order
-import enGit from '@/modules/i18n/locales/en/git.json';
-
-import zhCommon from '@/modules/i18n/locales/zh-CN/common.json';
-import zhSettings from '@/modules/i18n/locales/zh-CN/settings.json';
-import zhAuth from '@/modules/i18n/locales/zh-CN/auth.json';
-import zhSidebar from '@/modules/i18n/locales/zh-CN/sidebar.json';
-import zhChat from '@/modules/i18n/locales/zh-CN/chat.json';
-import zhCodeEditor from '@/modules/i18n/locales/zh-CN/codeEditor.json';
-import zhTasks from '@/modules/i18n/locales/zh-CN/tasks.json';
-// oxlint-disable-next-line importx/order
-import zhGit from '@/modules/i18n/locales/zh-CN/git.json';
-
-import zhTWCommon from '@/modules/i18n/locales/zh-TW/common.json';
-import zhTWSettings from '@/modules/i18n/locales/zh-TW/settings.json';
-import zhTWAuth from '@/modules/i18n/locales/zh-TW/auth.json';
-import zhTWSidebar from '@/modules/i18n/locales/zh-TW/sidebar.json';
-import zhTWChat from '@/modules/i18n/locales/zh-TW/chat.json';
-import zhTWCodeEditor from '@/modules/i18n/locales/zh-TW/codeEditor.json';
-// oxlint-disable-next-line importx/order
-import zhTWTasks from '@/modules/i18n/locales/zh-TW/tasks.json';
-// oxlint-disable-next-line importx/order
-import zhTWGit from '@/modules/i18n/locales/zh-TW/git.json';
+import { languageFiles } from 'virtual:language-files';
 
 // Import supported languages configuration
 import { languages } from '@/modules/i18n/languages';
@@ -65,63 +32,40 @@ const getSavedLanguage = (): string => {
   return 'en';
 };
 
-// Keep English fallback and both Chinese locales synchronous. Other languages
-// share one production chunk per locale, including all available namespaces.
-const translations = import.meta.glob<Record<string, unknown>>([
-  '@/modules/i18n/locales/*/*.json',
-  '!@/modules/i18n/locales/{en,zh-CN,zh-TW}/*.json',
-], { import: 'default' });
+/**
+ * The English texts that the chosen language lacks. They are kept under a name of their own, next to 'en',
+ * so that i18next uses them after the language's own texts and by the English plural rules.
+ */
+const ENGLISH_FOR_GAPS = 'en-US';
 
-i18n
+/** The language to start with: the saved one, or English if its texts cannot be downloaded. The choice stays saved. */
+const loadSavedLanguage = async (): Promise<string> => {
+  const saved = getSavedLanguage();
+  return languageFiles[saved]().then(() => saved, () => languageFiles.en().then(() => 'en'));
+};
+
+/**
+ * Settles once the texts of the saved language are loaded, and rejects if there are no texts at all.
+ * Awaited by main.tsx, so that nothing renders without texts.
+ */
+export const i18nReady = loadSavedLanguage().then(lng => i18n
   .use({
     type: 'backend' as const,
-    read(language: string, namespace: string) {
-      const load = translations[`/src/modules/i18n/locales/${language}/${namespace}.json`];
-      return load ? load() : Promise.resolve({});
+    async read(language: string, namespace: string) {
+      if (language === ENGLISH_FOR_GAPS) return {}; // They arrive with the language that has the gaps.
+      const { texts, missing } = (await languageFiles[language]()).default;
+      i18n.addResourceBundle(ENGLISH_FOR_GAPS, namespace, missing[namespace], true);
+      return texts[namespace];
     },
   })
   .use(initReactI18next) // Pass i18n instance to react-i18next
   .init({
-    partialBundledLanguages: true,
+    // Ask for the texts at once instead of on the next tick
+    initAsync: false,
     load: 'currentOnly',
-    resources: {
-      en: {
-        common: enCommon,
-        settings: enSettings,
-        auth: enAuth,
-        sidebar: enSidebar,
-        chat: enChat,
-        codeEditor: enCodeEditor,
-        tasks: enTasks,
-        git: enGit,
-      },
-      'zh-CN': {
-        common: zhCommon,
-        settings: zhSettings,
-        auth: zhAuth,
-        sidebar: zhSidebar,
-        chat: zhChat,
-        codeEditor: zhCodeEditor,
-        tasks: zhTasks,
-        git: zhGit,
-      },
-      'zh-TW': {
-        common: zhTWCommon,
-        settings: zhTWSettings,
-        auth: zhTWAuth,
-        sidebar: zhTWSidebar,
-        chat: zhTWChat,
-        codeEditor: zhTWCodeEditor,
-        tasks: zhTWTasks,
-        git: zhTWGit,
-      },
-    },
 
-    // Default language
-    lng: getSavedLanguage(),
-
-    // Fallback language when a translation is missing
-    fallbackLng: 'en',
+    lng,
+    fallbackLng: ENGLISH_FOR_GAPS,
 
     // Enable debug mode in development (logs missing keys to console)
     debug: false,
@@ -150,20 +94,36 @@ i18n
       bindI18n: 'languageChanged', // Re-render on language change
       bindI18nStore: false, // Don't re-render on resource changes
     },
+  }));
+
+/** The latest choice, for when an earlier one finishes downloading after it. */
+let chosenLanguage: string | null = null;
+
+/**
+ * Switches to another language once its texts are here. If they cannot be downloaded, this rejects, and the page
+ * and the saved choice stay as they are. Used by LanguageSelector.
+ */
+export async function changeLanguage(language: string): Promise<void> {
+  chosenLanguage = language;
+  await languageFiles[language]();
+  if (chosenLanguage === language) await i18n.changeLanguage(language);
+}
+
+void i18nReady.then(() => {
+  // Save language preference when it changes. The language the page starts with is no choice of the user:
+  // saving it would overwrite the choice made on another device.
+  i18n.on('languageChanged', (lng: string) => {
+    writeUserPreference('userLanguage', lng);
   });
 
-// Save language preference when it changes
-i18n.on('languageChanged', (lng: string) => {
-  writeUserPreference('userLanguage', lng);
-});
-
-// A language chosen on another device arrives with the hydrated preferences,
-// after i18n was already initialized with whatever the mirror held.
-subscribeToUserPreferences(() => {
-  const saved = readUserPreference<string | null>('userLanguage', null);
-  if (saved && saved !== i18n.language && languages.some(lang => lang.value === saved)) {
-    void i18n.changeLanguage(saved);
-  }
-});
+  // A language chosen on another device arrives with the hydrated preferences,
+  // after i18n was already initialized with whatever the mirror held.
+  subscribeToUserPreferences(() => {
+    const saved = readUserPreference<string | null>('userLanguage', null);
+    if (saved && saved !== i18n.language && languages.some(lang => lang.value === saved)) {
+      void changeLanguage(saved).catch(() => undefined);
+    }
+  });
+}, () => undefined); // main.tsx tells the user.
 
 export default i18n;

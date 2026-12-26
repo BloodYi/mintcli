@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import task_isolation
+
 logger = logging.getLogger("antigravity-chat.think-translate")
 
 DEFAULT_TARGET_LANG = "zh-CN"
@@ -817,7 +819,7 @@ async def translate_thinking_text(
             work_cwd.mkdir(parents=True, exist_ok=True)
             isolated_env, src_tok, dst_tok, orig_tok_bytes = _prepare_isolated_translate_env(run_env, tmp_root)
             started_mono = time.monotonic()
-            proc = await asyncio.create_subprocess_exec(
+            proc = await task_isolation.start_process(
                 *argv,
                 cwd=str(work_cwd),
                 env=isolated_env,

@@ -1,6 +1,5 @@
-import type Database from 'better-sqlite3';
 
-import { getConnection } from '@/modules/database/index.js';
+import { featureDatabase } from '@/modules/database/index.js';
 import { providerRuntimeService, sessionsService } from '@/modules/providers/index.js';
 import {
   chatRunRegistry,
@@ -46,33 +45,10 @@ CREATE TABLE IF NOT EXISTS session_goals (
 );
 `;
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryGoals = new Map<string, SessionGoalRecord>();
 const GOAL_MET_PATTERN = /\[GOAL_MET\]|\bGOAL_ACHIEVED\b/i;
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('Goals', SCHEMA_SQL);
 
 function broadcastGoalUpdated(sessionId: string, goal: SessionGoalRecord | null): void {
   const serialized = JSON.stringify({

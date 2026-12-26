@@ -24,7 +24,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function() { this.setAttribute('open',''); };
   HTMLDialogElement.prototype.close = function() { this.removeAttribute('open'); };
   history.mockResolvedValue({data:[{id:'one',sessionId:'test',content:'检查修改',status:'failed',scheduledFor:new Date().toISOString()}]});
-  render(<MemoryRouter><WorkspaceCenter project={{projectId:'p1',displayName:'测试',fullPath:'/project'}} session={null} chat={vi.fn()} close={vi.fn()}/></MemoryRouter>);
+  render(<MemoryRouter><WorkspaceCenter project={{projectId:'p1',displayName:'测试',fullPath:'/project'}} session={null} chat={vi.fn()} onClose={vi.fn()}/></MemoryRouter>);
 });
 
 test('retry asks for confirmation and sends the edited command for the chosen task',async()=>{

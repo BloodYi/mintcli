@@ -24,6 +24,7 @@ function createFakeServices(overrides: Partial<FileTreeServices> = {}): FileTree
     openFile: unexpectedOperation,
     saveTextFile: unexpectedOperation,
     listProjectFiles: unexpectedOperation,
+    findProjectFiles: unexpectedOperation,
     createEntry: unexpectedOperation,
     renameEntry: unexpectedOperation,
     deleteEntry: unexpectedOperation,
@@ -328,4 +329,32 @@ test('files/content preview=1 generates a compact cached WebP preview with 304 r
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('the files route accepts one folder or a bounded name query and rejects ambiguous options', async () => {
+  const calls: unknown[] = [];
+  const services = createFakeServices({
+    listProjectFiles: async (id, opts) => { calls.push([id, opts]); return []; },
+    findProjectFiles: async (id, { signal, ...opts }) => {
+      assert.equal(signal.aborted, false);
+      calls.push([id, opts]);
+      return { nodes: [], truncated: true };
+    },
+  });
+  await withFileTreeServer(services, async base => {
+    const url = base + '/api/file-tree/projects/p/files?respectGitignore=true&';
+    assert.equal((await fetch(url + 'directory=src%2F%E8%AF%AD%E8%A8%80')).status, 200);
+    const result = await fetch(url + 'namesOnly=true&match=app.ts');
+    assert.equal(result.headers.get('x-file-tree-truncated'), 'true');
+    assert.deepEqual(await result.json(), []);
+    assert.equal(result.headers.get('cache-control'), 'private, no-store');
+    for (const bad of ['directory=', 'directory=x&directory=y', 'directory=x&namesOnly=true',
+      'match=x&directory=.', 'namesOnly=unknown', 'match=', 'match=%00', 'match=a&match=b', 'directory=%00']) {
+      assert.equal((await fetch(url + bad)).status, 400, bad);
+    }
+  });
+  assert.deepEqual(calls, [
+    ['p', { respectGitignore: true, directory: 'src/语言' }],
+    ['p', { respectGitignore: true, query: 'app.ts', namesOnly: true }],
+  ]);
 });

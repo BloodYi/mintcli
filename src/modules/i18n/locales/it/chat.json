@@ -118,6 +118,7 @@
     "technicalDetails": "Dettagli tecnici"
   },
   "input": {
+    "mobilePlaceholder": "Scrivi un messaggio…",
     "placeholder": "Digita / per i comandi, @ per i file, o chiedi qualcosa a {{provider}}...",
     "placeholderDefault": "Scrivi il tuo messaggio...",
     "disabled": "Input disabilitato",
@@ -142,6 +143,7 @@
   "providerSelection": {
     "title": "Scegli il tuo assistente AI",
     "description": "Seleziona un provider per iniziare una nuova conversazione",
+    "clickToChange": "Clicca per cambiare modello",
     "selectModel": "Seleziona modello",
     "providerInfo": {
       "anthropic": "di Anthropic",
@@ -247,6 +249,15 @@
     "answeredBy": "Risposto da {{model}}"
   },
   "composer": {
+    "more": "Altro",
+    "sideChat": "Chat laterale",
+    "subagents": "Sottoagenti",
+    "parallel": "Avvia modelli in parallelo",
+    "stash": "Salva bozza",
+    "stack": "Pila di bozze",
+    "copyLink": "Copia link al prompt",
+    "companion": "Compagno da scrivania",
+    "usageCost": "Utilizzo e costi",
     "permissionHeading": "Come approvare le azioni di {{provider}}?",
     "permissionCycleHint": "Premi Tab nel campo di testo per cambiare modalità",
     "permissionTriggerLabel": "{{mode}}: {{heading}}",

@@ -95,7 +95,7 @@ async function withIndexedSession(
     });
   } finally {
     restoreHomeDir();
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await rm(tempRoot, { recursive: true, force: true });
   }
 }
 
@@ -423,6 +423,7 @@ test('codex app-server forks a real thread at a turn', { concurrency: false }, a
     } else {
       process.env.CODEX_HOME = previousCodexHome;
     }
-    await rm(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    // The app-server that made the fork can still be writing to its home while it ends.
+    await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

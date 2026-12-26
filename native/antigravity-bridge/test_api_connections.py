@@ -6,13 +6,19 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app
+import agy_homes
+import agy_stream
+import bridge_settings as settings
+import bridge_state as state
+import chat_request
+import turn_setup
 
 
 class ApiConnectionTests(unittest.TestCase):
     def test_child_environment_pins_api_key_and_replaces_stale_proxy(self):
-        api = app.ApiConnection(base_url="http://127.0.0.1:12345", api_key="private-api-key", proxy_port=0)
+        api = chat_request.ApiConnection(base_url="http://127.0.0.1:12345", api_key="private-api-key", proxy_port=0)
         source = {"HTTPS_PROXY": "http://old-proxy", "http_proxy": "http://old-proxy", "GOOGLE_API_KEY": "wrong-key", "AGY_ADC_AUTH": "true", "OTHER_SETTING": "kept"}
-        env = app._api_environment(source, api)
+        env = agy_stream._api_environment(source, api)
         self.assertNotIn("HTTPS_PROXY", env)
         self.assertNotIn("http_proxy", env)
         self.assertNotIn("GOOGLE_API_KEY", env)
@@ -32,10 +38,10 @@ class ApiConnectionTests(unittest.TestCase):
                 raise RuntimeError("stop before spawning")
 
             with tempfile.TemporaryDirectory() as directory:
-                api = app.ApiConnection(base_url="http://127.0.0.1:12345", api_key="private-api-key", chat_compat=True)
-                with patch.object(app, "SCRATCH", Path(directory)), patch.object(app, "_agy_environment", return_value={}), patch.object(app.asyncio, "create_subprocess_exec", side_effect=spawn):
+                api = chat_request.ApiConnection(base_url="http://127.0.0.1:12345", api_key="private-api-key", chat_compat=True)
+                with patch.object(settings, "SCRATCH", Path(directory)), patch.object(agy_homes, "agy_environment", return_value={}), patch.object(app.asyncio, "create_subprocess_exec", side_effect=spawn):
                     with self.assertRaisesRegex(RuntimeError, "stop before spawning"):
-                        async for _event in app._stream_agy("prompt", "custom-chat-model", api_connection=api):
+                        async for _event in agy_stream.stream_agy("prompt", "custom-chat-model", api_connection=api):
                             pass
                 args = captured["args"]
                 self.assertEqual(args[args.index("--model") + 1], "gemini-3.1-pro")
@@ -61,8 +67,8 @@ class ApiConnectionTests(unittest.TestCase):
                 captured.update(factory=factory, saved=args)
                 return "test-turn"
 
-            request = app.ChatRequest(messages=[app.Message(role="user", content="prompt")], model="custom-model", api_connection=app.ApiConnection(base_url="http://127.0.0.1", api_key=secret, chat_compat=True))
-            with patch.object(app, "_resolve_prompt_and_session", side_effect=resolve), patch.object(app, "_stream_agy", side_effect=upstream), patch.object(app.web_turns, "start", side_effect=start), patch.object(app, "_turn_response", return_value="response"):
+            request = chat_request.ChatRequest(messages=[chat_request.Message(role="user", content="prompt")], model="custom-model", api_connection=chat_request.ApiConnection(base_url="http://127.0.0.1", api_key=secret, chat_compat=True))
+            with patch.object(turn_setup, "resolve_prompt_and_session", side_effect=resolve), patch.object(agy_stream, "stream_agy", side_effect=upstream), patch.object(state.web_turns, "start", side_effect=start), patch.object(app, "_turn_response", return_value="response"):
                 self.assertEqual(await app.chat(request), "response")
                 self.assertNotIn(secret, json.dumps(captured["saved"]))
                 self.assertNotIn("api_connection", json.dumps(captured["saved"]))

@@ -17,7 +17,7 @@ export type CodexConnectionChoice = { id: string; kind: 'chatgpt' | 'api'; model
 export type AccountVerification = { required: boolean; blocked: boolean; message?: string };
 export type AgentConnectionChoice = { id: string; accountId: string; provider: LLMProvider; kind: string; agent?: ApiAgent; model?: string; name: string; email?: string; subscriptionTier?: string; verification?: AccountVerification; authorized: boolean; authExpired?: boolean; current?: boolean; baseUrl?: string; protocol?: string };
 /** One common catalog for the account selector and manager; `entitlementCheck` is when plan tiers were last re-checked (daily on first open, or manually). */
-export type AgentConnectionsCatalog = { activeId: string; connections: AgentConnectionChoice[]; warning?: string; entitlementCheck?: { day: string; checkedAt: number; trigger: 'daily' | 'manual' } | null };
+export type AgentConnectionsCatalog = { activeId: string; connections: AgentConnectionChoice[]; warning?: string; /** The logins are being checked again; what was last known can lack one or still show one. */ isOutdated?: boolean; entitlementCheck?: { day: string; checkedAt: number; trigger: 'daily' | 'manual' } | null };
 
 /** One selectable model in a provider's model menu, including its optional reasoning-effort choices. */
 export type ProviderModelOption = {
@@ -123,14 +123,6 @@ type ProjectSessionMeta = {
   [key: string]: unknown;
 };
 
-/** Task Master provisioning state for a project, used to decide whether the tasks tab is available. */
-type ProjectTaskmasterInfo = {
-  hasTaskmaster?: boolean;
-  status?: string;
-  metadata?: Record<string, unknown>;
-  [key: string]: unknown;
-};
-
 // After the projectName → projectId migration the backend no longer returns a
 // folder-derived `name` string. Projects are now addressed everywhere by the
 // DB-assigned `projectId` (primary key in the `projects` table), and the UI
@@ -144,7 +136,6 @@ export type Project = {
   isStarred?: boolean;
   sessions?: ProjectSession[];
   sessionMeta?: ProjectSessionMeta;
-  taskmaster?: ProjectTaskmasterInfo;
   [key: string]: unknown;
 };
 
@@ -157,21 +148,6 @@ export type LoadingProgress = {
   currentProject?: string;
   [key: string]: unknown;
 };
-
-// ---------------------------
-
-//----------------- RELEASES ------------
-
-/** The latest GitHub release for the app, rendered by the update prompt and the About tab. */
-export type ReleaseInfo = {
-  title: string;
-  body: string;
-  htmlUrl: string;
-  publishedAt: string;
-};
-
-/** How this mintcli install was obtained; decides whether the UI offers a self-update action. */
-export type InstallMode = 'git' | 'npm';
 
 // ---------------------------
 
@@ -287,6 +263,26 @@ export type ServerEvent = {
 
 /** Last live event received for a session, scoped to the run that emitted it. */
 export type ChatReplayCursor = { seq: number; runId?: string };
+
+/**
+ * What was added to a reply or a thought that is still being written. Its
+ * complete version follows as an ordinary `NormalizedMessage`, under the same id
+ * or one that names it in `replacesRowId`.
+ */
+export type TextDeltaEvent = {
+  kind: 'text_delta';
+  sessionId: string;
+  provider: LLMProvider;
+  /** When the row was begun, the same on every piece of it. */
+  timestamp: string;
+  rowId: string;
+  rowKind: 'text' | 'thinking';
+  /** Where in the text of the row `content` starts. Whatever the client has after it is out of date. */
+  offset: number;
+  content: string;
+  model?: string;
+  parentToolUseId?: string;
+};
 
 
 // ---------------------------
@@ -609,6 +605,18 @@ export type NormalizedMessage = {
   isFinal?: boolean;
   /** True while this row is actively receiving streamed tokens/chunks. */
   isStreaming?: boolean;
+  /**
+   * On a complete row: the id it had while it was being written, where the
+   * provider gives the finished row another one (today: Claude). It takes the
+   * place of that row.
+   */
+  replacesRowId?: string;
+  /**
+   * Set on a row whose complete version never came: by the server when the run
+   * was stopped or failed, by the session store when it ended while this page
+   * was not connected. The saved row that begins with this text is the same one.
+   */
+  isCutOff?: boolean;
   // Cursor-specific ordering
   sequence?: number;
   rowid?: number;
@@ -968,6 +976,20 @@ export type DirectoryRevealRequest = {
   // As written in the message: relative to the project root, or absolute.
   path: string;
 };
+
+/** A composer suggestion. A session or a project may insert different text than its displayed path. */
+export type MentionableFile = {
+  name: string;
+  path: string;
+  relativePath?: string;
+  /** Categorizes enhanced `@` references while keeping plain file mentions unchanged. */
+  kind?: 'file' | 'thread' | 'project';
+  /** Optional text inserted instead of `path` when selected (e.g. session reference token). */
+  insertText?: string;
+};
+
+/** A path from a project file listing. The editor uses the server path, mentions use the portable relative path. */
+export type ProjectFilePath = { name: string; path: string; relativePath: string };
 
 /** One file or directory entry in a project's file listing, with directories carrying their loaded `children`; used across the file tree for rendering, searching and filtering. */
 export type FileTreeNode = {
@@ -1594,6 +1616,7 @@ export type SidebarProjectListProps = SessionRowActions & {
   currentTime: Date;
   deletingProjects: Set<string>;
   tasksEnabled: boolean;
+  taskMasterByProject: Record<string, TaskMasterProjectInfo>;
   mcpServerStatus: MCPServerStatus;
   getProjectSessions: (project: Project) => SessionWithProvider[];
   onLoadMoreSessions: (projectId: string) => void;
@@ -1893,18 +1916,6 @@ export type TaskMasterProjectInfo = {
   metadata?: Record<string, unknown>;
   [key: string]: unknown;
 };
-
-/** A Project augmented with the flattened TaskMaster fields (configured flag, status and task counts) that the task board and its callers read directly. */
-export type TaskMasterProject = Project & {
-  taskMasterConfigured?: boolean;
-  taskMasterStatus?: string;
-  taskCount?: number;
-  completedCount?: number;
-  taskmaster?: TaskMasterProjectInfo;
-};
-
-
-
 
 /** The layout the task board is currently rendering: kanban columns, a flat list, or a grid. */
 export type TaskBoardView = 'kanban' | 'list' | 'grid';
@@ -2261,4 +2272,50 @@ export type MonitorSessionsPayload = {
 //----------------- OFFICIAL CODEX RESET CREDITS ------------
 /** Native account-owned reset offers shared by quota bars and the explicit reset confirmation; null detail rows mean only the count is known. */
 export type CodexResetCredits = { availableCount: number; credits: { id: string; title: string | null; description: string | null; expiresAt: number | null }[] | null };
+// ---------------------------
+
+//----------------- CLI OVERAGE / OWN-BALANCE CONTROLS ------------
+export type OverageProvider = 'antigravity' | 'codex' | 'claude' | 'cursor';
+export type OverageControlMode = 'native_remote' | 'native_local' | 'local_guard' | 'managed';
+export type OverageBalanceInfo = {
+  connectionId: string;
+  provider: OverageProvider;
+  supported: boolean;
+  enabled: boolean;
+  nativeEnabled: boolean | null;
+  guardEnabled: boolean;
+  canToggle: boolean;
+  canToggleNative: boolean;
+  controlMode: OverageControlMode;
+  balanceLabel: string;
+  balanceAmount?: number | null;
+  usedAmount?: number | null;
+  limitAmount?: number | null;
+  currency?: string | null;
+  unlimited?: boolean;
+  hasCredits?: boolean | null;
+  ordinaryUsageAllowed?: boolean | null;
+  note?: string;
+  dashboardUrl?: string;
+  updatedAt?: number;
+};
+export type OverageBalanceAccountItem = {
+  id: string;
+  accountId: string;
+  provider: OverageProvider;
+  kind: string;
+  name: string;
+  email?: string;
+  subscriptionTier?: string;
+  authorized: boolean;
+  current: boolean;
+  blocked: boolean;
+  overageBalance: OverageBalanceInfo;
+};
+export type OverageBalancesCatalog = {
+  providers: OverageProvider[];
+  accounts: OverageBalanceAccountItem[];
+  warning?: string;
+  checkedAt: number;
+};
 // ---------------------------

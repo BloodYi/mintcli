@@ -32,7 +32,7 @@ import { usePaletteOps } from '@/modules/command-palette/context/PaletteOpsConte
 import { SETTINGS_MAIN_TABS } from '@/shared/constants';
 import type { AppTab, Project } from '@/shared/types';
 import { useSessionsSource } from '@/modules/command-palette/hooks/useSessionsSource';
-import { useFilesSource } from '@/modules/command-palette/hooks/useFilesSource';
+import { useProjectFileNames } from '@/shared/hooks/useProjectFileNames';
 import { useCommitsSource } from '@/modules/command-palette/hooks/useCommitsSource';
 import { useSessionMessageSearch } from '@/modules/command-palette/hooks/useSessionMessageSearch';
 import { useBranchesSource } from '@/modules/command-palette/hooks/useBranchesSource';
@@ -72,23 +72,24 @@ function CommandPalette({
 
   const page = pages.at(-1);
 
+  const changeOpen = React.useCallback((next: boolean) => {
+    setOpen(next);
+    if (!next) {
+      setSearch('');
+      setPages([]);
+    }
+  }, []);
+
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const isCmdK = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k';
       if (!isCmdK) return;
       e.preventDefault();
-      setOpen((prev) => !prev);
+      changeOpen(!open);
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
-  React.useEffect(() => {
-    if (!open) {
-      setSearch('');
-      setPages([]);
-    }
-  }, [open]);
+  }, [changeOpen, open]);
 
   const projectId = selectedProject?.projectId;
 
@@ -100,7 +101,7 @@ function CommandPalette({
 
   const sessions = useSessionsSource(projectId, open && showSessions);
   const messageMatches = useSessionMessageSearch(projectId, search, open && showSessions);
-  const files = useFilesSource(projectId, open && showFiles);
+  const { files } = useProjectFileNames(projectId, open && showFiles, search);
   const commits = useCommitsSource(projectId, open && showCommits);
   const branches = useBranchesSource(projectId, open && showBranches);
   const git = useGitActions(projectId);
@@ -129,9 +130,9 @@ function CommandPalette({
   }, [sessions, messageMatches, showSessions]);
 
   const run = React.useCallback((fn: () => void) => {
-    setOpen(false);
+    changeOpen(false);
     fn();
-  }, []);
+  }, [changeOpen]);
 
   const pushPage = React.useCallback((next: Page) => {
     setSearch('');
@@ -152,13 +153,13 @@ function CommandPalette({
 
   const startNewChatDisabled = !selectedProject;
   const browseLimit = 5;
-  const filesShown = page === 'files' ? files : files.slice(0, browseLimit);
+  const filesShown = page === 'files' || search.trim() ? files : files.slice(0, browseLimit);
   const commitsShown = page === 'commits' ? commits : commits.slice(0, browseLimit);
   const sessionsShown = page === 'sessions' ? sessionRows : sessionRows.slice(0, browseLimit);
   const branchesShown = page === 'branches' ? branches : branches.slice(0, browseLimit);
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent className="max-w-xl overflow-hidden p-0">
         <DialogTitle>{t('commandPalette.title')}</DialogTitle>
         <Command label={t('commandPalette.title')} onKeyDown={handleKeyDown}>

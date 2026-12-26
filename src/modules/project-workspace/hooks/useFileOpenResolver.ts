@@ -1,19 +1,9 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import { api } from '@/shared/api';
-import type { Project } from '@/shared/types';
-
-type FileNode = {
-  type: 'file' | 'directory';
-  name: string;
-  path: string;
-  children?: FileNode[];
-};
-
-type FlatFile = {
-  name: string;
-  path: string;
-};
+import { FILE_TREE_TRUNCATION_HEADER } from '@/shared/constants';
+import type { Project, ProjectFilePath } from '@/shared/types';
+import { flattenProjectFiles } from '@/shared/utils';
 
 // `diffInfo` is intentionally `any` so this resolver can wrap editor handlers
 // that expect a concrete diff payload type as well as generic callers.
@@ -26,40 +16,30 @@ const normalize = (value: string): string => value.replace(/\\/g, '/');
 // POSIX one answer an honest 404 instead of opening some other file.
 const isAbsoluteRef = (value: string): boolean => /^(\/|[A-Za-z]:\/)/.test(value);
 
-const flatten = (nodes: FileNode[], out: FlatFile[]): void => {
-  for (const node of nodes) {
-    if (node.type === 'file') {
-      out.push({ name: node.name, path: node.path });
-    } else if (node.children && node.children.length > 0) {
-      flatten(node.children, out);
+type FileMatches = { files: ProjectFilePath[]; truncated: boolean };
+
+// Exact project-relative paths always win, regardless of directory sort order. A bare
+// name or partial suffix is useful only when the server could rule out a second match.
+function findBestMatch(result: FileMatches | null, ref: string): string | null {
+  const target = ref.replace(/^(?:\.\/)+/, '');
+  if (!target || !result) return null;
+  let suffix: string | null = null;
+  let ambiguous = false;
+  for (const file of result.files) {
+    if (file.relativePath === target) return file.path;
+    if (!result.truncated && file.relativePath.endsWith(`/${target}`)) {
+      if (suffix !== null) ambiguous = true;
+      suffix = file.path;
     }
   }
-};
-
-// References inside chat messages are often bare basenames (`foo.ts`) or partial
-// paths (`utils/foo.ts`) rather than full paths, so match by path suffix and
-// fall back to filename equality.
-const findBestMatch = (files: FlatFile[], ref: string): string | null => {
-  const target = normalize(ref).replace(/^\.\//, '').replace(/^\/+/, '');
-  if (!target) {
-    return null;
-  }
-
-  const suffixMatch = files.find((file) => {
-    const filePath = normalize(file.path);
-    return filePath === target || filePath.endsWith(`/${target}`);
-  });
-  if (suffixMatch) {
-    return suffixMatch.path;
-  }
-
-  const base = target.split('/').pop() || target;
-  return files.find((file) => file.name === base)?.path ?? null;
-};
+  // With incomplete or ambiguous results the editor resolves the original reference
+  // under the project root instead of silently opening a different file.
+  return ambiguous ? null : suffix;
+}
 
 /**
  * Wraps an `onFileOpen` handler so a possibly bare/partial file reference is
- * resolved against the project's file tree (cached per project) before the file
+ * resolved by the workspace against matching names before the file
  * is opened in the in-app editor.
  */
 export function useFileOpenResolver(
@@ -67,37 +47,14 @@ export function useFileOpenResolver(
   onFileOpen: OnFileOpen,
 ): OnFileOpen {
   const projectId = selectedProject?.projectId;
-  const cacheRef = useRef<{ projectId?: string; files: Promise<FlatFile[]> | null }>({
-    projectId: undefined,
-    files: null,
-  });
-
-  const loadFiles = useCallback((): Promise<FlatFile[]> => {
-    if (!projectId) {
-      return Promise.resolve([]);
-    }
-    if (cacheRef.current.projectId === projectId && cacheRef.current.files) {
-      return cacheRef.current.files;
-    }
-
-    const filesPromise = (async () => {
-      try {
-        const response = await api.getFiles(projectId);
-        if (!response.ok) {
-          return [];
-        }
-        const data = await response.json();
-        const tree: FileNode[] = Array.isArray(data) ? data : [];
-        const flat: FlatFile[] = [];
-        flatten(tree, flat);
-        return flat;
-      } catch {
-        return [];
-      }
-    })();
-
-    cacheRef.current = { projectId, files: filesPromise };
-    return filesPromise;
+  // Keep concurrent clicks independent. A project change cancels all its unresolved links.
+  const pending = useRef(new Map<string, { controller: AbortController; matches: Promise<FileMatches | null> }>());
+  useEffect(() => {
+    const requests = pending.current;
+    return () => {
+      requests.forEach(request => request.controller.abort());
+      requests.clear();
+    };
   }, [projectId]);
 
   return useCallback(
@@ -111,15 +68,34 @@ export function useFileOpenResolver(
       // used to fall through to the filename match and silently open the
       // project's own `NOTES.md`. A path that exists is unaffected; one that no
       // longer does now reports that instead of opening a same-named file.
-      if (isAbsoluteRef(ref)) {
+      if (isAbsoluteRef(ref) || !projectId) {
         onFileOpen(ref, diffInfo, line);
         return;
       }
-      void loadFiles().then((files) => {
-        const match = findBestMatch(files, ref);
-        onFileOpen(match ?? ref, diffInfo, line);
+      const match = ref.split('/').pop() || ref;
+      const requests = pending.current;
+      let request = requests.get(match);
+      if (!request) {
+        const controller = new AbortController();
+        const matches = api.getFiles(projectId, { signal: controller.signal }, { namesOnly: true, match })
+          .then(async response => {
+            const data: unknown = response.ok ? await response.json() : null;
+            if (controller.signal.aborted || !Array.isArray(data)) return null;
+            return {
+              files: flattenProjectFiles(data),
+              truncated: response.headers?.get(FILE_TREE_TRUNCATION_HEADER) === 'true',
+            };
+          }).catch(() => null);
+        request = { controller, matches };
+        requests.set(match, request);
+      }
+      const { signal } = request.controller;
+      void request.matches.then(result => {
+        if (signal.aborted) return;
+        if (requests.get(match) === request) requests.delete(match);
+        onFileOpen(findBestMatch(result, ref) ?? ref, diffInfo, line);
       });
     },
-    [loadFiles, onFileOpen],
+    [projectId, onFileOpen],
   );
 }

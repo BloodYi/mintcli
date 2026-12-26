@@ -135,7 +135,7 @@
     "deleteSessionsPartialFailure_other": "{{count}} מתוך {{total}} סשנים לא נמחקו. יש לנסות שוב."
   },
   "version": {
-    "updateAvailable": "שינויים חדשים ב־main",
+    "updateAvailable": "יש עדכון זמין",
     "restartRequired": "העדכון הותקן — יש להפעיל מחדש את השרת כדי להחיל אותו"
   },
   "search": {

@@ -68,7 +68,7 @@ export default function WorkspaceTabs({
     ...(shouldShowTasksTab ? [TASKS_TAB] : []),
   ];
 
-  // Plugins open from WorkspacePluginsMenu; only the one being viewed appears here, so the bar shows where you are.
+  // Plugins open from WorkspaceToolsMenu; only the one being viewed appears here, so the bar shows where you are.
   const pluginTabs: PluginTab[] = plugins
     .filter((p) => p.enabled && `plugin:${p.name}` === activeTab)
     .map((p) => ({

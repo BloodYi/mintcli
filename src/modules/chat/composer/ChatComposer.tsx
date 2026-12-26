@@ -10,14 +10,14 @@ import type {
   RefObject,
   TouchEvent,
 } from 'react';
-import { AlertCircleIcon, Check, CheckCircle2Icon, Link2, PaperclipIcon, MessageSquareDashed, MessageSquareIcon, Network, RotateCwIcon, Sparkles, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
+import { AlertCircleIcon, CheckCircle2Icon, Link2, PaperclipIcon, MessageSquareDashed, MessageSquareIcon, Network, RotateCwIcon, Sparkles, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
 
 import { draftSyncStatus, resolveDraftConflict, subscribeToChatDrafts } from '@/shared/chatDrafts';
 import { useIsTouchMobileOrTablet } from '@/shared/hooks/useDeviceSettings';
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import { useComposerRowFit } from '@/modules/chat/hooks/useComposerRowFit';
-import type { BackgroundSendChoice, BackgroundSendPrompt, QueuedDraft, ScheduledMessage, SlashCommand,SessionActivity,PendingPermissionRequest,PermissionMode,ProviderModelOption } from '@/shared/types';
+import type { BackgroundSendChoice, BackgroundSendPrompt, MentionableFile, QueuedDraft, ScheduledMessage, SlashCommand, SessionActivity, PendingPermissionRequest, PermissionMode, ProviderModelOption } from '@/shared/types';
 import {
   PromptInput,
   PromptInputHeader,
@@ -34,6 +34,7 @@ import ComposerAttachment, { type AttachmentUploadState } from '@/modules/chat/c
 import VoiceInputButton from '@/modules/chat/composer/VoiceInputButton';
 import PermissionRequestsBanner from '@/modules/chat/composer/PermissionRequestsBanner';
 import TokenUsageSummary from '@/modules/chat/composer/TokenUsageSummary';
+import { ComposerMoreMenu } from '@/modules/chat/composer/ComposerMoreMenu';
 import DeskCompanion from '@/modules/chat/composer/DeskCompanion';
 import QueuedMessageCard from '@/modules/chat/composer/QueuedMessageCard';
 import BackgroundSendDialog from '@/modules/chat/composer/BackgroundSendDialog';
@@ -50,13 +51,6 @@ import ReviewCommentsBar from '@/modules/chat/composer/ReviewCommentsBar';
 import { buildPromptDeepLink } from '@/modules/chat/utils/promptDeepLink';
 import { copyTextToClipboard } from '@/shared/utils';
 import type { ReviewCommentItem } from '@/shared/reviewComments';
-
-type MentionableFile = {
-  name: string;
-  path: string;
-  kind?: 'file' | 'thread' | 'project';
-  insertText?: string;
-};
 
 type ChatComposerProps = {
   pendingPermissionRequests: PendingPermissionRequest[];
@@ -167,6 +161,14 @@ type ChatComposerProps = {
   onAcceptPromptSuggestion?: () => void;
   onDismissPromptSuggestion?: () => void;
 };
+
+function subscribePhone(update: () => void) {
+  const media = window.matchMedia?.('(max-width: 639px)');
+  media?.addEventListener?.('change', update);
+  return () => media?.removeEventListener?.('change', update);
+}
+
+const readPhone = () => window.innerWidth < 640;
 
 /**
  * Rendered by chat's ChatInterface as the whole input area: textarea, pending
@@ -402,6 +404,74 @@ export default function ChatComposer({
     };
   }, [attachedFiles, attachmentUploads]);
   const isTouchMobileOrTablet = useIsTouchMobileOrTablet();
+  const phone = useSyncExternalStore(subscribePhone, readPhone, () => false);
+  const status = [
+    phone && permissionMode !== 'default' && t(`codex.modes.${permissionMode}`, { defaultValue: permissionMode }),
+    phone && supportsFastMode && (fastModeError ? 'Fast !' : fastModePending ? 'Fast …' : fastMode && 'Fast'),
+    isSideChatOpen && t('composer.sideChat'),
+    (delegatedRunningCount > 0 || isSubagentsDrawerOpen) && `${t('composer.subagents')} ${delegatedRunningCount}`,
+    copiedDeepLink && '✓',
+    voiceState === 'recording' && t('voice.stopRecording'),
+    voiceError,
+  ].filter(Boolean).join(' · ');
+  const usage = (
+    <TokenUsageSummary
+      usage={tokenBudget}
+      onClick={onShowTokenUsage}
+      provider={provider}
+      model={model}
+      connectionId={activeConnectionId}
+    />
+  );
+  const permissions = (
+    <ComposerPermissionMenu
+      permissionMode={permissionMode}
+      permissionModes={availablePermissionModes}
+      onSelectPermissionMode={onSelectPermissionMode}
+      providerLabel={providerLabel}
+    />
+  );
+  const fast = supportsFastMode && (
+    <button
+      type="button"
+      aria-label={t('composer.fastMode', { defaultValue: 'Fast mode' })}
+      aria-pressed={Boolean(fastMode)}
+      disabled={fastModePending}
+      title={fastModeError
+        ? t('composer.fastModeError', { defaultValue: 'Could not load or save Fast mode. Try again.' })
+        : t('composer.fastModeHint', { defaultValue: 'Faster responses; uses more of your quota. Availability depends on your model and account.' })}
+      onClick={() => onSelectFastMode?.(!fastMode)}
+      className={`flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors disabled:opacity-50 ${fastMode ? 'border-blue-500/40 bg-blue-500/10 text-blue-500' : 'border-border/60 bg-muted/40 text-muted-foreground hover:bg-muted'}`}
+    >
+      {fastModePending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
+      <span>Fast</span>
+      {fastModeError && <span role="alert">!</span>}
+    </button>
+  );
+  const suggestion = promptSuggestion && !input.trim() && onAcceptPromptSuggestion && (
+    <div className="flex items-center justify-between gap-2 px-3 pt-1.5 text-xs">
+      <button
+        type="button"
+        onClick={onAcceptPromptSuggestion}
+        title="点击或按 Tab 采纳建议"
+        className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/[0.06] px-2.5 py-0.5 text-left text-[11px] text-foreground/85 transition-colors hover:border-primary/50 hover:bg-primary/10"
+      >
+        <Sparkles className="h-3 w-3 shrink-0 text-primary" />
+        <span className="truncate">{promptSuggestion}</span>
+        <kbd className="hidden shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-[9px] text-muted-foreground sm:inline">Tab</kbd>
+      </button>
+      {onDismissPromptSuggestion && (
+        <button
+          type="button"
+          onClick={onDismissPromptSuggestion}
+          aria-label="忽略建议"
+          className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <XIcon className="h-3 w-3" />
+        </button>
+      )}
+    </div>
+  );
   const submitHint = isTouchMobileOrTablet
     ? t('input.hintText.touchEnter', {
         defaultValue: 'Enter 换行 • Ctrl+Enter 或点击按钮发送',
@@ -482,6 +552,7 @@ export default function ChatComposer({
         {showFileDropdown && filteredFiles.length > 0 && (
           <div
             ref={fileDropdownRef}
+            data-escape-layer
             className="absolute bottom-full left-0 right-0 z-50 mb-2 max-h-48 overflow-y-auto rounded-xl border border-border/50 bg-card/95 shadow-lg backdrop-blur-md"
           >
             {filteredFiles.map((file, index) => (
@@ -531,10 +602,6 @@ export default function ChatComposer({
           isOpen={isCommandMenuOpen}
           frequentCommands={frequentCommands}
         />
-
-        <div className="mb-1 flex justify-end px-1">
-          <DeskCompanion isLoading={isLoading} activity={activity} providerLabel={providerLabel} />
-        </div>
 
         <PromptInput
           onSubmit={onSubmit as (event: FormEvent<HTMLFormElement>) => void}
@@ -693,31 +760,7 @@ export default function ChatComposer({
             </div>
           )}
 
-          {promptSuggestion && !input.trim() && onAcceptPromptSuggestion && (
-            <div className="flex items-center justify-between gap-2 px-3 pt-1.5 text-xs">
-              <button
-                type="button"
-                onClick={onAcceptPromptSuggestion}
-                title="点击或按 Tab 采纳建议"
-                className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/[0.06] px-2.5 py-0.5 text-left text-[11px] text-foreground/85 transition-colors hover:border-primary/50 hover:bg-primary/10"
-              >
-                <Sparkles className="h-3 w-3 shrink-0 text-primary" />
-                <span className="truncate">{promptSuggestion}</span>
-                <kbd className="hidden shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-[9px] text-muted-foreground sm:inline">Tab</kbd>
-              </button>
-              {onDismissPromptSuggestion && (
-                <button
-                  type="button"
-                  onClick={onDismissPromptSuggestion}
-                  aria-label="忽略建议"
-                  className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  <XIcon className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-          )}
-
+          {!phone && suggestion}
           <input {...getInputProps()} />
 
           {fileErrors.size > 0 && (
@@ -736,6 +779,7 @@ export default function ChatComposer({
             </div>
 
             <PromptInputTextarea
+              rows={phone ? 1 : 2}
               ref={textareaRef}
               dir="auto"
               enterKeyHint={isTouchMobileOrTablet ? 'enter' : 'send'}
@@ -761,7 +805,7 @@ export default function ChatComposer({
               onFocus={() => onInputFocusChange?.(true)}
               onBlur={() => onInputFocusChange?.(false)}
               onInput={onTextareaInput}
-              placeholder={placeholder}
+              placeholder={phone ? t('input.mobilePlaceholder') : placeholder}
             />
         </PromptInputBody>
 
@@ -775,150 +819,84 @@ export default function ChatComposer({
               <PaperclipIcon />
             </PromptInputButton>
 
-            {onVoiceTranscript && voiceAvailable && (
-              <VoiceInputButton state={voiceState} onToggle={voiceToggle} errorMsg={voiceError} />
-            )}
-
-            <TokenUsageSummary
-              usage={tokenBudget}
-              onClick={onShowTokenUsage}
-              provider={provider}
-              model={model}
-              connectionId={activeConnectionId}
-            />
-
-            <PromptInputButton
-              tooltip={{ content: t('input.showAllCommands') }}
-              onClick={onToggleCommandMenu}
-              className="relative"
-            >
-              <MessageSquareIcon />
-              {slashCommandsCount > 0 && (
-                <span
-                  className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground"
-                >
-                  {slashCommandsCount}
-                </span>
+            <ComposerMoreMenu status={status}>
+              <button type="button" onClick={onToggleCommandMenu}>
+                <MessageSquareIcon size={16} />{t('input.showAllCommands')} {slashCommandsCount || ''}
+              </button>
+              {onReplaceInputFromStash && (
+                <PromptStashControl
+                  currentInput={input}
+                  projectId={projectId}
+                  projectName={projectName}
+                  onReplaceInput={onReplaceInputFromStash}
+                />
               )}
-            </PromptInputButton>
 
-            {hasInput && (
-              <PromptInputButton
-                tooltip={{ content: t('input.clearInput', { defaultValue: 'Clear input' }) }}
-                onClick={onClearInput}
-                className="hidden sm:flex"
-              >
-                <XIcon />
-              </PromptInputButton>
-            )}
+              {onToggleSideChat && (
+                <button type="button" aria-pressed={isSideChatOpen} onClick={onToggleSideChat}>
+                  <MessageSquareDashed size={16} />{t('composer.sideChat')}
+                </button>
+              )}
+              {onToggleSubagentsDrawer && (
+                <button type="button" aria-pressed={isSubagentsDrawerOpen} onClick={onToggleSubagentsDrawer}>
+                  <Network size={16} />{t('composer.subagents')} {delegatedRunningCount || delegatedTotalCount || ''}
+                </button>
+              )}
+              {projectPath && (
+                <MultiModelLaunchPopover
+                  projectPath={projectPath}
+                  currentInput={input}
+                  onClearInput={onClearInput}
+                  onOpenSession={onNavigateToSession}
+                />
+              )}
 
-            {hasInput && (
-              <PromptInputButton
-                tooltip={{ content: copiedDeepLink ? '已复制 Prompt 分享深链' : '复制可分享 Prompt 深链 URL' }}
-                onClick={() => {
-                  const link = buildPromptDeepLink({
-                    draft: input,
-                    projectId,
-                    provider,
-                    model,
-                  });
-                  void copyTextToClipboard(link).then(() => {
-                    setCopiedDeepLink(true);
-                    window.setTimeout(() => setCopiedDeepLink(false), 1800);
-                  });
-                }}
-                aria-label="复制 Prompt 深链"
-                className="hidden sm:flex"
-              >
-                {copiedDeepLink ? <Check className="h-4 w-4 text-emerald-500" /> : <Link2 className="h-4 w-4" />}
-              </PromptInputButton>
-            )}
-
-            {onReplaceInputFromStash && (
-              <PromptStashControl
-                currentInput={input}
-                projectId={projectId}
-                projectName={projectName}
-                onReplaceInput={onReplaceInputFromStash}
+              <ScheduleMessagePopover
+                disabled={!input.trim()}
+                onSchedule={onScheduleMessage}
               />
-            )}
 
-            {onToggleSideChat && (
-              <PromptInputButton
-                tooltip={{ content: isSideChatOpen ? '收起侧聊 (/side)' : '打开侧聊，不污染主会话 (/side)' }}
-                onClick={onToggleSideChat}
-                aria-label="侧聊"
-                aria-pressed={isSideChatOpen}
-                className={isSideChatOpen ? 'bg-primary/10 text-primary' : undefined}
-              >
-                <MessageSquareDashed className="h-4 w-4" />
-              </PromptInputButton>
-            )}
+              {hasInput && (
+                <>
+                  <button type="button"
+                    onClick={() => {
+                      const link = buildPromptDeepLink({
+                        draft: input,
+                        projectId,
+                        provider,
+                        model,
+                      });
+                      void copyTextToClipboard(link).then(() => {
+                        setCopiedDeepLink(true);
+                        window.setTimeout(() => setCopiedDeepLink(false), 1800);
+                      });
+                    }}
+                  >
+                    <Link2 size={16} />{t('composer.copyLink')}
+                  </button>
+                  <button type="button" onClick={onClearInput}>
+                    <XIcon size={16} />{t('input.clearInput')}
+                  </button>
+                </>
+              )}
+              {onVoiceTranscript && voiceAvailable && (
+                <VoiceInputButton state={voiceState} onToggle={voiceToggle} errorMsg={voiceError} />
+              )}
 
-            {onToggleSubagentsDrawer && (
-              <PromptInputButton
-                tooltip={{
-                  content: delegatedRunningCount > 0
-                    ? `子代理中心（${delegatedRunningCount} 个运行中）`
-                    : '打开子代理中心（跨引擎委派与原生子代理）',
-                }}
-                onClick={onToggleSubagentsDrawer}
-                aria-label="子代理"
-                aria-pressed={isSubagentsDrawerOpen}
-                className={`relative ${isSubagentsDrawerOpen ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400' : ''}`}
-              >
-                <Network className="h-4 w-4" />
-                {delegatedRunningCount > 0 ? (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-indigo-500 px-1 text-[10px] font-bold text-white">
-                    {delegatedRunningCount}
-                  </span>
-                ) : delegatedTotalCount > 0 ? (
-                  <span className="absolute -right-1 -top-1 flex h-3.5 min-w-[0.875rem] items-center justify-center rounded-full bg-muted-foreground/80 px-0.5 text-[9px] font-semibold text-background">
-                    {delegatedTotalCount}
-                  </span>
-                ) : null}
-              </PromptInputButton>
-            )}
-
-            {projectPath && (
-              <MultiModelLaunchPopover
-                projectPath={projectPath}
-                currentInput={input}
-                onClearInput={onClearInput}
-                onOpenSession={onNavigateToSession}
-              />
-            )}
-
+              <DeskCompanion isLoading={isLoading} activity={activity} providerLabel={providerLabel} />
+              {phone && usage}
+              {phone && permissions}
+              {phone && fast}
+              {phone && suggestion}
+            </ComposerMoreMenu>
+            {!phone && usage}
           </PromptInputTools>
 
           <div
             ref={controlsRef}
             className={`ml-auto flex items-center justify-end gap-1.5 sm:gap-2 ${footerLayout === 'wrap' ? 'max-w-full flex-wrap' : 'min-w-0 max-w-full flex-nowrap'}`}
           >
-            <span className={input.trim() ? 'inline-flex' : 'hidden sm:inline-flex'}>
-              <ScheduleMessagePopover
-                disabled={!input.trim()}
-                onSchedule={onScheduleMessage}
-              />
-            </span>
-
-            {supportsFastMode && (
-              <button
-                type="button"
-                aria-label={t('composer.fastMode', { defaultValue: 'Fast mode' })}
-                aria-pressed={Boolean(fastMode)}
-                disabled={fastModePending}
-                title={fastModeError
-                  ? t('composer.fastModeError', { defaultValue: 'Could not load or save Fast mode. Try again.' })
-                  : t('composer.fastModeHint', { defaultValue: 'Faster responses; uses more of your quota. Availability depends on your model and account.' })}
-                onClick={() => onSelectFastMode?.(!fastMode)}
-                className={`flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition-colors disabled:opacity-50 ${fastMode ? 'border-blue-500/40 bg-blue-500/10 text-blue-500' : 'border-border/60 bg-muted/40 text-muted-foreground hover:bg-muted'}`}
-              >
-                {fastModePending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
-                <span>Fast</span>
-                {fastModeError && <span role="alert">!</span>}
-              </button>
-            )}
+            {!phone && fast}
 
             {/* One segmented control: what was asked for (model · effort) | what actually answered (real model · speed).
                 The child selectors only strip the two triggers' own frames; their menus render in portals. */}
@@ -940,13 +918,7 @@ export default function ChatComposer({
               </span>
             </div>
 
-            <ComposerPermissionMenu
-              permissionMode={permissionMode}
-              permissionModes={availablePermissionModes}
-              onSelectPermissionMode={onSelectPermissionMode}
-              providerLabel={providerLabel}
-            />
-
+            {!phone && permissions}
             <BackgroundCompactionBadge sessionId={sessionId} />
 
             {onTriggerIdleCompaction && (

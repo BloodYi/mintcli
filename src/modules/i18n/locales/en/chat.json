@@ -136,6 +136,7 @@
   "input": {
     "sendNow": "Send now",
     "sendNowHint": "Interrupt the current turn and continue with this message",
+    "mobilePlaceholder": "Type a message…",
     "placeholder": "Type / for commands, @ for files, or ask {{provider}} anything...",
     "placeholderDefault": "Type your message...",
     "disabled": "Input disabled",
@@ -181,6 +182,15 @@
     }
   },
   "composer": {
+    "more": "More",
+    "sideChat": "Side chat",
+    "subagents": "Subagents",
+    "parallel": "Run models in parallel",
+    "stash": "Stash draft",
+    "stack": "Draft stack",
+    "copyLink": "Copy prompt link",
+    "companion": "Desk companion",
+    "usageCost": "Usage and cost",
     "fastMode": "Fast mode",
     "fastModeHint": "Faster responses; uses more of your quota. Availability depends on your model and account.",
     "fastModeError": "Could not load or save Fast mode. Try again.",

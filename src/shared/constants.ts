@@ -267,3 +267,29 @@ export const CHAT_TRANSPORT_RESUMED = 'mintcli:chat-transport-resumed';
  * Dispatched by settings (which also closes itself on it) so account actions live in one place.
  */
 export const OPEN_ACCOUNT_MANAGER_EVENT = 'mintcli:open-account-manager';
+
+/**
+ * Window event that opens the task center. The workspace header, which holds it, listens;
+ * the mobile workspace sheet dispatches it.
+ */
+export const OPEN_WORKSPACE_CENTER_EVENT = 'mintcli:open-workspace-center';
+
+/** Window event that opens the Dot assistant drawer. The workspace header listens; the mobile workspace sheet dispatches it. */
+export const OPEN_DOT_ASSISTANT_EVENT = 'mintcli:open-dot-assistant';
+
+/** Window event that opens the host resources panel. The workspace header listens; the sidebar's pressure warning dispatches it. */
+export const OPEN_HOST_RESOURCES_EVENT = 'mintcli:open-host-resources';
+
+/**
+ * Matches what lies above the page and closes on Escape by itself: open menus, modal dialogs and
+ * layers marked `data-escape-layer`. The chat (stop the turn) and the code editor (close the file)
+ * leave an Escape alone while one of these is open.
+ */
+export const ESCAPE_LAYER_SELECTOR = '[data-escape-layer], [aria-modal="true"], [role="menu"]';
+
+// ---------------------------
+
+//----------------- PROJECT FILE LISTS ------------
+
+/** File search and name pickers use this response header to distinguish a complete listing from a limited result. */
+export const FILE_TREE_TRUNCATION_HEADER = 'X-File-Tree-Truncated';

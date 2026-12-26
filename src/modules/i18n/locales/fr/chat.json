@@ -119,6 +119,7 @@
     "technicalDetails": "Détails techniques"
   },
   "input": {
+    "mobilePlaceholder": "Écrivez un message…",
     "placeholder": "Tapez / pour les commandes, @ pour les fichiers, ou posez une question à {{provider}}...",
     "placeholderDefault": "Tapez votre message...",
     "disabled": "Saisie désactivée",
@@ -143,6 +144,7 @@
   "providerSelection": {
     "title": "Choisissez votre assistant IA",
     "description": "Sélectionnez un fournisseur pour démarrer une nouvelle conversation",
+    "clickToChange": "Cliquer pour changer de modèle",
     "selectModel": "Sélectionner un modèle",
     "providerInfo": {
       "anthropic": "par Anthropic",
@@ -249,6 +251,15 @@
     "answeredBy": "Répondu par {{model}}"
   },
   "composer": {
+    "more": "Plus",
+    "sideChat": "Discussion annexe",
+    "subagents": "Sous-agents",
+    "parallel": "Lancer les modèles en parallèle",
+    "stash": "Enregistrer le brouillon",
+    "stack": "Pile de brouillons",
+    "copyLink": "Copier le lien du message",
+    "companion": "Compagnon de bureau",
+    "usageCost": "Utilisation et coût",
     "permissionHeading": "Comment approuver les actions de {{provider}} ?",
     "permissionCycleHint": "Appuyez sur Tab dans la zone de saisie pour changer de mode",
     "permissionTriggerLabel": "{{mode}} : {{heading}}",

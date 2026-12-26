@@ -367,4 +367,54 @@ for line in sys.stdin:
     asyncio.run(run())
 
 
+def test_web_turn_inject_waits_for_startup_injector_registration():
+    import logging
+    from detached_chat import TurnManager
+
+    async def run():
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = TurnManager(Path(tmp), logging.getLogger("test-detached"))
+            gate = asyncio.Event()
+            received: list[tuple[str, str]] = []
+
+            async def fake_stream():
+                yield {"event": "init", "conversation_id": "cid-startup-race"}
+                await gate.wait()
+                yield {"event": "result", "response": "done"}
+
+            turn = manager.start(
+                fake_stream,
+                "cid-startup-race",
+                [{"role": "user", "content": "initial"}],
+                "gemini-4-neon-xhigh",
+            )
+
+            async def late_register():
+                await asyncio.sleep(0.05)
+
+                async def _handler(formatted_prompt: str, msg_id: str) -> bool:
+                    received.append((formatted_prompt, msg_id))
+                    return True
+
+                turn.set_injector(_handler)
+
+            reg_task = asyncio.create_task(late_register())
+            result = await manager.inject(
+                turn.id,
+                "early follow-up",
+                formatted_prompt="early follow-up",
+                message_id="msg-early-1",
+            )
+            await reg_task
+            gate.set()
+            await turn.task
+
+            assert result is not None
+            assert result["message_id"] == "msg-early-1"
+            assert received == [("early follow-up", "msg-early-1")]
+
+    asyncio.run(run())
+
+
+
 

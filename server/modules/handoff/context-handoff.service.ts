@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
-import type Database from 'better-sqlite3';
-
 import { connectionService } from '@/modules/codex-connections/index.js';
-import { getConnection, sessionsDb } from '@/modules/database/index.js';
+import { featureDatabase, sessionsDb } from '@/modules/database/index.js';
 import {
   providerModelsService,
   providerRuntimeService,
@@ -39,8 +37,9 @@ export type HandoffBundle = {
   prompt: string;
 };
 
+// Not `session_handoffs`: that table keeps what a conversation carries along when it changes engines.
 const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS session_handoffs (
+CREATE TABLE IF NOT EXISTS context_handoffs (
   id TEXT PRIMARY KEY,
   source_session_id TEXT NOT NULL,
   target_session_id TEXT NOT NULL,
@@ -51,36 +50,13 @@ CREATE TABLE IF NOT EXISTS session_handoffs (
   omitted_messages INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_session_handoffs_source ON session_handoffs(source_session_id);
-CREATE INDEX IF NOT EXISTS idx_session_handoffs_target ON session_handoffs(target_session_id);
+CREATE INDEX IF NOT EXISTS idx_context_handoffs_source ON context_handoffs(source_session_id);
+CREATE INDEX IF NOT EXISTS idx_context_handoffs_target ON context_handoffs(target_session_id);
 `;
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryHandoffs: HandoffRecord[] = [];
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('Handoff', SCHEMA_SQL);
 
 export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
@@ -234,7 +210,7 @@ function saveHandoffRecord(record: HandoffRecord): void {
     return;
   }
   db.prepare(`
-    INSERT INTO session_handoffs (
+    INSERT INTO context_handoffs (
       id, source_session_id, target_session_id, source_provider, target_provider,
       token_budget, included_messages, omitted_messages, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -419,10 +395,10 @@ export const contextHandoffService = {
       createdAt: String(row.created_at),
     });
     const incoming = (db
-      .prepare('SELECT * FROM session_handoffs WHERE target_session_id = ? ORDER BY created_at DESC LIMIT 10')
+      .prepare('SELECT * FROM context_handoffs WHERE target_session_id = ? ORDER BY created_at DESC LIMIT 10')
       .all(sessionId) as Array<Record<string, unknown>>).map(mapRow);
     const outgoing = (db
-      .prepare('SELECT * FROM session_handoffs WHERE source_session_id = ? ORDER BY created_at DESC LIMIT 10')
+      .prepare('SELECT * FROM context_handoffs WHERE source_session_id = ? ORDER BY created_at DESC LIMIT 10')
       .all(sessionId) as Array<Record<string, unknown>>).map(mapRow);
     return { incoming, outgoing };
   },

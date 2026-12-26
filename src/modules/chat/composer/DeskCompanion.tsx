@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { memo, useEffect, useRef, useState } from 'react';
 
 import {
@@ -82,7 +83,9 @@ function DeskCompanion({ isLoading, activity, providerLabel }: DeskCompanionProp
     };
   }, [isLoading]);
 
-  if (mode === 'off') return null;
+  const { t } = useTranslation('chat');
+  const label = t('composer.companion');
+  if (mode === 'off') return <button type="button" aria-pressed={false} onClick={() => writeCompanionMode('dynamic')}>{label}</button>;
 
   const justFinished = !isLoading && doneUntil > now;
   const rawStatus = activity?.statusText?.trim() || '';
@@ -104,7 +107,7 @@ function DeskCompanion({ isLoading, activity, providerLabel }: DeskCompanionProp
       type="button"
       onClick={() => writeCompanionMode(cycleCompanionMode(mode))}
       title={`桌边搭子（${modeLabel}）· ${providerLabel ? `${providerLabel} · ` : ''}${statusText} — 点击切换动态 / 换装 / 隐藏`}
-      aria-label={`桌边搭子：${statusText}`}
+      aria-label={`${label} · ${statusText}`}
       className="group inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card/90 py-0.5 pl-1 pr-2.5 text-[11px] text-muted-foreground shadow-sm backdrop-blur-sm transition-all hover:border-primary/40 hover:text-foreground"
     >
       <img
@@ -114,7 +117,7 @@ function DeskCompanion({ isLoading, activity, providerLabel }: DeskCompanionProp
         height={26}
         className="h-6 w-6 shrink-0 rounded-full object-contain transition-transform duration-200 group-hover:scale-110"
       />
-      <span className="max-w-28 truncate font-medium text-foreground/90">{statusText}</span>
+      <span className="max-w-52 truncate font-medium text-foreground/90">{label} · {statusText}</span>
       <span className="hidden rounded bg-primary/10 px-1 py-0.5 text-[9px] font-semibold text-primary sm:inline">
         {modeLabel}
       </span>

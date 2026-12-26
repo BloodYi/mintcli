@@ -128,16 +128,16 @@
   },
   "version": {
     "title": "MintCLI 版本",
-    "installed": "已部署建置",
-    "check": "檢查 GitHub 主分支",
+    "installed": "目前版本",
+    "check": "檢查更新",
     "checking": "正在檢查 GitHub…",
-    "current": "GitHub 主分支目前沒有需要部署的應用程式變更。",
-    "available": "GitHub 主分支有比目前建置更新的原始碼。重新建置並部署後生效。",
-    "custom": "GitHub 無法確定目前建置到主分支的直接更新路徑。",
+    "current": "已是最新版本。",
+    "available": "發現新版本，可在 GitHub 查看更新內容。",
+    "custom": "目前版本含有獨立變更，無法直接與主分支同步。",
     "unknown": "目前版本缺少提交編號，請在 GitHub 查看更新記錄。",
     "failed": "暫時無法檢查更新，請稍後再試。",
     "changes": "查看更新記錄",
-    "updateAvailable": "主分支有新變更",
+    "updateAvailable": "有可用更新",
     "restartRequired": "已安裝更新 — 請重新啟動伺服器以套用"
   },
   "search": {

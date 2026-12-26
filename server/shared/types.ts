@@ -251,6 +251,7 @@ export type MessageKind =
  */
 export type GatewayEventKind =
   | 'chat_subscribed'
+  | 'text_delta'
   | 'session_upserted'
   | 'loading_progress'
   | 'protocol_error'
@@ -302,6 +303,36 @@ export type SessionUpsertedEvent = {
 };
 
 /**
+ * The next piece of a reply or of thinking that is still being written.
+ *
+ * Built only by the chat gateway (`live-text.service.ts`) from the partial rows
+ * a provider sends, so that a long reply is not sent again in full with every
+ * word. It deliberately has no `id`: it is no row of its own, and a client that
+ * does not know the kind ignores it and shows the reply once it is complete.
+ */
+export type TextDeltaEvent = {
+  kind: 'text_delta';
+  sessionId: string;
+  provider: LLMProvider;
+  /** When the row was begun. Rows are sorted by time. */
+  timestamp: string;
+  /** The row this belongs to. The first delta of a row creates it. */
+  rowId: string;
+  rowKind: 'text' | 'thinking';
+  /** How much of the text so far stays, in UTF-16 units. `content` follows it and replaces anything after it. */
+  offset: number;
+  content: string;
+  /** Same meaning as on the complete row. */
+  model?: string;
+  parentToolUseId?: string;
+  runId?: string;
+  seq?: number;
+};
+
+/** What a chat run puts on the wire: complete rows and control events, and pieces of the row being written. */
+export type ChatRunEvent = NormalizedMessage | TextDeltaEvent;
+
+/**
  * Provider-neutral message envelope used in REST responses and realtime channels.
  *
  * Every provider-specific message must be converted into this shape before being
@@ -349,8 +380,24 @@ export type NormalizedMessage = {
   seq?: number;
   role?: 'user' | 'assistant';
   content?: string;
-  /** True while this row is actively receiving streamed tokens/chunks. */
+  /**
+   * True while this row is still being written: `content` is all of it so far,
+   * and the same row comes again, longer, until it comes once without the flag.
+   * Only writers with `acceptsPartialRows` may be sent such a row.
+   */
   isStreaming?: boolean;
+  /**
+   * The id under which this row was shown while it was being written. Set when
+   * the provider names a row only once it is complete (Claude's transcript
+   * `uuid`), so that the complete row takes the place of the partial one.
+   */
+  replacesRowId?: string;
+  /**
+   * Set by the chat gateway on a row whose run ended before the reply did. The
+   * provider may have saved a little more of it, under another id: the client
+   * takes the saved row that begins with this text for the same one.
+   */
+  isCutOff?: boolean;
   /**
    * The model that produced this assistant message, as the provider reported
    * it on the transcript row (today: Claude's `message.model`, e.g.
@@ -631,6 +678,12 @@ export type ProviderRuntimeWriter = {
   setSessionId?(sessionId: string): void;
   userId?: string | number | null;
   isWebSocketWriter?: boolean;
+  /**
+   * Set by the chat gateway: rows that are still being written may be sent
+   * with `isStreaming`, as often as they grow. Every other writer collects the
+   * text it is sent, and has to get each row once, when it is complete.
+   */
+  acceptsPartialRows?: boolean;
 };
 
 export type ProviderPermissionDecision = {
@@ -893,6 +946,20 @@ export type UpsertProviderMcpServerInput = {
   envVars?: string[];
   bearerTokenEnvVar?: string;
   envHttpHeaders?: Record<string, string>;
+};
+
+// ---------------------------
+//----------------- TASKMASTER TYPES ------------
+/**
+ * The part of a TaskMaster task that the server reads: its state and that of its
+ * subtasks. TaskMaster writes more fields, and leaves `status` out for a task
+ * that has not been started.
+ */
+export type TaskmasterTask = {
+  status?: string;
+  subtasks?: Array<{
+    status?: string;
+  }>;
 };
 
 // ---------------------------
@@ -1336,7 +1403,8 @@ export type WorktreeServices = {
  * One filesystem item returned by the File Tree API.
  *
  * The service populates metadata without following symlinks and recursively
- * attaches `children` only while the requested depth permits traversal. The
+ * attaches `children` only while the requested depth permits traversal. Name
+ * pickers deliberately omit metadata to avoid reporting invented values. The
  * frontend uses the absolute `path` as the stable identifier for editor and
  * file-operation requests.
  */
@@ -1344,10 +1412,10 @@ export type FileTreeNode = {
   name: string;
   path: string;
   type: 'file' | 'directory';
-  size: number;
-  modified: string | null;
-  permissions: string;
-  permissionsRwx: string;
+  size?: number;
+  modified?: string | null;
+  permissions?: string;
+  permissionsRwx?: string;
   isSymlink?: boolean;
   children?: FileTreeNode[];
 };
@@ -1500,8 +1568,14 @@ export type FileTreeServices = {
   }>;
   listProjectFiles(
     projectId: string,
-    options?: { respectGitignore: boolean },
+    // Omit directory for the original recursive tree. "." or a visible project folder lists just its children.
+    options?: { respectGitignore: boolean; directory?: string },
   ): Promise<FileTreeNode[]>;
+  /** Search paths without loading the complete tree. Pickers only need file names, the sidebar also needs metadata. */
+  findProjectFiles(
+    projectId: string,
+    options: { respectGitignore: boolean; query: string; namesOnly: boolean; signal: AbortSignal },
+  ): Promise<{ nodes: FileTreeNode[]; truncated: boolean }>;
   searchProjectContent?(
     projectId: string,
     options: { query: string; caseSensitive?: boolean; regex?: boolean; glob?: string; maxResults?: number },
@@ -1906,5 +1980,57 @@ export type MonitorThinkTranslateSummary = {
   models: MonitorThinkTranslateModelRow[];
   cooldowns: MonitorThinkTranslateCooldown[];
   recent: MonitorThinkTranslateEvent[];
+};
+
+// ---------------------------
+//----------------- CODEX APP-SERVER SESSION TYPES ------------
+/**
+ * One JSON-RPC server notification emitted by a running `codex app-server`
+ * child process (such as `item/started`, `item/agentMessage/delta`,
+ * `thread/tokenUsage/updated`, or `turn/completed`).
+ */
+export type CodexAppServerNotification = {
+  method: string;
+  params?: unknown;
+};
+
+/**
+ * Exit details surfaced when a `codex app-server` child process terminates or
+ * fails to spawn. Consumers use this to fail an active turn cleanly when the
+ * child dies before emitting `turn/completed`.
+ */
+export type CodexAppServerExitInfo = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stderr: string;
+  error?: Error;
+};
+
+/**
+ * Launch configuration for opening a streaming `codex app-server` JSON-RPC
+ * session. `config` entries are serialized into `-c key=value` TOML overrides
+ * passed on the child argv, matching `@openai/codex-sdk` semantics.
+ */
+export type CodexAppServerSessionOptions = {
+  env?: NodeJS.ProcessEnv;
+  config?: Record<string, unknown>;
+  cwd?: string;
+  signal?: AbortSignal;
+};
+
+/**
+ * Active JSON-RPC stdio session with a `codex app-server` process.
+ *
+ * Used by the Codex provider runtime for full-duplex turn execution
+ * (`thread/start`, `thread/resume`, `turn/start`, live mid-turn `turn/steer`,
+ * and `turn/interrupt`) as well as one-shot operations like `thread/fork`.
+ */
+export type CodexAppServerSession = {
+  call(method: string, params: unknown, timeoutMs?: number): Promise<unknown>;
+  onNotification(handler: (notification: CodexAppServerNotification) => void): () => void;
+  onExit(handler: (info: CodexAppServerExitInfo) => void): () => void;
+  close(): void;
+  getStderr(): string;
+  isClosed(): boolean;
 };
 // ---------------------------

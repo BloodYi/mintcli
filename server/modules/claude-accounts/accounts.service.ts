@@ -6,8 +6,11 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
-import * as pty from 'node-pty';
+
+import type { IPty } from 'node-pty';
+
 import { AppError, resolveManagedCli } from '@/shared/index.js';
+import { spawnTerminal } from '@/shared/terminal.js';
 import type { AnyRecord } from '@/shared/types.js';
 
 type Account = { id: string; name: string; email?: string; subscriptionType?: string; rateLimitTier?: string; seatTier?: string };
@@ -123,7 +126,7 @@ function oauthAccountMeta(id: string): AnyRecord | null {
 }
 const busy = new Map<string, number>();
 const quotas = new Map<string, AnyRecord>();
-const logins = new Map<string, { process: pty.IPty; url?: string; status: string; timer: ReturnType<typeof setTimeout> }>();
+const logins = new Map<string, { process: IPty; url?: string; status: string; timer: ReturnType<typeof setTimeout> }>();
 const quotaJobs = new Map<string, Promise<AnyRecord>>();
 const quotaRateLimitedUntil = new Map<string, number>();
 const CLAUDE_RATE_LIMIT_BACKOFF_MS = 60_000;
@@ -367,6 +370,76 @@ const resetSeconds = (value: unknown) => {
   return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed / 1000) : null;
 };
 const remaining = (usedPercent: number) => Math.round((100 - Math.min(100, Math.max(0, usedPercent))) * 10) / 10;
+export type ClaudeExtraUsageSnapshot = {
+  isEnabled: boolean;
+  canToggle: boolean;
+  canPurchaseCredits: boolean;
+  usedDollars: number | null;
+  limitDollars: number | null;
+  prepaidBalanceDollars: number | null;
+  currency: string;
+  disabledReason: string | null;
+  spendLimitReached: boolean;
+};
+
+function minorToMajor(amount: unknown, exponent = 2): number | null {
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) return null;
+  const divisor = 10 ** (Number.isInteger(exponent) && exponent >= 0 && exponent <= 6 ? exponent : 2);
+  return Math.round((amount / divisor) * 100) / 100;
+}
+
+/** Extracts Claude Extra Usage / Usage Credits status from /api/oauth/usage (and optional prepaid credits). */
+export function parseClaudeExtraUsage(body: unknown, prepaidBody?: unknown): ClaudeExtraUsageSnapshot | null {
+  if (!body || typeof body !== 'object') return null;
+  const value = body as AnyRecord;
+  const extra = value.extra_usage && typeof value.extra_usage === 'object' ? value.extra_usage as AnyRecord : null;
+  const spend = value.spend && typeof value.spend === 'object' ? value.spend as AnyRecord : null;
+  if (!extra && !spend) return null;
+
+  const decimalPlaces = typeof extra?.decimal_places === 'number' ? extra.decimal_places : 2;
+  const spendUsed = spend?.used && typeof spend.used === 'object' ? spend.used as AnyRecord : null;
+  const spendLimit = spend?.limit && typeof spend.limit === 'object' ? spend.limit as AnyRecord : null;
+  const spendBalance = spend?.balance && typeof spend.balance === 'object' ? spend.balance as AnyRecord : null;
+
+  const usedDollars = spendUsed
+    ? minorToMajor(spendUsed.amount_minor, typeof spendUsed.exponent === 'number' ? spendUsed.exponent : 2)
+    : minorToMajor(extra?.used_credits, decimalPlaces);
+  const limitDollars = spendLimit
+    ? minorToMajor(spendLimit.amount_minor, typeof spendLimit.exponent === 'number' ? spendLimit.exponent : 2)
+    : minorToMajor(extra?.monthly_limit, decimalPlaces);
+
+  let prepaidBalanceDollars = spendBalance
+    ? minorToMajor(spendBalance.amount_minor, typeof spendBalance.exponent === 'number' ? spendBalance.exponent : 2)
+    : null;
+  if (prepaidBalanceDollars === null && prepaidBody && typeof prepaidBody === 'object') {
+    const prepaid = prepaidBody as AnyRecord;
+    if (typeof prepaid.amount === 'number' && Number.isFinite(prepaid.amount)) {
+      prepaidBalanceDollars = minorToMajor(prepaid.amount, 2);
+    } else if (typeof prepaid.balance === 'number' && Number.isFinite(prepaid.balance)) {
+      prepaidBalanceDollars = minorToMajor(prepaid.balance, 2);
+    }
+  }
+
+  const currency = (typeof spendUsed?.currency === 'string' && spendUsed.currency)
+    || (typeof extra?.currency === 'string' && extra.currency)
+    || 'USD';
+  const disabledReason = (typeof spend?.disabled_reason === 'string' && spend.disabled_reason)
+    || (typeof extra?.disabled_reason === 'string' && extra.disabled_reason)
+    || null;
+
+  return {
+    isEnabled: extra?.is_enabled === true || spend?.enabled === true,
+    canToggle: spend?.can_toggle === true,
+    canPurchaseCredits: spend?.can_purchase_credits === true,
+    usedDollars,
+    limitDollars,
+    prepaidBalanceDollars,
+    currency,
+    disabledReason,
+    spendLimitReached: extra?.spend_limit_reached === true,
+  };
+}
+
 /** Converts the official /api/oauth/usage body (the source of the native /usage screen) into quota windows. */
 export function parseClaudeOfficialUsage(body: unknown): { bucket: string; remainingPercent: number; resetsAt: number | null }[] {
   if (!body || typeof body !== 'object') return [];
@@ -427,8 +500,8 @@ function nativeUsage(id: string): Promise<AnyRecord> {
   ensureQuotaReady(id);
   return new Promise<AnyRecord>(done => {
     // /usage is a native CLI command, never a model completion or a proxy endpoint.
-    let child: pty.IPty;
-    try { child = pty.spawn(nativeBinary(), [], { name: 'xterm-256color', cols: 180, rows: 60, cwd: home(id), env: accountEnv(id) }); }
+    let child: IPty;
+    try { child = spawnTerminal(nativeBinary(), [], { name: 'xterm-256color', cols: 180, rows: 60, cwd: home(id), env: accountEnv(id) }); }
     catch { done({ status: 'unavailable', windows: [], reason: 'Claude 原生额度命令暂不可用' }); return; }
     let text = '', settled = false, dismissedTheme = false, dismissedSecurity = false, dismissedTrust = false;
     const finish = (value: AnyRecord) => {
@@ -537,7 +610,7 @@ export const claudeAccounts = {
     resolve(id);
     if (busy.get(id)) throw fail('此账号正在生成回复，请结束后再登录');
     this.cancelLogin(id); ensureProfile(id);
-    const child = pty.spawn(nativeBinary(), ['auth', 'login', '--claudeai'], { name: 'xterm-256color', cols: 2400, rows: 40, cwd: home(id), env: accountEnv(id) });
+    const child = spawnTerminal(nativeBinary(), ['auth', 'login', '--claudeai'], { name: 'xterm-256color', cols: 2400, rows: 40, cwd: home(id), env: accountEnv(id) });
     const state = { process: child, status: 'pending', url: undefined as string | undefined, timer: setTimeout(() => this.cancelLogin(id), 10 * 60 * 1000) };
     state.timer.unref(); logins.set(id, state);
     let text = '';
@@ -591,9 +664,22 @@ export const claudeAccounts = {
     if (quotaJobs.has(account.id)) return quotaJobs.get(account.id)!;
     const job = (async (): Promise<AnyRecord> => {
       const official = async () => {
-        const windows = parseClaudeOfficialUsage(await resetRequest(account.id, 'https://api.anthropic.com/api/oauth/usage?skip_spend=1'));
+        const usageBody = await resetRequest(account.id, 'https://api.anthropic.com/api/oauth/usage');
+        const windows = parseClaudeOfficialUsage(usageBody);
         if (!windows.length) throw new Error('empty usage');
-        return { status: 'available', windows, checkedAt: Date.now(), source: 'Claude 官方用量' };
+        let prepaidBody: unknown = null;
+        const orgUuid = oauthAccountMeta(account.id)?.organizationUuid;
+        if (typeof orgUuid === 'string' && /^[0-9a-f-]{36}$/i.test(orgUuid)) {
+          prepaidBody = await resetRequest(account.id, `https://api.anthropic.com/api/oauth/organizations/${orgUuid}/prepaid/credits`).catch(() => null);
+        }
+        const extraUsage = parseClaudeExtraUsage(usageBody, prepaidBody);
+        return {
+          status: 'available',
+          windows,
+          ...(extraUsage ? { extraUsage } : {}),
+          checkedAt: Date.now(),
+          source: 'Claude 官方用量',
+        };
       };
       let value: AnyRecord | null = null;
       try {
@@ -621,6 +707,51 @@ export const claudeAccounts = {
       return value;
     })().finally(() => quotaJobs.delete(account.id));
     quotaJobs.set(account.id, job); return job;
+  },
+  /** Attempts to toggle Claude official Extra Usage (overage_spend_limit) when the organization supports OAuth toggling. */
+  async setExtraUsageEnabled(id: string, enabled: boolean): Promise<{ nativeUpdated: boolean; reason?: string }> {
+    const { account, accessToken, organizationUuid } = resetAuth(id);
+    if (typeof organizationUuid !== 'string' || !/^[0-9a-f-]{36}$/i.test(organizationUuid)) {
+      return { nativeUpdated: false, reason: '未检测到 Claude 组织信息，仅应用 MintCLI 本地守卫。' };
+    }
+    const url = `https://api.anthropic.com/api/oauth/organizations/${organizationUuid}/overage_spend_limit`;
+    const headers = {
+      Authorization: `Bearer ${accessToken}`,
+      'anthropic-beta': 'oauth-2025-04-20',
+      'Content-Type': 'application/json',
+      'User-Agent': await nativeUserAgent(),
+    };
+    const payload = JSON.stringify({ is_enabled: Boolean(enabled) });
+    for (const method of ['PUT', 'POST'] as const) {
+      let response: Response;
+      try {
+        response = await egressFetch('claude')(url, {
+          method,
+          headers,
+          body: payload,
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch {
+        return { nativeUpdated: false, reason: '暂时无法连接 Claude 官方超额设置接口，已生效 MintCLI 本地守卫。' };
+      }
+      if (response.status === 405 && method === 'PUT') {
+        continue;
+      }
+      if (response.ok) {
+        quotas.delete(account.id);
+        quotaStore.remove('claude:' + account.id);
+        return { nativeUpdated: true };
+      }
+      const errBody = await response.json().catch(() => null) as AnyRecord | null;
+      const errMsg = typeof errBody?.error === 'object' && errBody?.error && typeof (errBody.error as AnyRecord).message === 'string'
+        ? String((errBody.error as AnyRecord).message)
+        : `HTTP ${response.status}`;
+      return {
+        nativeUpdated: false,
+        reason: `Claude 官方暂不允许直接切换此账号的超额设置（${errMsg}），已同步 MintCLI 本地超额守卫。`,
+      };
+    }
+    return { nativeUpdated: false, reason: 'Claude 官方暂不支持远程切换超额设置，已同步 MintCLI 本地超额守卫。' };
   },
   /** Read-only: lists this account's official limit-reset grants without consuming any. */
   async resetStatus(id: string) {

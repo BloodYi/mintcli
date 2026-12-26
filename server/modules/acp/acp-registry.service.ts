@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { appConfigDb } from '@/modules/database/index.js';
+import { appConfigDb, keepsRecordsInMemory } from '@/modules/database/index.js';
 import { AppError } from '@/shared/utils.js';
 
 export type AcpAgentConfig = {
@@ -64,17 +64,8 @@ const BUILTIN_ACP_PRESETS: AcpAgentConfig[] = [
 
 let memoryCustomAgents: AcpAgentConfig[] = [];
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
 function readCustomAgents(): AcpAgentConfig[] {
-  if (shouldUseMemoryOnly()) return [...memoryCustomAgents];
+  if (keepsRecordsInMemory()) return [...memoryCustomAgents];
   try {
     const raw = appConfigDb.get(ACP_REGISTRY_KEY);
     if (!raw) return [];
@@ -86,7 +77,7 @@ function readCustomAgents(): AcpAgentConfig[] {
 }
 
 function writeCustomAgents(agents: AcpAgentConfig[]): void {
-  if (shouldUseMemoryOnly()) {
+  if (keepsRecordsInMemory()) {
     memoryCustomAgents = [...agents];
     return;
   }

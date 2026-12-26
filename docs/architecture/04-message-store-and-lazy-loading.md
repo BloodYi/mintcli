@@ -7,7 +7,7 @@ Every transcript this tab has opened lives in one `Map<sessionId, SessionSlot>` 
 workspace is. A slot holds two arrays — `serverMessages` (what REST returned) and
 `realtimeMessages` (what the socket delivered since) — plus a cached `merged` array that is
 what actually renders. History is paginated from the *newest* row backwards: opening a session
-fetches up to the last 100 rows, scrolling up prepends 20 more. On the server those pages are sliced
+fetches the last 20 rows, scrolling up prepends 20 more. On the server those pages are sliced
 out of a full-transcript cache keyed by the transcript file's `stat`, so a multi-megabyte
 JSONL is parsed once, not once per page. On the client every rendered row is wrapped in a
 `LazyMessageRow` that keeps a fixed-height placeholder in the DOM and mounts its expensive
@@ -79,11 +79,11 @@ runtime.
 
 | Constant | Value | Where | What it bounds |
 | --- | --- | --- | --- |
-| `SESSION_MESSAGES_PAGE_SIZE` | 20 | `src/modules/chat/utils/sessionMessagePagination.ts` | The smaller retry after a failed opening request, scroll-up pages, tail refreshes and later bridge chunks. |
-| `INITIAL_VISIBLE_MESSAGES` | 100 | `src/modules/chat/hooks/useChatSessionState.ts` | The opening request limit and the initial render window. |
+| `SESSION_MESSAGES_PAGE_SIZE` | 20 | `src/modules/chat/utils/sessionMessagePagination.ts` | One history page: the session-open fetch, each scroll-up fetch, each tail refresh, each later bridge chunk, and the step the render window grows by on a prepend. |
+| `INITIAL_VISIBLE_MESSAGES` | 100 | `src/modules/chat/hooks/useChatSessionState.ts` | The initial render window — a tail slice of the projected list. |
 | `SEARCH_TARGET_CONTEXT_MESSAGES` | 20 | `src/modules/chat/hooks/useChatSessionState.ts` | Rows kept after a search hit when the window is widened to reach it. |
 | `STALE_THRESHOLD_MS` | 30_000 | `src/modules/chat/hooks/useSessionStore.ts` | How old `fetchedAt` may get before re-activating a session refreshes it. |
-| `SESSION_HISTORY_REQUEST_TIMEOUT_MS` | 30_000 | `src/modules/chat/hooks/useSessionStore.ts` | Timeout for each history request, including response parsing. |
+| `SESSION_HISTORY_REQUEST_TIMEOUT_MS` | 30_000 | `src/modules/chat/hooks/useSessionStore.ts` | `AbortSignal.timeout` on every history request. Same number as the staleness threshold, different job. |
 | `MAX_REALTIME_MESSAGES` | 500 | `src/modules/chat/hooks/useSessionStore.ts` | `realtimeMessages` per slot; the front is dropped. |
 | `INITIAL_MOUNTED_TAIL_ROWS` | 30 | `src/modules/chat/transcript/ChatMessagesPane.tsx` | Newest rendered rows that mount content on the first commit. |
 | `LAZY_ROW_VIEWPORT_MARGIN_PX` | 1200 | `src/modules/chat/hooks/useLazyRowObserver.ts` | How far outside the scroll container a row stays mounted. |
@@ -175,9 +175,7 @@ These eleven names are the whole surface `useSessionStore` returns. There is no 
 `fetchFromServer`, `fetchMore` and `refreshLatestFromServer` all run inside
 `enqueueHistoryMutation`, which chains them on `slot._historyMutationQueue`, so an older-page
 request computes its offset *after* any in-flight tail refresh has landed. Every request
-has an abort timer. Navigating away cancels the opening request so a quick return can
-start a new read immediately. A failed opening read retries once with a smaller page.
-If both attempts fail and there are no messages, the reader can retry from the transcript.
+carries `AbortSignal.timeout(SESSION_HISTORY_REQUEST_TIMEOUT_MS)`.
 
 **Which frames reach `appendRealtime`.** `useChatRealtimeHandlers` dispatches in three stages,
 and only the last one appends. Stage one handles and returns on the control frames
@@ -221,14 +219,14 @@ and a hidden tab fails it — except export, which is allowed to finish.**
 
 | Trigger | Call | Notes |
 | --- | --- | --- |
-| Session selected (not already hydrated) | `fetchFromServer(limit: INITIAL_VISIBLE_MESSAGES, offset: 0)` | Guarded by `lastLoadedSessionKeyRef` = `sessionId:projectId` plus `slot.fetchedAt`, so tab switches do not refetch. |
+| Session selected (not already hydrated) | `fetchFromServer(limit: SESSION_MESSAGES_PAGE_SIZE, offset: 0)` | Guarded by `lastLoadedSessionKeyRef` = `sessionId:projectId` plus `slot.fetchedAt`, so tab switches do not refetch. |
 | Session re-activated and stale | `requestLatestMessages` | Only when `isStale`. |
 | `complete` frame for the viewed session | `requestLatestMessages` | In `useChatRealtimeHandlers`. |
-| `websocket_reconnected` | `requestLatestMessages` alongside the new socket’s `chat.subscribe` | `ChatInterface.tsx` `handleWebSocketReconnect`. |
-| `externalMessageUpdate` bumped by the sidebar | `requestLatestMessages` | Each counter change is consumed once. Updates during processing are covered by completion. |
+| `websocket_reconnected` | `requestLatestMessages`, awaited, then `chat.subscribe` | `ChatInterface.tsx` `handleWebSocketReconnect`. |
+| `externalMessageUpdate` bumped by the sidebar | `requestLatestMessages` | Skipped while the session is processing. |
 | Scroll within 100 px of the top | `fetchMore` | Locked by `topLoadLockRef` until `scrollTop > 20`. |
 | "Load all" clicked | `fetchFromServer(limit: null)` | Also sets `visibleMessageCount = Infinity`. |
-| Search jump when a partial page lacks an exact timestamp and text match | `fetchFromServer(limit: null)` | Fetches everything; widens the window only as far as the hit needs. |
+| Search jump, unless the transcript is already fully loaded | `fetchFromServer(limit: null)` | Fetches everything; widens the window only as far as the hit needs. |
 | Export | `loadFullTranscript` → `fetchFromServer(limit: null)` | Does not touch the render window. |
 
 Each of these passes a `canRequest` predicate, and all but one are
@@ -268,9 +266,9 @@ every appended turn would shift every page boundary. With tail pages, `offset: 0
 
 ```mermaid
 flowchart TD
-  A["Session selected in the chat pane"] --> B["fetchFromServer limit 100 offset 0"]
+  A["Session selected in the chat pane"] --> B["fetchFromServer limit 20 offset 0"]
   B --> C["GET sessions id messages"]
-  C --> D["sliceTailPage returns the newest 100 rows and hasMore"]
+  C --> D["sliceTailPage returns the newest 20 rows and hasMore"]
   D --> E["slot.serverMessages set, offset set to rows held"]
   E --> F["merged recomputed, transcript renders and scrolls to bottom"]
   F --> G{"scrollTop under 100px and the top-load lock is open"}
@@ -474,7 +472,7 @@ Three callers need the full array, and they differ only in what they do to the r
 | Consumer | Path | Window |
 | --- | --- | --- |
 | "Load all" click | `loadAllMessages` → `fetchFromServer(limit: null)` | `visibleMessageCount = Infinity` — the user asked to see it. |
-| Search jump | the search effect → `fetchFromServer(limit: null)` for a missing hit on a partial page | Grown to at least `resolveSearchWindowSize` = `length - targetIndex + SEARCH_TARGET_CONTEXT_MESSAGES`; never shrunk, because the window is a `Math.max` against what was already showing. |
+| Search jump | the search effect → `fetchFromServer(limit: null)` | Grown to at least `resolveSearchWindowSize` = `length - targetIndex + SEARCH_TARGET_CONTEXT_MESSAGES`; never shrunk, because the window is a `Math.max` against what was already showing. |
 | Export | `loadFullTranscript` → `fetchFromServer(limit: null)` | Untouched. Export reads the returned array, never the DOM. |
 
 Search needs it because a hit resolved by the sidebar may live in a page that was never
@@ -597,7 +595,7 @@ of ~1 GB with seven thousand.
 | If you touch | Also check |
 | --- | --- |
 | `sliceTailPage` | All four provider `fetchHistory` implementations, `sessionsService.fetchHistory`, and every client helper in `sessionMessagePagination.ts` — they all assume tail-relative offsets. |
-| `SESSION_MESSAGES_PAGE_SIZE` | It controls the session-open retry limit, `fetchMore`'s limit, `latestRefreshExecutorRef`'s tail-refresh limit, `planLatestPageBridge`'s later-chunk limit, and the window growth in `loadOlderMessages`. Change it and re-read the bridge tests, whose fixtures are built around 20. |
+| `SESSION_MESSAGES_PAGE_SIZE` | It is five things at once: the session-open limit, `fetchMore`'s limit, `latestRefreshExecutorRef`'s tail-refresh limit, `planLatestPageBridge`'s later-chunk limit, and the window growth in `loadOlderMessages`. Change it and re-read the bridge tests, whose fixtures are built around 20. |
 | `computeMerged` / `dedupeAdjacentAssistantEchoes` | `sessionStoreTruncate.test.tsx` and `sessionMessageReconciliation.test.ts`; the edit/replacement ordering is asserted there. |
 | Any mutator | It must assign a **new** `serverMessages`/`realtimeMessages` array rather than mutating one in place, or `recomputeMergedIfNeeded` sees unchanged references and skips the recompute. |
 | `normalizedToChatMessages` | The `WeakMap` projection cache invalidation keys, and `useChatMessages.test.ts` which pins object reuse across prepends and streaming. |

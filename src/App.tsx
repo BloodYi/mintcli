@@ -1,22 +1,23 @@
-import { lazy, Suspense } from 'react';
+import { Suspense } from 'react';
 import { BrowserRouter as Router, Route, Routes, Navigate } from 'react-router-dom';
 import { I18nextProvider } from 'react-i18next';
 
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 import { ThemeProvider } from '@/shared/context/ThemeContext';
 import { UiPreferencesProvider } from '@/shared/context/UiPreferencesContext';
 import { useUiAppearance } from '@/shared/hooks/useUiAppearance';
 import { AuthProvider, ProtectedRoute } from '@/modules/auth';
-import { TaskMasterProvider,TasksSettingsProvider } from '@/modules/task-master';
+import { TaskMasterProvider, TasksSettingsProvider } from '@/modules/task-master';
 import { WebSocketProvider } from '@/shared/context/WebSocketContext';
 import { PluginsProvider } from '@/modules/plugins';
 import { OAuthAuthorizePage } from '@/modules/chatgpt-dots';
 import { i18n } from '@/modules/i18n';
 
 // Sign-in and setup can render without downloading the full chat workspace.
-const ProjectWorkspaceRoute = lazy(async () => ({
+const ProjectWorkspaceRoute = lazyPanel(async () => ({
   default: (await import('@/modules/project-workspace')).ProjectWorkspaceRoute,
 }));
-const GuestSessionView = lazy(async () => ({ default: (await import('@/modules/chat')).GuestSessionView }));
+const GuestSessionView = lazyPanel(() => import('@/modules/guest-session'));
 
 const DEPLOYMENT_ASSET_DIRECTORIES = new Set(['assets', 'static', 'icons', 'images']);
 
@@ -118,7 +119,34 @@ function UiAppearanceSync() {
   return null;
 }
 
-/** Rendered by main.tsx; mounts the shared providers, the auth gate and the project workspace routes. */
+// The public viewer has no account. Start workspace requests only after authentication,
+// so the plugin list is fetched with the new session and cleared again on logout.
+function AccountRoutes() {
+  return (
+    <AuthProvider>
+      <WebSocketProvider>
+        <ProtectedRoute>
+          <PluginsProvider>
+            <TasksSettingsProvider>
+              <TaskMasterProvider>
+                <Suspense fallback={<div role="status">{i18n.t('common:status.loading')}</div>}>
+                  <Routes>
+                    <Route path="/" element={<ProjectWorkspaceRoute />} />
+                    <Route path="/session/:sessionId" element={<ProjectWorkspaceRoute />} />
+                    <Route path="/oauth/authorize" element={<OAuthAuthorizePage />} />
+                    <Route path="/antigravity" element={<Navigate to="/" replace />} />
+                  </Routes>
+                </Suspense>
+              </TaskMasterProvider>
+            </TasksSettingsProvider>
+          </PluginsProvider>
+        </ProtectedRoute>
+      </WebSocketProvider>
+    </AuthProvider>
+  );
+}
+
+/** Rendered by main.tsx to separate public guest links from the signed-in workspace. */
 export default function App() {
   const routerBasename = detectRouterBasename();
 
@@ -127,36 +155,15 @@ export default function App() {
       <ThemeProvider>
         <UiAppearanceSync />
         <UiPreferencesProvider>
-        <AuthProvider>
-          <WebSocketProvider>
-            <PluginsProvider>
-              <TasksSettingsProvider>
-                <TaskMasterProvider>
-                  <Router basename={routerBasename}>
-                    <Suspense fallback={<div role="status">{i18n.t('common:status.loading')}</div>}>
-                    <Routes>
-                      <Route path="/guest/:token" element={<GuestSessionView />} />
-                      <Route
-                        path="/*"
-                        element={(
-                          <ProtectedRoute>
-                            <Routes>
-                              <Route path="/" element={<ProjectWorkspaceRoute />} />
-                              <Route path="/session/:sessionId" element={<ProjectWorkspaceRoute />} />
-                              <Route path="/oauth/authorize" element={<OAuthAuthorizePage />} />
-                              <Route path="/antigravity" element={<Navigate to="/" replace />} />
-                            </Routes>
-                          </ProtectedRoute>
-                        )}
-                      />
-                    </Routes>
-                    </Suspense>
-                  </Router>
-                </TaskMasterProvider>
-              </TasksSettingsProvider>
-            </PluginsProvider>
-          </WebSocketProvider>
-        </AuthProvider>
+          {/* Changing the address and the selected chat together avoids rendering a chat twice. */}
+          <Router basename={routerBasename} useTransitions={false}>
+            <Suspense fallback={<div role="status">{i18n.t('common:status.loading')}</div>}>
+              <Routes>
+                <Route path="/guest/:token" element={<GuestSessionView />} />
+                <Route path="/*" element={<AccountRoutes />} />
+              </Routes>
+            </Suspense>
+          </Router>
         </UiPreferencesProvider>
       </ThemeProvider>
     </I18nextProvider>

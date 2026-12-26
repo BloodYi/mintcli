@@ -32,7 +32,12 @@ type FileTreeProps = {
 };
 
 /** Exported through the file-tree barrel; the project-workspace module renders it as the Files sidebar tab. */
-export default function FileTree({ selectedProject, onFileOpen, revealDirectory }: FileTreeProps) {
+export default function FileTree(props: FileTreeProps) {
+  // A pending operation or late directory response belongs only to its original project.
+  return <ProjectFiles key={props.selectedProject?.projectId} {...props} />;
+}
+
+function ProjectFiles({ selectedProject, onFileOpen, revealDirectory }: FileTreeProps) {
   const { t } = useTranslation();
   const [selectedImage, setSelectedImage] = useState<FileTreeImageSelection | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -52,32 +57,35 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
     }
   }, [toast]);
 
-  const { files, loading, error, refreshFiles } = useFileTreeData(selectedProject);
+  const browsing = useExpandedDirectories();
+  const searching = useExpandedDirectories();
+  const { files, loading, error, refreshFiles, folderError, refreshKey } = useFileTreeData(selectedProject, browsing.expandedDirs);
   const { viewMode, changeViewMode } = useFileTreeViewMode();
-  const { expandedDirs, toggleDirectory, expandDirectories, collapseAll } = useExpandedDirectories();
-  const { searchQuery, setSearchQuery, filteredFiles } = useFileTreeSearch({
+  const { searchQuery, setSearchQuery, filteredFiles, pending, partial, searchError } = useFileTreeSearch({
     files,
-    expandDirectories,
+    expandDirectories: searching.expandDirectories,
+    projectId: selectedProject?.projectId,
+    refreshKey,
   });
+  const { expandedDirs, toggleDirectory, collapseAll } = searchQuery.trim() ? searching : browsing;
+  const { expandDirectories } = browsing;
 
   // The reveal request already served, so a later tree refresh does not fold
   // the folders open again over a collapse the user has since made.
-  const revealedRef = useRef<DirectoryRevealRequest | null>(null);
+  const revealedRef = useRef<{ request: DirectoryRevealRequest; depth: number } | null>(null);
 
   // Expand every ancestor between the project root and the requested folder.
   // A request that arrives before the tree finds nothing to expand and is
   // retried when `files` lands.
   useEffect(() => {
     const projectRoot = selectedProject?.path || selectedProject?.fullPath;
-    if (!revealDirectory || !projectRoot || revealedRef.current === revealDirectory) {
-      return;
-    }
+    if (!revealDirectory || !projectRoot) return;
     const paths = directoryRevealPaths(files, projectRoot, revealDirectory.path);
-    if (paths.length === 0) {
-      return;
-    }
-    revealedRef.current = revealDirectory;
-    expandDirectories(paths);
+    // As each parent loads, open only the newly reachable levels of this request.
+    const depth = revealedRef.current?.request === revealDirectory ? revealedRef.current.depth : 0;
+    if (paths.length <= depth) return;
+    revealedRef.current = { request: revealDirectory, depth: paths.length };
+    expandDirectories(paths.slice(depth));
   }, [revealDirectory, selectedProject?.path, selectedProject?.fullPath, expandDirectories, files]);
 
   // File operations
@@ -226,6 +234,11 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
       />
 
       <FileTreeUploadProgress upload={upload.uploadProgress} />
+      {pending && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t('fileTree.searching')}</p>}
+      {partial && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t('fileTree.partialResults')}</p>}
+      {(folderError || searchError) && (
+        <p role="alert" className="px-3 py-1 text-xs text-destructive">{searchError || folderError}</p>
+      )}
 
       {viewMode === 'detailed' && filteredFiles.length > 0 && <FileTreeDetailedColumns />}
 
@@ -262,7 +275,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
           </div>
         )}
 
-        <FileTreeBody
+        {(!pending || filteredFiles.length > 0) && <FileTreeBody
           files={files}
           filteredFiles={filteredFiles}
           error={error}
@@ -291,7 +304,7 @@ export default function FileTree({ selectedProject, onFileOpen, revealDirectory 
           handleCancelRename={operations.handleCancelRename}
           renameInputRef={renameInputRef}
           operationLoading={operationLoading}
-        />
+        />}
       </ScrollArea>
 
       {selectedImage && (

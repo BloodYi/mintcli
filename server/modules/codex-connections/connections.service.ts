@@ -226,21 +226,6 @@ async function readApiModels(baseUrl: string, apiKey: string, target: string, pr
   return { models: models.filter(id => !id.includes(apiKey)) };
 }
 
-/** Resolves any saved third-party API connection regardless of target Agent (codex/chat/claude/antigravity). */
-export function resolveApiConnection(id: unknown) {
-  const requested = typeof id === 'string' ? id.replace(/^api:/, '').trim() : '';
-  if (!requested || !fs.existsSync(storePath())) return null;
-  const store = readStore();
-  const item = store.connections.find(entry => entry.id === requested && entry.kind === 'api');
-  if (!item) return null;
-  return {
-    ...item,
-    agent: apiAgent(item),
-    protocol: item.protocol || 'responses',
-    env: environment(item.home, 'api:' + item.id),
-  };
-}
-
 /** Used by Codex runtime to capture one immutable connection before a turn starts. */
 export function resolveCodexConnection(id?: unknown) {
   if (!fs.existsSync(storePath())) {

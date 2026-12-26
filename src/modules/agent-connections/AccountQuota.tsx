@@ -1,14 +1,17 @@
 import { CodexResetButton } from '@/modules/codex-connections';
-import type { CodexResetCredits } from '@/shared/types';
+import type { CodexResetCredits, OverageBalanceInfo } from '@/shared/types';
 import { EgressButton } from '@/modules/egress';
 import { ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api, readApiJson } from '@/shared/api';
 import { MonitorButton } from '@/modules/token-monitor';
 import { QuotaWindow } from '@/shared/ui/QuotaWindow';
 import { quotaTone } from '@/shared/utils';
+import { useAnchoredPanel } from '@/shared/hooks/useAnchoredPanel';
 import { useUiAppearance } from '@/shared/hooks/useUiAppearance';
 import { ClaudeResetButton } from '@/modules/agent-connections/ClaudeResetButton';
+import { AccountBalanceToggle } from '@/modules/agent-connections/AccountBalanceToggle';
 type QuotaWindowData = {
   bucket: string;
   model?: string;
@@ -21,12 +24,15 @@ type QuotaWindowData = {
   included?: boolean;
   payg?: boolean;
 };
-type Quota = { resetCredits?: CodexResetCredits | null; connectionId: string; status: string; authExpired?: boolean; quotaMode?: string; planType?: string; checkedAt?: number; reason?: string; source?: string; dashboardUrl?: string; windows: QuotaWindowData[] };
+type Quota = { resetCredits?: CodexResetCredits | null; overageBalance?: OverageBalanceInfo; connectionId: string; status: string; authExpired?: boolean; quotaMode?: string; planType?: string; checkedAt?: number; reason?: string; source?: string; dashboardUrl?: string; windows: QuotaWindowData[] };
 const TYPE_MINUTES: Record<string, number> = { five_hour: 300, daily: 1440, weekly: 10080 };
 const ALLOWED_DASHBOARD_URLS = new Set([
   'https://cursor.com/dashboard?tab=usage',
   'https://opencode.ai/console',
   'https://gemini.admin.google.com',
+  'https://antigravity.google/g1-credits',
+  'https://chatgpt.com/settings/usage',
+  'https://claude.ai/settings/usage',
 ]);
 function dashboardLinkLabel(url?: string): string {
   return url === 'https://gemini.admin.google.com' ? 'Gemini 管理后台 ↗' : '查看官方额度 ↗';
@@ -41,36 +47,63 @@ function managedBadgeLabel(planType?: string): string {
   if (planType && /pay\s*as\s*you\s*go|payg/i.test(planType)) return '按量计费';
   return '企业配额';
 }
-/** "5h" / "7d" for the collapsed pill; model-scoped Claude weeks keep their model name. */
+/** "5h" / "7d" for the one-line form; model-scoped Claude weeks keep their model name. */
 function shortWindowLabel(window: QuotaWindowData): string {
+  const days = /^(\d+)\s*天(?:\s*\((.+?)(?:\s+only)?\))?/i.exec(window.bucket);
+  if (days?.[2] && !/^all models$/i.test(days[2])) return days[2];
   const minutes = window.minutes || (window.type ? TYPE_MINUTES[window.type] : undefined);
   if (minutes) return minutes % 1440 === 0 ? `${minutes / 1440}d` : minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
   const hours = /^(\d+)\s*小时/.exec(window.bucket);
   if (hours) return `${hours[1]}h`;
-  const days = /^(\d+)\s*天(?:\s*\((.+?)(?:\s+only)?\))?/i.exec(window.bucket);
-  if (days) return days[2] && !/^all models$/i.test(days[2]) ? days[2] : `${days[1]}d`;
+  if (days) return `${days[1]}d`;
   return window.bucket.length > 8 ? window.bucket.slice(0, 8) + '…' : window.bucket;
+}
+type QuotaPill = { key: string; label: string; percent: number | null };
+/** The entry closest to running out: what a pill with room for one entry shows. */
+function tightestPill(pills: QuotaPill[]): QuotaPill | undefined {
+  return pills.reduce<QuotaPill | undefined>((tightest, pill) => (
+    pill.percent !== null && (!tightest || tightest.percent === null || pill.percent < tightest.percent) ? pill : tightest ?? pill
+  ), undefined);
 }
 /** Used by AgentConnections. Guards identity across slow quota responses and keeps unavailable values distinct from zero. */
 export function AccountQuota({
   id,
   embedded = false,
   floating = false,
+  headerSlot = null,
   showUtilities = !embedded,
   compactOnOverlay = false,
-  reserveRightSlot = true,
 }: {
   id?: string;
   embedded?: boolean;
-  /** Desktop chat: a card floating over the transcript's top-right corner instead of a full-width bar. */
+  /**
+   * Desktop chat: one line in the workspace header that opens the card below it, or, when the user
+   * chose so, the card floating over the transcript's top-right corner. Never a full-width bar.
+   */
   floating?: boolean;
+  /** Desktop chat: the header element the one-line form goes into. */
+  headerSlot?: HTMLElement | null;
   showUtilities?: boolean;
   /** Desktop chat: automatically folds the floating card into its pill while a side drawer narrows the pane. */
   compactOnOverlay?: boolean;
-  /** Desktop chat: leaves room on the right for the transcript's sticky export button (and scrollbar). */
-  reserveRightSlot?: boolean;
 }) {
   const { settings: uiAppearance } = useUiAppearance();
+  const inHeader = floating && (uiAppearance.quotaWidgetMode === 'auto' || uiAppearance.quotaWidgetMode === 'compact');
+  // Not shown anywhere, so there is nothing to ask the provider for.
+  const isHidden = floating && uiAppearance.quotaWidgetMode === 'hidden';
+  // Whether the card under the header line is open. Not stored: a page always starts with the one line.
+  const [isCardOpen, setIsCardOpen] = useState(false);
+  // Set on the first opening. From then on the card is only hidden, as the dialogs of its buttons live inside it.
+  const [hasOpenedCard, setHasOpenedCard] = useState(false);
+  const headerPillRef = useRef<HTMLButtonElement>(null);
+  const closeCard = useCallback(() => setIsCardOpen(false), []);
+  const { panelRef: headerCardRef, style: headerCardStyle } = useAnchoredPanel({
+    isOpen: inHeader && isCardOpen,
+    onClose: closeCard,
+    anchorRef: headerPillRef,
+    width: 272,
+    align: 'left',
+  });
   // Keep the user’s compact quota preference across refreshes and account switches.
   const [collapsed, setCollapsed] = useState(() => { try { return localStorage.getItem('account-quota-collapsed') === 'true'; } catch { return false; } });
   // Temporary compact fold while a side drawer is open so the expanded card does not cover the narrowed transcript.
@@ -83,19 +116,13 @@ export function AccountQuota({
   const [prevQuotaMode, setPrevQuotaMode] = useState(uiAppearance.quotaWidgetMode);
   if (prevQuotaMode !== uiAppearance.quotaWidgetMode) {
     setPrevQuotaMode(uiAppearance.quotaWidgetMode);
-    if (uiAppearance.quotaWidgetMode === 'compact') {
-      setCollapsed(true);
-    } else if (uiAppearance.quotaWidgetMode === 'expanded') {
+    if (uiAppearance.quotaWidgetMode === 'expanded') {
       setCollapsed(false);
       setAutoCollapsed(false);
     }
   }
   const toggleCollapsed = () => setCollapsed(value => { const next = !value; try { localStorage.setItem('account-quota-collapsed', String(next)); } catch { /* Storage may be disabled. */ } return next; });
-  const isFloatingCollapsed = uiAppearance.quotaWidgetMode === 'compact'
-    ? collapsed || autoCollapsed
-    : uiAppearance.quotaWidgetMode === 'expanded'
-      ? collapsed
-      : collapsed || autoCollapsed;
+  const isFloatingCollapsed = collapsed || autoCollapsed;
   const toggleFloatingCollapsed = () => {
     if (isFloatingCollapsed) {
       setAutoCollapsed(false);
@@ -114,7 +141,7 @@ export function AccountQuota({
   // Disable duplicate refreshes while the current request is pending.
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (!id) return;
+    if (!id || isHidden) return;
     let cancelled = false, inflight = false;
     const refresh = async (force: boolean) => {
       if (inflight) return; inflight = true; setBusy(true);
@@ -124,7 +151,7 @@ export function AccountQuota({
     };
     void refresh(revision > 0); const timer = setInterval(() => { if (!document.hidden) void refresh(false); }, 60000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [id, revision]);
+  }, [id, isHidden, revision]);
   const current = quota?.connectionId === id ? quota : null;
   const authExpired = Boolean(current && (current.status === 'auth_expired' || current.authExpired));
   const managed = !authExpired && isManagedQuota(current);
@@ -170,55 +197,31 @@ export function AccountQuota({
     </div>
   );
   if (floating) {
-    if (uiAppearance.quotaWidgetMode === 'hidden') return null;
+    if (isHidden) return null;
     const refresh = () => setRevision(value => value + 1);
-    // Park the floating card inside the transcript column: right-[4.25rem] clears both the sticky export button (h-8, 1rem inset) and classic desktop scrollbars; right-4 aligns flush when empty.
-    const rightOffset = reserveRightSlot ? 'right-[4.25rem]' : 'right-4';
-    const maxWidth = reserveRightSlot ? 'max-w-[calc(100%-5.25rem)]' : 'max-w-[calc(100%-2rem)]';
-    const shell = `absolute ${rightOffset} top-full z-20 mt-3 ${maxWidth} border border-border/70 bg-background/92 text-xs shadow-[0_14px_36px_-16px_rgba(0,0,0,0.32)] backdrop-blur-md transition-[right] duration-150`;
-    if (isFloatingCollapsed) {
-      // One entry per agy group (its tightest window) keeps the pill short; other providers show every window.
-      const pills = groups.size
-        ? [...groups].map(([name, windows]) => {
-          const known = windows.map(window => window.remainingPercent).filter((value): value is number => typeof value === 'number');
-          return { key: name, label: /gemini/i.test(name) ? 'Gemini' : /claude/i.test(name) ? 'Claude/GPT' : groupName(name), percent: known.length ? Math.min(...known) : null };
-        })
-        : (current?.windows || []).map((window, index) => ({ key: `${window.bucket}-${index}`, label: shortWindowLabel(window), percent: window.remainingPercent }));
-      return <button
-        type="button"
-        aria-expanded={false}
-        aria-label="展开账号额度"
-        aria-busy={busy}
-        title={current?.checkedAt ? `剩余额度 · 更新于 ${new Date(current.checkedAt).toLocaleTimeString()}` : '剩余额度'}
-        onClick={toggleFloatingCollapsed}
-        className={`${shell} flex h-8 items-center gap-2 overflow-hidden rounded-full pl-3 pr-1.5 font-semibold transition-colors hover:bg-background`}
-      >
-        <span className="scrollbar-hide flex min-w-0 items-center gap-2.5 overflow-x-auto whitespace-nowrap">
-          {authExpired ? (
-            <span className="flex shrink-0 items-center gap-1.5">
-              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
-              <span className="text-amber-700 dark:text-amber-400">授权已失效</span>
-            </span>
-          ) : managed ? (
-            <span className="flex shrink-0 items-center gap-1.5">
-              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
-              <span className="text-[10.5px] font-medium text-muted-foreground">Gemini</span>
-              <span className="text-emerald-700 dark:text-emerald-400">{managedBadgeLabel(current?.planType)}</span>
-            </span>
-          ) : pills.length ? pills.map(pill => {
-            const tone = quotaTone(pill.percent);
-            return <span key={pill.key} className="flex shrink-0 items-center gap-1.5">
-              <span className="text-[10.5px] font-medium text-muted-foreground">{pill.label}</span>
-              <span className={`tabular-nums ${tone.text}`}>{pill.percent === null ? '—' : `${pill.percent}%`}</span>
-              <span aria-hidden="true" className="h-1 w-7 overflow-hidden rounded-full bg-muted"><span className={`block h-full rounded-full ${tone.fill}`} style={{ width: pill.percent === null ? '100%' : `${pill.percent}%` }} /></span>
-            </span>;
-          }) : <span className="font-medium text-muted-foreground">剩余额度</span>}
-        </span>
-        <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-      </button>;
-    }
+    // One entry per agy group (its tightest window) keeps the line short; other providers show every window.
+    const pills: QuotaPill[] = groups.size
+      ? [...groups].map(([name, windows]) => {
+        const known = windows.map(window => window.remainingPercent).filter((value): value is number => typeof value === 'number');
+        return { key: name, label: /gemini/i.test(name) ? 'Gemini' : /claude/i.test(name) ? 'Claude/GPT' : groupName(name), percent: known.length ? Math.min(...known) : null };
+      })
+      : (current?.windows || []).map((window, index) => ({ key: `${window.bucket}-${index}`, label: shortWindowLabel(window), percent: window.remainingPercent }));
+    const tightest = tightestPill(pills);
+    const pillTitle = current?.checkedAt ? `剩余额度 · 更新于 ${new Date(current.checkedAt).toLocaleTimeString()}` : '剩余额度';
+    const pillStatus = authExpired ? (
+      <span className="flex shrink-0 items-center gap-1.5">
+        <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+        <span className="text-amber-700 dark:text-amber-400">授权已失效</span>
+      </span>
+    ) : managed ? (
+      <span className="flex shrink-0 items-center gap-1.5">
+        <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+        <span className="text-[10.5px] font-medium text-muted-foreground">Gemini</span>
+        <span className="text-emerald-700 dark:text-emerald-400">{managedBadgeLabel(current?.planType)}</span>
+      </span>
+    ) : null;
     const hasActions = showUtilities || Boolean(id?.startsWith('codex:') || id?.startsWith('claude:'));
-    return <section aria-label="当前账号额度" aria-busy={busy} className={`${shell} max-h-[min(70vh,calc(100vh-11rem))] w-64 overflow-y-auto overscroll-contain rounded-2xl px-3 pb-2.5 pt-2`}>
+    const renderCard = (onFold: () => void) => <>
       <div className="flex items-center gap-1.5">
         <strong className="shrink-0 text-[13px] font-semibold text-foreground">剩余额度</strong>
         {current?.planType && <span className="min-w-0 truncate rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">{current.planType}</span>}
@@ -227,7 +230,7 @@ export function AccountQuota({
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground disabled:opacity-50">
           <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
         </button>
-        <button type="button" aria-expanded aria-label="收起账号额度" title="收起" onClick={toggleFloatingCollapsed}
+        <button type="button" aria-expanded aria-label="收起账号额度" title="收起" onClick={onFold}
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground">
           <ChevronUp aria-hidden="true" className="h-4 w-4" />
         </button>
@@ -250,6 +253,13 @@ export function AccountQuota({
         {current?.windows.map((window, index) => <QuotaWindow key={`${window.bucket}-${index}`} compact label={windowLabel(window)} remainingPercent={window.remainingPercent} resetsAt={window.resetsAt} />)}
       </div>}
       {!authExpired && !managed && !current?.windows.length && <p role="status" className="mt-2 rounded-lg bg-muted/50 px-2.5 py-2 text-muted-foreground">{current?.reason || (busy ? '正在读取原生额度…' : '请选择账号')}</p>}
+      {!authExpired && current?.overageBalance && (
+        <AccountBalanceToggle
+          balance={current.overageBalance}
+          compact
+          onUpdated={next => setQuota(prev => (prev && prev.connectionId === id ? { ...prev, overageBalance: next } : prev))}
+        />
+      )}
       {/* Normalizes the shared buttons to one chip size; flex-auto (content basis) lets a long reset label wrap to its own full-width row. */}
       {hasActions && <div
         data-testid="floating-quota-actions"
@@ -266,6 +276,77 @@ export function AccountQuota({
           : <span />}
         {current?.checkedAt && <time dateTime={new Date(current.checkedAt).toISOString()} title={current.source}>更新于 {new Date(current.checkedAt).toLocaleTimeString()}</time>}
       </div>}
+    </>;
+    if (inHeader) {
+      const headerPillText = authExpired ? '授权已失效' : managed
+        ? managedBadgeLabel(current?.planType)
+        : pills.map(pill => `${pill.label} ${pill.percent === null ? '未知' : `${pill.percent}%`}`).join('，');
+      const headerPill = <>
+        <button
+          ref={headerPillRef}
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={isCardOpen}
+          aria-label={`账号额度${headerPillText ? `：${headerPillText}` : ''}`}
+          aria-busy={busy}
+          title={pillTitle}
+          onClick={() => { setHasOpenedCard(true); setIsCardOpen(value => !value); }}
+          className={`flex h-8 shrink-0 items-center gap-2.5 whitespace-nowrap rounded-lg px-2 text-xs font-semibold transition-colors ${isCardOpen ? 'bg-accent' : 'hover:bg-accent/60'}`}
+        >
+          {pillStatus ?? (pills.length ? pills
+            .filter(pill => uiAppearance.quotaWidgetMode === 'auto' || pill === tightest)
+            .map(pill => (
+              // A narrow header keeps the entry that runs out first.
+              <span key={pill.key} className={`flex items-center gap-1 ${pill === tightest ? '' : 'workspace-header-wide'}`}>
+                <span className="text-[11px] font-medium text-muted-foreground">{pill.label}</span>
+                <span className={`tabular-nums ${quotaTone(pill.percent).text}`}>{pill.percent === null ? '—' : `${pill.percent}%`}</span>
+              </span>
+            )) : <span className="font-medium text-muted-foreground">额度</span>)}
+        </button>
+        {hasOpenedCard && createPortal(
+          <section
+            ref={headerCardRef}
+            aria-label="当前账号额度"
+            aria-busy={busy}
+            hidden={!isCardOpen}
+            data-escape-layer={isCardOpen ? '' : undefined}
+            style={headerCardStyle}
+            className="fixed z-[70] overflow-y-auto overscroll-contain rounded-2xl border border-border/70 bg-popover px-3 pb-2.5 pt-2 text-xs text-popover-foreground shadow-[0_14px_36px_-16px_rgba(0,0,0,0.32)]"
+          >
+            {renderCard(closeCard)}
+          </section>,
+          document.body,
+        )}
+      </>;
+      return headerSlot ? createPortal(headerPill, headerSlot) : null;
+    }
+    // Parked inside the transcript column; the inset clears classic desktop scrollbars.
+    const shell = 'absolute right-6 top-full z-20 mt-3 max-w-[calc(100%-2.5rem)] border border-border/70 bg-background/92 text-xs shadow-[0_14px_36px_-16px_rgba(0,0,0,0.32)] backdrop-blur-md';
+    if (isFloatingCollapsed) {
+      return <button
+        type="button"
+        aria-expanded={false}
+        aria-label="展开账号额度"
+        aria-busy={busy}
+        title={pillTitle}
+        onClick={toggleFloatingCollapsed}
+        className={`${shell} flex h-8 items-center gap-2 overflow-hidden rounded-full pl-3 pr-1.5 font-semibold transition-colors hover:bg-background`}
+      >
+        <span className="scrollbar-hide flex min-w-0 items-center gap-2.5 overflow-x-auto whitespace-nowrap">
+          {pillStatus ?? (pills.length ? pills.map(pill => {
+            const tone = quotaTone(pill.percent);
+            return <span key={pill.key} className="flex shrink-0 items-center gap-1.5">
+              <span className="text-[10.5px] font-medium text-muted-foreground">{pill.label}</span>
+              <span className={`tabular-nums ${tone.text}`}>{pill.percent === null ? '—' : `${pill.percent}%`}</span>
+              <span aria-hidden="true" className="h-1 w-7 overflow-hidden rounded-full bg-muted"><span className={`block h-full rounded-full ${tone.fill}`} style={{ width: pill.percent === null ? '100%' : `${pill.percent}%` }} /></span>
+            </span>;
+          }) : <span className="font-medium text-muted-foreground">剩余额度</span>)}
+        </span>
+        <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      </button>;
+    }
+    return <section aria-label="当前账号额度" aria-busy={busy} className={`${shell} max-h-[min(70vh,calc(100vh-11rem))] w-64 overflow-y-auto overscroll-contain rounded-2xl px-3 pb-2.5 pt-2`}>
+      {renderCard(toggleFloatingCollapsed)}
     </section>;
   }
   if (embedded) {
@@ -403,6 +484,13 @@ export function AccountQuota({
               </p>
             )}
 
+            {!authExpired && current?.overageBalance && (
+              <AccountBalanceToggle
+                balance={current.overageBalance}
+                onUpdated={next => setQuota(prev => (prev && prev.connectionId === id ? { ...prev, overageBalance: next } : prev))}
+              />
+            )}
+
             {(current?.dashboardUrl || current?.checkedAt) && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-muted-foreground">
                 {current?.checkedAt ? (
@@ -461,6 +549,12 @@ export function AccountQuota({
         remainingPercent={window.remainingPercent} resetsAt={window.resetsAt} />)}
     </div>}
     {!authExpired && !managed && !current?.windows.length && <span className="text-muted-foreground" role="status">{current?.reason || (busy ? '正在读取原生额度…' : '请选择账号')}</span>}
+    {!authExpired && current?.overageBalance && (
+      <AccountBalanceToggle
+        balance={current.overageBalance}
+        onUpdated={next => setQuota(prev => (prev && prev.connectionId === id ? { ...prev, overageBalance: next } : prev))}
+      />
+    )}
     {current?.dashboardUrl && ALLOWED_DASHBOARD_URLS.has(current.dashboardUrl) && <a href={current.dashboardUrl} target="_blank" rel="noopener noreferrer" className="text-primary underline">{dashboardLinkLabel(current.dashboardUrl)}</a>}
     {current?.checkedAt && <time className="text-[10.5px] text-muted-foreground sm:hidden" dateTime={new Date(current.checkedAt).toISOString()} title={current.source}>更新于 {new Date(current.checkedAt).toLocaleTimeString()}</time>}
     </>}

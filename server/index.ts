@@ -9,7 +9,7 @@ import http from 'http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import { codexConnectionsRoutes } from './modules/codex-connections/index.js';
-import { agentConnectionsRoutes } from './modules/agent-connections/index.js';
+import { agentConnectionsRoutes, warmCliAccounts } from './modules/agent-connections/index.js';
 import { egressRoutes } from './modules/egress/index.js';
 import { tokenMonitorRoutes, tokenMonitorService } from './modules/token-monitor/index.js';
 import { githubRoutes, prWatchService } from './modules/github/index.js';
@@ -37,13 +37,13 @@ import {
 import { taskmasterRoutes } from './modules/taskmaster/index.js';
 import { commandsRoutes } from './modules/commands/index.js';
 import { settingsRoutes } from './modules/settings/index.js';
-import { createSystemModule } from './modules/system/index.js';
+import { createPrecompressedAssets, createSystemModule, startTaskIsolation } from './modules/system/index.js';
 import { createAgentModule } from './modules/agent/index.js';
 import projectModuleRoutes from './modules/projects/projects.routes.js';
 import notificationRoutes from './modules/notifications/notifications.routes.js';
 import { userRoutes } from './modules/user/index.js';
 import {
-    ensurePluginPort,
+    getPluginPort,
     pluginsRoutes,
     startEnabledPluginServers,
     stopAllPlugins,
@@ -289,7 +289,7 @@ const wss = createWebSocketServer(server, {
             return null;
         },
     },
-    getPluginPort: ensurePluginPort,
+    getPluginPort,
 });
 
 app.use(cors((req, callback) => {
@@ -305,6 +305,7 @@ app.use(cors((req, callback) => {
         exposedHeaders: [
             'X-Refreshed-Token',
             'X-Auth-Error',
+            'X-File-Tree-Truncated',
             'Mcp-Session-Id',
             'Mcp-Protocol-Version',
             'WWW-Authenticate',
@@ -447,6 +448,8 @@ app.use('/api', (_req, res) => { res.status(404).json({ error: 'API endpoint not
 // Serves a folder of static files, each kind with the caching it allows. What is
 // not named here (icons, the manifest, the service worker) is checked on every use.
 const serveStaticFiles = (root: string) => express.static(root, {
+    // Don't expose the private representation directories through their on-disk paths.
+    dotfiles: 'ignore',
     setHeaders: (res, filePath) => {
         const [folder] = path.relative(root, filePath).split(path.sep);
         if (filePath.endsWith('.html')) {
@@ -469,6 +472,7 @@ const serveStaticFiles = (root: string) => express.static(root, {
 app.use(serveStaticFiles(path.join(APP_ROOT, 'public')));
 
 // Static files served after API routes
+app.use(createPrecompressedAssets(path.join(APP_ROOT, 'dist')));
 app.use(serveStaticFiles(path.join(APP_ROOT, 'dist')));
 
 // API Routes (protected)
@@ -590,6 +594,9 @@ async function removeLocalServerMarker() {
 // Initialize database and start server
 async function startServer() {
     try {
+        // First, so that every process started from here on is included
+        await startTaskIsolation();
+
         // Initialize authentication database
         await initializeDatabase();
         // Include existing and archived conversations even if nobody opens the dashboard.
@@ -640,6 +647,7 @@ async function startServer() {
             });
             secretRequestsService.startCleanupTimer();
             restartContinuationService.scheduleStartupRecovery();
+            warmCliAccounts();
 
             // Start server-side plugin processes for enabled plugins
             startEnabledPluginServers().catch(err => {

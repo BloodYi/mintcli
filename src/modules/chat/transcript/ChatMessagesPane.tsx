@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MessageSquareDashed, Quote } from 'lucide-react';
-import type { Dispatch, RefObject, SetStateAction } from 'react';
+import type { Dispatch, ReactNode, RefObject, SetStateAction } from 'react';
 
 import type { BackgroundTaskSummary,
   ChatMessage,
@@ -35,7 +35,7 @@ const INITIAL_MOUNTED_TAIL_ROWS = 30;
 
 type ChatMessagesPaneProps = {
   isMobile?: boolean;
-  mobileExportSlot?: HTMLElement | null;
+  exportSlot?: HTMLElement | null;
   scrollContainerRef: RefObject<HTMLDivElement>;
   onWheel: () => void;
   onTouchMove: () => void;
@@ -64,6 +64,8 @@ type ChatMessagesPaneProps = {
   isTaskMasterInstalled: boolean | null;
   onShowAllTasks?: (() => void) | null;
   setInput: Dispatch<SetStateAction<string>>;
+  /** Shown on the new-chat page to name and switch the chat's project. */
+  projectPicker?: ReactNode;
   isLoadingMoreMessages: boolean;
   hasMoreMessages: boolean;
   totalMessages: number;
@@ -117,7 +119,7 @@ const getGroupedMessageKey = (message: ChatMessage): string =>
  */
 function ChatMessagesPane({
   isMobile = false,
-  mobileExportSlot = null,
+  exportSlot = null,
   scrollContainerRef,
   onWheel,
   onTouchMove,
@@ -144,6 +146,7 @@ function ChatMessagesPane({
   isTaskMasterInstalled,
   onShowAllTasks,
   setInput,
+  projectPicker,
   isLoadingMoreMessages,
   hasMoreMessages,
   totalMessages,
@@ -221,7 +224,7 @@ function ChatMessagesPane({
       onLoadFullTranscript={onLoadFullTranscript}
       triggerClassName={isMobile
         ? 'h-10 w-10 rounded-xl border border-border/55 bg-muted/35 text-muted-foreground hover:bg-muted/60 hover:text-foreground'
-        : undefined}
+        : 'h-6 w-6 rounded-md border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:bg-accent hover:text-foreground'}
     />
   );
 
@@ -306,12 +309,12 @@ function ChatMessagesPane({
       className={`chat-messages-pane relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${
         chatMessages.length === 0 ? 'flex flex-col ' : ''
       }${
-        isMobile ? 'pt-[calc(3.75rem+env(safe-area-inset-top))]' : 'pt-2'
+        isMobile ? 'chat-messages-pane-under-header pt-[calc(3.75rem+env(safe-area-inset-top))]' : 'pt-2'
       } ${
         hasActivityIndicator ? 'pb-12 sm:pb-14' : 'pb-3 sm:pb-4'
       }`}
     >
-      {chatMessages.length > 0 && isMobile && mobileExportSlot && createPortal(exportMenuNode, mobileExportSlot)}
+      {chatMessages.length > 0 && exportSlot && createPortal(exportMenuNode, exportSlot)}
       {selectionQuote && createPortal(
         <div
           style={{ top: selectionQuote.top, left: selectionQuote.left }}
@@ -420,7 +423,7 @@ function ChatMessagesPane({
           className={
             isMobile
               ? 'pointer-events-none sticky top-[calc(3.75rem+env(safe-area-inset-top))] z-10 flex items-start justify-between gap-2 px-4 [&:has(>:empty)]:mb-0'
-              : 'pointer-events-none sticky right-4 top-3 z-10 mb-2 flex items-start justify-between gap-2 sm:px-4'
+              : 'pointer-events-none sticky right-4 top-3 z-10 mb-2 flex items-start gap-2 sm:px-4 [&:has(>:empty)]:mb-0'
           }
         >
           {/* Running background work stays in view while the transcript scrolls under it. */}
@@ -434,11 +437,6 @@ function ChatMessagesPane({
               onLoadAll={loadAllMessages}
             />
           </div>
-          {!isMobile && (
-            <div className="pointer-events-auto">
-              {exportMenuNode}
-            </div>
-          )}
         </div>
       )}
       <div
@@ -479,6 +477,7 @@ function ChatMessagesPane({
           isTaskMasterInstalled={isTaskMasterInstalled}
           onShowAllTasks={onShowAllTasks}
           setInput={setInput}
+          projectPicker={projectPicker}
         />
       ) : (
         <>

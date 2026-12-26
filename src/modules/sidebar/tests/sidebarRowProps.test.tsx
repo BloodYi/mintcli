@@ -76,6 +76,7 @@ const listProps = (
   currentTime: NOW,
   deletingProjects: new Set(),
   tasksEnabled: false,
+  taskMasterByProject: {},
   mcpServerStatus: null,
   getProjectSessions: getAllSessions,
   onLoadMoreSessions: noop,

@@ -1,9 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { ProviderLoginModal } from '@/modules/provider-auth';
 import { Button } from '@/shared/ui';
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 import SettingsSidebar from '@/modules/settings/SettingsSidebar';
 import AgentsSettingsTab from '@/modules/settings/tabs/agents-settings/AgentsSettingsTab';
 import { PluginSettingsTab } from '@/modules/plugins';
@@ -13,15 +14,15 @@ import type { AgentSettingsProject } from '@/shared/types';
 import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
 import { getDesktopNotificationsBridge } from '@/shared/utils';
 
-const AppearanceSettingsTab = lazy(() => import('@/modules/settings/tabs/AppearanceSettingsTab'));
-const UiAdjustmentSettingsTab = lazy(() => import('@/modules/settings/tabs/UiAdjustmentSettingsTab'));
-const CredentialsSettingsTab = lazy(() => import('@/modules/settings/tabs/api-settings/CredentialsSettingsTab'));
-const VoiceSettingsTab = lazy(() => import('@/modules/settings/tabs/VoiceSettingsTab'));
-const GitSettingsTab = lazy(() => import('@/modules/settings/tabs/git-settings/GitSettingsTab'));
-const BrowserUseSettingsTab = lazy(() => import('@/modules/settings/tabs/browser-use-settings/BrowserUseSettingsTab'));
-const NotificationsSettingsTab = lazy(() => import('@/modules/settings/tabs/NotificationsSettingsTab'));
-const TasksSettingsTab = lazy(() => import('@/modules/settings/tabs/tasks-settings/TasksSettingsTab'));
-const AboutTab = lazy(() => import('@/modules/settings/tabs/AboutTab'));
+const AppearanceSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/AppearanceSettingsTab'));
+const UiAdjustmentSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/UiAdjustmentSettingsTab'));
+const CredentialsSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/api-settings/CredentialsSettingsTab'));
+const VoiceSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/VoiceSettingsTab'));
+const GitSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/git-settings/GitSettingsTab'));
+const BrowserUseSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/browser-use-settings/BrowserUseSettingsTab'));
+const NotificationsSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/NotificationsSettingsTab'));
+const TasksSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/tasks-settings/TasksSettingsTab'));
+const AboutTab = lazyPanel(() => import('@/modules/settings/tabs/AboutTab'));
 
 type SettingsProps = {
   isOpen: boolean;

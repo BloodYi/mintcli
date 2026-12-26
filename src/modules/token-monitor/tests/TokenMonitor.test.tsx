@@ -122,13 +122,16 @@ it('toggles compact session detail counts while preserving exact counts and zero
   expect(within(detail).getByText(exact)).toBeTruthy();
 });
 
-it('shows the reminder dot only for releases that change or may change the bundled parser', async () => {
+it('shows the reminder dot only for releases that change parser code mintcli runs', async () => {
   vi.mocked(api.tokenMonitor.snapshot).mockImplementation(async id => Response.json(snapshot(id, 'returned-model')));
   const release = { status: 'ok', updateAvailable: true, installedVersion: '0.102.1', latestVersion: '0.103.0', url: 'https://github.com/Javis603/token-monitor/releases/latest' };
   const cases = [
-    { parserChanged: false, parserChangedFiles: [], dot: false, text: '上游新版本 0.103.0 未改动本适配器使用的解析器文件，不提醒；可选更新版本记录' },
-    { parserChanged: true, parserChangedFiles: ['src/shared/sessionDetail.js'], dot: true, text: '发现上游新版本 0.103.0，解析器有 1 个文件变化，可更新适配器并检查接口兼容性' },
-    { parserChanged: null, parserChangedFiles: [], dot: true, text: '发现上游新版本 0.103.0，暂无法确认解析器是否变化，可更新适配器并检查接口兼容性' },
+    { parserChanged: false, parserChangedCode: [], dot: false, text: '上游新版本 0.103.0 未改动 mintcli 使用的解析代码，无需更新' },
+    { parserChanged: true, parserChangedCode: ['makeTokens'], dot: true, text: '上游新版本 0.103.0 修改了 mintcli 使用的解析代码（1 处），建议更新' },
+    // A server from before 1.32.0 counts every bundled file and does not name the code that matters.
+    { parserChanged: true, dot: false, text: '发现上游新版本 0.103.0，暂时无法确认是否影响 mintcli，稍后自动重试' },
+    { parserChanged: null, parserChangedCode: [], dot: false, text: '发现上游新版本 0.103.0，暂时无法确认是否影响 mintcli，稍后自动重试' },
+    { status: 'unavailable', updateAvailable: false, latestVersion: null, parserChanged: null, parserChangedCode: [], dot: false, text: '上游版本检查暂不可用，稍后自动重试' },
   ];
   for (const { dot, text, ...parser } of cases) {
     vi.mocked(api.tokenMonitor.updates).mockResolvedValue(Response.json({ ...release, ...parser }));
@@ -156,7 +159,7 @@ it('shows prompt cache-hit ratio for Codex and Claude sessions only when cache a
   render(<TokenMonitorProvider sessionId="cached"><MonitorButton /></TokenMonitorProvider>);
   fireEvent.click(screen.getByRole('button', { name: '开关监控窗口' }));
   expect(await screen.findByText(/输入中缓存读取占比：75%/)).toBeTruthy();
-  expect(screen.getByText(/mintcli 适配版 v1\.31\.0/)).toBeTruthy();
+  expect(screen.getByText(/mintcli 适配版 v1\.32\.0/)).toBeTruthy();
   cleanup();
 
   render(<TokenMonitorProvider sessionId="uncached"><MonitorButton /></TokenMonitorProvider>);

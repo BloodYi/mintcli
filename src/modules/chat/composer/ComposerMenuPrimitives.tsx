@@ -5,20 +5,23 @@ import { cn } from '@/shared/utils';
 import type { ComposerMenuAnchor } from '@/shared/types';
 
 /**
- * Shared shell for the composer popovers (model/effort and permissions) so both
- * menus share one surface, one heading style and one row style.
+ * Shared shell for the composer popovers so that they share one surface, one
+ * heading style and one row style.
  *
- * Used by chat's ComposerModelMenu and ComposerPermissionMenu.
+ * Used by chat's ComposerMoreMenu, ComposerPermissionMenu and ScheduleMessagePopover.
  */
 export function ComposerMenuSurface({
   anchor,
   menuRef,
   ariaLabel,
+  isFullWidth = false,
   children,
 }: {
   anchor: ComposerMenuAnchor;
   menuRef: Ref<HTMLDivElement>;
   ariaLabel: string;
+  /** As wide as the anchor allows instead of as its content needs, for popovers lined up with the left edge of their button. */
+  isFullWidth?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -32,6 +35,7 @@ export function ComposerMenuSurface({
         bottom: anchor.bottom,
         maxHeight: anchor.maxHeight,
         maxWidth: anchor.maxWidth,
+        width: isFullWidth ? anchor.maxWidth : undefined,
       }}
     >
       {children}
@@ -39,19 +43,19 @@ export function ComposerMenuSurface({
   );
 }
 
-/** Used by chat's ComposerModelMenu and ComposerPermissionMenu to label a section of the popover. */
+/** Used by chat's ComposerModelMenu, ComposerPermissionMenu and ScheduleMessagePopover to label a section of the popover. */
 export function ComposerMenuHeading({ children }: { children: ReactNode }) {
   return (
     <p className="px-2.5 pb-1 pt-1.5 text-[11px] font-medium text-muted-foreground">{children}</p>
   );
 }
 
-/** Used by chat's ComposerModelMenu to divide its model and effort sections. */
+/** Used by chat's ComposerModelMenu, ComposerMoreMenu and ScheduleMessagePopover to divide their sections. */
 export function ComposerMenuSeparator() {
   return <div className="my-1 h-px bg-border" aria-hidden />;
 }
 
-/** Used by chat's ComposerModelMenu and ComposerPermissionMenu to render one selectable row with its checked state. */
+/** Used by chat's ComposerModelMenu, ComposerMoreMenu, ComposerPermissionMenu and ScheduleMessagePopover to render one row, a choice with its checked state or an action. */
 export function ComposerMenuItem({
   label,
   description,
@@ -59,6 +63,7 @@ export function ComposerMenuItem({
   isSelected,
   onSelect,
   onMouseEnter,
+  isDisabled = false,
   role = 'menuitemradio',
   ariaHaspopup,
   ariaExpanded,
@@ -71,7 +76,8 @@ export function ComposerMenuItem({
   isSelected: boolean;
   onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
   onMouseEnter?: (event: MouseEvent<HTMLButtonElement>) => void;
-  role?: 'menuitemradio' | 'menuitem';
+  isDisabled?: boolean;
+  role?: 'menuitemradio' | 'menuitem' | 'menuitemcheckbox';
   ariaHaspopup?: 'menu';
   ariaExpanded?: boolean;
   trailing?: ReactNode;
@@ -81,14 +87,15 @@ export function ComposerMenuItem({
     <button
       type="button"
       role={role}
-      aria-checked={role === 'menuitemradio' ? isSelected : undefined}
+      aria-checked={role === 'menuitem' ? undefined : isSelected}
+      disabled={isDisabled}
       aria-haspopup={ariaHaspopup}
       aria-expanded={ariaExpanded}
       onClick={onSelect}
       onMouseEnter={onMouseEnter}
       className={cn(
         'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors',
-        'hover:bg-accent focus-visible:bg-accent focus-visible:outline-none',
+        'hover:bg-accent focus-visible:bg-accent focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45',
         isSelected ? 'text-foreground' : 'text-foreground/90',
         className,
       )}

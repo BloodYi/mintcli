@@ -130,6 +130,7 @@
     "technicalDetails": "Технические детали"
   },
   "input": {
+    "mobilePlaceholder": "Введите сообщение…",
     "placeholder": "Введите / для команд, @ для файлов, или спросите {{provider}} что угодно...",
     "placeholderDefault": "Введите ваше сообщение...",
     "disabled": "Ввод отключен",
@@ -154,6 +155,7 @@
   "providerSelection": {
     "title": "Выберите вашего AI-ассистента",
     "description": "Выберите провайдера для начала нового разговора",
+    "clickToChange": "Нажмите, чтобы сменить модель",
     "selectModel": "Выбрать модель",
     "providerInfo": {
       "anthropic": "от Anthropic",
@@ -259,6 +261,15 @@
     "answeredBy": "Ответил {{model}}"
   },
   "composer": {
+    "more": "Ещё",
+    "sideChat": "Боковой чат",
+    "subagents": "Субагенты",
+    "parallel": "Запустить модели параллельно",
+    "stash": "Сохранить черновик",
+    "stack": "Стопка черновиков",
+    "copyLink": "Копировать ссылку на запрос",
+    "companion": "Помощник на столе",
+    "usageCost": "Расход и стоимость",
     "permissionHeading": "Как подтверждать действия {{provider}}?",
     "permissionCycleHint": "Нажмите Tab в поле ввода, чтобы переключить режим",
     "permissionTriggerLabel": "{{mode}}: {{heading}}",

@@ -21,6 +21,7 @@ export default function SidebarProjectList({
 
   deletingProjects,
   tasksEnabled,
+  taskMasterByProject,
   mcpServerStatus,
   getProjectSessions,
   onLoadMoreSessions,
@@ -110,6 +111,7 @@ export default function SidebarProjectList({
                 sessionRenameId={renamingSession?.id ?? null}
                 sessionRenameDraft={renamingSession?.draft ?? ''}
                 tasksEnabled={tasksEnabled}
+                hasTaskmaster={Boolean(taskMasterByProject[project.projectId]?.hasTaskmaster)}
                 mcpServerStatus={mcpServerStatus}
                 onRenameDraftChange={onRenameDraftChange}
                 onToggleProject={onToggleProject}

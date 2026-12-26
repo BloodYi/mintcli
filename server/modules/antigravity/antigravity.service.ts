@@ -72,7 +72,7 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
     extraHeaders?: Record<string, string>,
   ): Promise<Response> => {
     if (!target.startsWith('/api/') || target.includes('..') || target.includes('\\')
-      || !/^\/api\/(?:accounts(?:\/(?:add|switch|[^/?]+(?:\/(?:verification|quota))?))?|acp-info|inspect-route|quota|models|chat|upload|download|fs|agy-fast\/(?:status|check-update|update|config)|think-translate\/(?:config|translate)|conversations(?:\/search|\/[^/?]+(?:\/(?:messages|activate|pin|recall))?)?|turns\/[^/?]+(?:\/(?:events|stop|messages))?)(?:\?[^#]*)?$/.test(target)) {
+      || !/^\/api\/(?:accounts(?:\/(?:add|switch|[^/?]+(?:\/(?:verification|quota|credits))?))?|acp-info|inspect-route|quota|models|chat|upload|download|fs|agy-fast\/(?:status|check-update|update|config)|think-translate\/(?:config|translate)|conversations(?:\/search|\/[^/?]+(?:\/(?:messages|activate|pin|recall))?)?|turns\/[^/?]+(?:\/(?:events|stop|messages))?)(?:\?[^#]*)?$/.test(target)) {
       throw new AppError('不支持的 Antigravity 操作。', { code: 'INVALID_ANTIGRAVITY_PATH', statusCode: 400 });
     }
     try {
@@ -137,6 +137,18 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
         status: response.status,
         headers: { 'Content-Type': 'application/json' },
       });
+    },
+    async getAccountCredits(id: string) {
+      if (typeof id !== 'string' || !id || id.length > 256 || /[\\/\u0000-\u001f]/.test(id)) {
+        throw new AppError('请选择已保存的 Antigravity 账号。', { code: 'INVALID_ANTIGRAVITY_ACCOUNT', statusCode: 400 });
+      }
+      return request('GET', '/api/accounts/' + encodeURIComponent(id) + '/credits');
+    },
+    async setAccountCredits(id: string, useG1Credits: boolean) {
+      if (typeof id !== 'string' || !id || id.length > 256 || /[\\/\u0000-\u001f]/.test(id)) {
+        throw new AppError('请选择已保存的 Antigravity 账号。', { code: 'INVALID_ANTIGRAVITY_ACCOUNT', statusCode: 400 });
+      }
+      return request('POST', '/api/accounts/' + encodeURIComponent(id) + '/credits', { use_g1_credits: Boolean(useG1Credits) });
     },
   };
 }

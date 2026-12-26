@@ -20,6 +20,7 @@ import type {
 
 import { isCompressedTranscript, readCompressedTranscript, readSessionHistory } from './session-history.service.js';
 import { readAntigravityMonitor } from './antigravity-monitor.service.js';
+import { readCursorMonitor } from './cursor-monitor.service.js';
 import {
   addBilledTokens,
   aggregateGlobalModelUsage,
@@ -29,6 +30,7 @@ import {
 } from './model-usage.service.js';
 import type { BillingTierResolver } from './model-usage.service.js';
 import { readResponseCapture } from './response-capture.service.js';
+import { PARSER_FILE, usedParserCode } from './parser-source.service.js';
 import { pricingService } from './pricing.service.js';
 import { recordUsage, supplementModels, usageSummary } from './lifetime.service.js';
 import { scanSupplementalUsage, supplementalScanTime } from './supplemental-usage.service.js';
@@ -40,8 +42,8 @@ const parser = createRequire(import.meta.url)(path.join(vendorRoot, 'session-det
   parseCodexTranscript(text: string): UsageEvent[];
   parseClaudeTranscript(text: string): UsageEvent[];
 };
-// `inputs` lists every upstream source file bundled into session-detail.cjs (from the esbuild metafile).
-const provenance = JSON.parse(await readFile(path.join(vendorRoot, 'provenance.json'), 'utf8')) as { version: string; commit: string; repository: string; inputs?: string[] };
+// `usedCode` hashes the upstream declarations this adapter runs; scripts/token-monitor-parser.ts writes it.
+const provenance = JSON.parse(await readFile(path.join(vendorRoot, 'provenance.json'), 'utf8')) as { version: string; commit: string; repository: string; usedCode: Record<string, string> };
 const MAX_BYTES = 4 * 1024 * 1024;
 const UPSTREAM_API = 'https://api.github.com/repos/Javis603/token-monitor';
 const UPSTREAM_HEADERS = { Accept: 'application/vnd.github+json', 'User-Agent': 'mintcli-token-monitor' };
@@ -70,41 +72,31 @@ function replyModelsAfter(models: ReplyModelEvidence[], known = ''): { from: num
 async function readUpstreamJson(url: string, timeoutMs = 5000): Promise<Row> {
   try {
     const response = await fetch(url, { headers: UPSTREAM_HEADERS, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
-    if (!response.ok) throw new Error('upstream request failed');
+    if (!response.ok) throw Object.assign(new Error('upstream request failed'), { status: response.status });
     return await response.json() as Row;
   } catch (error) {
     if (!process.env.HTTPS_PROXY && !process.env.https_proxy && !process.env.ALL_PROXY && !process.env.all_proxy) throw error;
     const dispatcher = new Agent();
     try {
       const response = await directFetch(url, { dispatcher, headers: UPSTREAM_HEADERS, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
-      if (!response.ok) throw new Error('upstream request failed');
+      if (!response.ok) throw Object.assign(new Error('upstream request failed'), { status: response.status });
       return await response.json() as Row;
     } finally { await dispatcher.destroy(); }
   }
 }
 
 /**
- * Lists the bundled parser inputs changed between the pinned commit and a newer tag.
- * `files` is null when the diff cannot prove the parser is unchanged; `retry` marks network-side gaps.
+ * Lists the declarations of the two parsers this adapter calls that differ in a newer release.
+ * The result is null when that could not be checked yet. A file that is gone counts as changed.
  */
-async function changedParserInputs(tag: string): Promise<{ files: string[] | null; retry: boolean }> {
-  const inputs = new Set(provenance.inputs ?? []);
-  if (!inputs.size || !/^[0-9a-f]{40}$/.test(provenance.commit)) return { files: null, retry: false };
+async function changedParserCode(tag: string): Promise<string[] | null> {
   try {
-    // per_page=1 keeps the commit list small; the file list always covers the whole comparison (max 300).
-    const diff = await readUpstreamJson(`${UPSTREAM_API}/compare/${provenance.commit}...${encodeURIComponent(tag)}?per_page=1`, 15000);
-    // Only a fast-forward diff starts at the pinned commit, and a capped file list may omit parser inputs.
-    if (!['ahead', 'identical'].includes(String(diff.status)) || !Array.isArray(diff.files) || diff.files.length >= 300) {
-      return { files: null, retry: false };
-    }
-    const changed = new Set<string>();
-    for (const file of diff.files as Row[]) {
-      // A rename out of the input set also changes the bundle.
-      for (const name of [file?.filename, file?.previous_filename]) if (typeof name === 'string' && inputs.has(name)) changed.add(name);
-    }
-    return { files: [...changed].sort(), retry: false };
-  } catch {
-    return { files: null, retry: true };
+    const file = await readUpstreamJson(`${UPSTREAM_API}/contents/${PARSER_FILE}?ref=${encodeURIComponent(tag)}`, 15000);
+    if (file.encoding !== 'base64' || typeof file.content !== 'string' || !file.content) return null;
+    const pinned = provenance.usedCode, latest = usedParserCode(Buffer.from(file.content, 'base64').toString('utf8'));
+    return [...new Set([...Object.keys(pinned), ...Object.keys(latest)])].filter(name => pinned[name] !== latest[name]).sort();
+  } catch (error) {
+    return (error as { status?: number }).status === 404 ? [PARSER_FILE] : null;
   }
 }
 
@@ -125,6 +117,7 @@ async function historyTitle(session: Row, titleIndexes: Map<string, Promise<Map<
   const existingTitle = session.custom_name || session.session_id;
   const isPlaceholder = (session.provider === 'codex' && session.custom_name === 'Untitled Codex Session')
     || (session.provider === 'claude' && session.custom_name === 'Untitled Claude Session')
+    || (session.provider === 'cursor' && session.custom_name === 'Untitled Cursor Session')
     || (session.provider === 'antigravity' && (session.custom_name === 'Conversation' || session.custom_name === 'Untitled Antigravity Session'));
   if (session.custom_name && !isPlaceholder) return existingTitle;
 
@@ -364,6 +357,23 @@ export function createTokenMonitorService(
               modelUsage: snapshot.modelUsage,
             };
           }
+          if (session.provider === 'cursor') {
+            const snapshot = await readCursorMonitor(session, { billingTier, includeReplies: false });
+            return {
+              ...base,
+              status: snapshot.status,
+              recordedModels: snapshot.recordedModels,
+              reportedModels: snapshot.reportedModels,
+              returnedModel: snapshot.returnedModel,
+              totals: snapshot.totals,
+              totalsScope: snapshot.totalsScope,
+              ...(projectPath && snapshot.turns.length ? { daily: dailyUsage(session.session_id, snapshot.turns, billingTier) } : {}),
+              speed: snapshot.speed,
+              timedOutputTokens: snapshot.timedOutputTokens,
+              timedDurationMs: snapshot.timedDurationMs,
+              modelUsage: snapshot.modelUsage,
+            };
+          }
           if (!['codex', 'claude'].includes(session.provider)) throw new Error('unavailable');
           if (!session.jsonl_path) {
             if (!accounting && session.provider === 'codex') {
@@ -441,6 +451,7 @@ export function createTokenMonitorService(
     const session = dependencies.getSession(sessionId);
     if (!session) throw new AppError('Session not found', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
     if (session.provider === 'antigravity') return { status: 'ok', models: (await readAntigravityMonitor(session)).replyModels };
+    if (session.provider === 'cursor') return { status: 'ok', models: (await readCursorMonitor(session, { includeReplies: false })).replyModels };
     const unavailable = { status: 'unavailable', models: [] };
     if (!['codex', 'claude'].includes(session.provider)) return unavailable;
     if (!session.jsonl_path) {
@@ -500,18 +511,17 @@ export function createTokenMonitorService(
           if (!/^\d+\.\d+\.\d+(?:[-+].*)?$/.test(latestVersion)) throw new Error('invalid release');
           const a = latestVersion.split('.').map(Number), b = provenance.version.split('.').map(Number);
           const newer = a[0] > b[0] || a[0] === b[0] && (a[1] > b[1] || a[1] === b[1] && a[2] > b[2]);
-          // Releases that only touch the desktop app leave the bundled parser byte-identical,
-          // so clients remind only when a parser input changed or that cannot be ruled out.
-          const parser = newer ? await changedParserInputs(String(body.tag_name)) : { files: [], retry: false };
-          if (parser.retry) cacheMs = RETRY_MS;
+          // The user wants reminders for necessary updates only: those that change code this adapter runs.
+          const changed = newer ? await changedParserCode(String(body.tag_name)) : [];
+          if (!changed) cacheMs = RETRY_MS;
           value = {
             checkedAt, installedVersion: provenance.version, latestVersion, updateAvailable: newer,
-            parserChanged: parser.files ? parser.files.length > 0 : null, parserChangedFiles: parser.files ?? [],
+            parserChanged: changed ? changed.length > 0 : null, parserChangedCode: changed ?? [],
             status: 'ok', url: provenance.repository + '/releases/latest',
           };
         } catch {
           cacheMs = RETRY_MS;
-          value = { checkedAt, installedVersion: provenance.version, latestVersion: null, updateAvailable: false, parserChanged: null, parserChangedFiles: [], status: 'unavailable', url: provenance.repository + '/releases' };
+          value = { checkedAt, installedVersion: provenance.version, latestVersion: null, updateAvailable: false, parserChanged: null, parserChangedCode: [], status: 'unavailable', url: provenance.repository + '/releases' };
         }
         releaseCache = { value, expires: Date.now() + cacheMs };
         return value;
@@ -534,6 +544,17 @@ export function createTokenMonitorService(
       if (session.provider === 'antigravity') {
         try { return await readAntigravityMonitor({ ...session, session_id: sessionId }); }
         catch { return { ...base, status: 'unavailable', reason: 'AGY 原始记录暂不可读，稍后重试', replies: [], usage: [], totals: null, speed: null, latestSpeed: null, timedOutputTokens: 0, timedDurationMs: 0, modelUsage: [], limited: false, alerts: [] }; }
+      }
+      if (session.provider === 'cursor') {
+        try {
+          const { turns: _turns, ...snapshot } = await readCursorMonitor(
+            { ...session, session_id: sessionId },
+            { billingTier: await readBillingTier(), includeReplies: true },
+          );
+          return snapshot;
+        } catch {
+          return { ...base, status: 'unavailable', reason: 'Cursor 原始记录暂不可读，稍后重试', replies: [], usage: [], totals: null, speed: null, latestSpeed: null, timedOutputTokens: 0, timedDurationMs: 0, modelUsage: [], limited: false, alerts: [] };
+        }
       }
       if (!['codex', 'claude'].includes(session.provider)) {
         return { ...base, status: 'unavailable', reason: '此提供商尚未提供可读取的原始回复与用量记录', replies: [], usage: [], totals: null, speed: null, latestSpeed: null, timedOutputTokens: 0, timedDurationMs: 0, modelUsage: [], limited: false, alerts: [] };

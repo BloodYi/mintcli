@@ -3,6 +3,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import type { IPty } from 'node-pty';
+import { providerAuthService } from '@/modules/providers/index.js';
+
+import { cliAccounts } from '../cli-accounts.service.js';
 import { createOfficialLoginService } from '../official-login.service.js';
 
 test('agy uses a private OAuth home, accepts a code and imports without replacing the selected account', async () => {
@@ -40,6 +43,27 @@ test('agy uses a private OAuth home, accepts a code and imports without replacin
   data('https://accounts.google.com/o/oauth2/auth?state=late');assert.equal(service.status(flow.id).status,'authorized');
 });
 
+test('the account list forgets the login from before a sign-in, once the sign-in has worked', async context => {
+  let authenticated = false;
+  context.mock.method(providerAuthService, 'getProviderAuthStatus', async () => ({ provider: 'cursor', installed: true, authenticated, email: 'new@example.test', method: 'cli' }));
+  const changed = context.mock.method(cliAccounts, 'loginChanged', () => undefined);
+  const signIn = async () => {
+    let exit: (event: { exitCode: number }) => void = () => {};
+    const service = createOfficialLoginService({ busy: async () => [], spawn: () => ({
+      onData: () => ({ dispose() {} }), onExit: (callback: typeof exit) => { exit = callback; return { dispose() {} }; }, write() {}, kill() {},
+    } as unknown as IPty) });
+    const flow = await service.start('cursor', 'New');
+    exit({ exitCode: 0 });
+    await new Promise(resolve => setImmediate(resolve));
+    return service.status(flow.id).status;
+  };
+  assert.equal(await signIn(), 'error');
+  assert.equal(changed.mock.callCount(), 0);
+  authenticated = true;
+  assert.equal(await signIn(), 'authorized');
+  assert.deepEqual(changed.mock.calls.map(call => call.arguments), [['cursor']]);
+});
+
 test('native login never starts over a busy CLI and cancellation stops a private authorization', async () => {
   let spawns=0;
   const busy=createOfficialLoginService({busy:async()=>['cursor'],spawn:()=>{spawns++;throw Error('must not spawn')}});
@@ -63,7 +87,7 @@ test('agy unified OAuth imports antigravity-oauth-token-unified and preserves th
     importedPayloads.push(body as { alias: string; token_json: string; switch_now: boolean });
     return Response.json({ id: 'unified-account', email: 'unified@example.test' });
   } });
-  const flow = await service.start('antigravity', 'demo-account');
+  const flow = await service.start('antigravity', 'mintcutee');
   const oauthUrl = 'https://accounts.google.com/o/oauth2/auth?state=unified-fixture';
   data(`${oauthUrl}\nIf you aren't automatically redirected, paste the authorization code below:\n`);
   assert.equal(service.status(flow.id).url, oauthUrl);
@@ -92,7 +116,7 @@ test('agy fails fast with a safe error reason when CLI reports an OAuth exchange
     write() {},
     kill: () => { killed = true; exit({ exitCode: 1 }); },
   } as unknown as IPty) });
-  const flow = await service.start('antigravity', 'demo-account');
+  const flow = await service.start('antigravity', 'mintcutee');
   data('https://accounts.google.com/o/oauth2/auth?state=err-fixture\nauthorization code...\n');
   service.submit(flow.id, '4/0Aexpired-code');
   data('Got an error: token exchange');

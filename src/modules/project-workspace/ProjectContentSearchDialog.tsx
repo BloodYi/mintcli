@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { CaseSensitive, FileCode2, Loader2, Regex, Search, X } from 'lucide-react';
 
 import { api } from '@/shared/api';
-import { extractApiErrorMessage, type ApiErrorPayload } from '@/shared/apiError';
 import type { Project } from '@/shared/types';
 
 type ContentSearchMatch = {
@@ -100,10 +99,10 @@ export default function ProjectContentSearchDialog({
         )
         .then(async (res) => {
           const json = (await res.json().catch(() => null)) as
-            | (ContentSearchResponse & ApiErrorPayload)
+            | (ContentSearchResponse & { error?: string })
             | null;
           if (!res.ok || !json) {
-            throw new Error(extractApiErrorMessage(json, `HTTP ${res.status}`));
+            throw new Error(json?.error || `HTTP ${res.status}`);
           }
           if (!controller.signal.aborted) {
             setResponse({ request, result: json });

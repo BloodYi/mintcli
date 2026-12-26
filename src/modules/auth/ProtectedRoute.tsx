@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Suspense, type ReactNode } from 'react';
 
 import { IS_PLATFORM } from '@/shared/utils';
 import { useAuth } from '@/modules/auth/context/AuthContext';
@@ -19,9 +19,15 @@ export default function ProtectedRoute({ children }: ProtectedRouteProps) {
     return <AuthLoadingScreen />;
   }
 
+  const onboarding = (
+    <Suspense fallback={<AuthLoadingScreen />}>
+      <Onboarding onComplete={refreshOnboardingStatus} />
+    </Suspense>
+  );
+
   if (IS_PLATFORM) {
     if (!hasCompletedOnboarding) {
-      return <Onboarding onComplete={refreshOnboardingStatus} />;
+      return onboarding;
     }
 
     return <>{children}</>;
@@ -36,7 +42,7 @@ export default function ProtectedRoute({ children }: ProtectedRouteProps) {
   }
 
   if (!hasCompletedOnboarding) {
-    return <Onboarding onComplete={refreshOnboardingStatus} />;
+    return onboarding;
   }
 
   return <>{children}</>;

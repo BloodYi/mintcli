@@ -1,8 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import type Database from 'better-sqlite3';
-
-import { getConnection, sessionsDb } from '@/modules/database/index.js';
+import { featureDatabase, sessionsDb } from '@/modules/database/index.js';
 import { providerRuntimeService, sessionsService } from '@/modules/providers/index.js';
 import {
   chatRunRegistry,
@@ -59,33 +57,10 @@ CREATE TABLE IF NOT EXISTS guest_proposals (
 CREATE INDEX IF NOT EXISTS idx_guest_proposals_session ON guest_proposals(session_id, status);
 `;
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryLinks = new Map<string, GuestLinkRecord>();
 const memoryProposals = new Map<string, GuestProposalRecord>();
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('Guest Links', SCHEMA_SQL);
 
 function broadcast(payload: Record<string, unknown>): void {
   const serialized = JSON.stringify(payload);

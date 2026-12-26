@@ -28,6 +28,7 @@ type ProviderTokenUsageServiceDependencies = {
   getClaudeContextWindow: () => string | undefined;
   getReportedClaudeContextWindow: (providerSessionId: string) => number | undefined;
   isProviderSessionSuperseded: (providerSessionId: string, provider: string) => boolean;
+  readCursorLatestTokenUsage: (session: SessionRow) => Promise<TokenUsageResult>;
 };
 
 type TokenUsageResult = {
@@ -96,6 +97,11 @@ const defaultDependencies: ProviderTokenUsageServiceDependencies = {
   getReportedClaudeContextWindow: (providerSessionId) => getReportedClaudeContextWindow(providerSessionId),
   isProviderSessionSuperseded: (providerSessionId, provider) =>
     sessionsDb.isProviderSessionSuperseded(providerSessionId, provider),
+  // Lazy barrel import breaks the static cycle between providers and token-monitor (which imports providers).
+  readCursorLatestTokenUsage: async (session) => {
+    const { readCursorLatestTokenUsage } = await import('@/modules/token-monitor/index.js');
+    return readCursorLatestTokenUsage(session);
+  },
 };
 
 /**
@@ -437,15 +443,7 @@ export function createProviderTokenUsageService(
       const providerSessionId = session.provider_session_id || sessionId;
 
       if (session.provider === 'cursor') {
-        return {
-          used: 0,
-          total: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-          breakdown: { input: 0, output: 0 },
-          unsupported: true,
-          message: 'Token usage tracking not available for Cursor sessions',
-        };
+        return dependencies.readCursorLatestTokenUsage(session);
       }
 
       if (session.provider === 'opencode') {

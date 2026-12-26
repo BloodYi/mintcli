@@ -5,7 +5,7 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 
 import { sessionsDb } from '@/modules/database/index.js';
-import { createCompleteMessage, createNormalizedMessage } from '@/shared/index.js';
+import { createCompleteMessage, createNormalizedMessage, generateMessageId } from '@/shared/index.js';
 import type { AnyRecord, ProviderRuntimeWriter } from '@/shared/index.js';
 import { resolveCodexConnection, validateConnectionEndpoint } from './connections.service.js';
 
@@ -37,6 +37,17 @@ function send(writer: ProviderRuntimeWriter, message: unknown): void {
   writer.send(writer.isWebSocketWriter ? message : JSON.stringify(message));
 }
 
+const HIDDEN_KEY = '[密钥已隐藏]';
+
+/** A reply so far, without the key: also an end that may turn out to be the beginning of the key is held back. */
+function readShownReply(output: string, apiKey: string | null | undefined): string {
+  if (!apiKey) return output;
+  const shown = output.replaceAll(apiKey, HIDDEN_KEY);
+  let held = Math.min(shown.length, apiKey.length - 1);
+  while (held > 0 && !apiKey.startsWith(shown.slice(-held))) held -= 1;
+  return shown.slice(0, shown.length - held);
+}
+
 /** Used by Codex runtime to stop a Chat Completions request without touching other accounts. */
 export function abortCompatibleChat(sessionId: string): boolean {
   const controller = running.get(sessionId);
@@ -60,6 +71,7 @@ export async function runCompatibleChat(command: string, options: AnyRecord, wri
   const history = readCompatibleHistory(file);
   const model = options.model || selected.model;
   let output = '', finished = false, terminalError: string | undefined;
+  const rowId = generateMessageId('codex');
   let returnedModel: string | undefined;
   let returnedId: string | undefined;
   let returnedUsage: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cached_input_tokens: number; reasoning_output_tokens: number } | undefined;
@@ -131,6 +143,10 @@ export async function runCompatibleChat(command: string, options: AnyRecord, wri
           if (data === '[DONE]') { finished = true; continue; }
           if (data) accept(JSON.parse(data) as AnyRecord);
         }
+        if (output && writer.acceptsPartialRows) {
+          send(writer, createNormalizedMessage({ id: rowId, kind: 'text', provider: 'codex', sessionId: nativeId, role: 'assistant',
+            content: readShownReply(output, selected.apiKey), isStreaming: true }));
+        }
       }
       const tail = pending.trim();
       if (tail.startsWith('data:')) {
@@ -148,9 +164,9 @@ export async function runCompatibleChat(command: string, options: AnyRecord, wri
   } finally {
     if (output) {
       if (selected.apiKey) {
-        output = output.replaceAll(selected.apiKey, '[密钥已隐藏]');
-        returnedModel = returnedModel?.replaceAll(selected.apiKey, '[密钥已隐藏]');
-        returnedId = returnedId?.replaceAll(selected.apiKey, '[密钥已隐藏]');
+        output = output.replaceAll(selected.apiKey, HIDDEN_KEY);
+        returnedModel = returnedModel?.replaceAll(selected.apiKey, HIDDEN_KEY);
+        returnedId = returnedId?.replaceAll(selected.apiKey, HIDDEN_KEY);
       }
       append('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: output }],
         ...(returnedId ? { id: returnedId } : {}), ...(returnedModel ? { model: returnedModel } : {}), ...(returnedUsage ? { usage: returnedUsage } : {}) });
@@ -161,7 +177,7 @@ export async function runCompatibleChat(command: string, options: AnyRecord, wri
         const total = Object.fromEntries(Object.entries(last).map(([key, value]) => [key, (Number(previousUsage[key]) || 0) + value]));
         append('event_msg', { type: 'token_count', info: { total_token_usage: total, last_token_usage: last } });
       }
-      send(writer, createNormalizedMessage({ kind: 'text', provider: 'codex', sessionId: nativeId, role: 'assistant', content: output }));
+      send(writer, createNormalizedMessage({ id: rowId, kind: 'text', provider: 'codex', sessionId: nativeId, role: 'assistant', content: output }));
     }
     if (terminalError && !controller.signal.aborted) append('monitor_error', { message: terminalError });
     append('event_msg', { type: 'task_complete', turn_id: turnId, last_agent_message: output || null });

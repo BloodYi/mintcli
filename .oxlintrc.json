@@ -72,7 +72,8 @@
           "server/shared/claude-cli-path.ts",
           "server/shared/image-attachments.ts",
           "server/shared/media-preview.ts",
-          "server/shared/message-unification.ts"
+          "server/shared/message-unification.ts",
+          "server/shared/terminal.ts"
         ],
         "mode": "file"
       },
@@ -93,7 +94,6 @@
           "src/shared/utils.ts",
           "src/shared/constants.ts",
           "src/shared/api.ts",
-          "src/shared/apiError.ts",
           "src/shared/uiPreferences.ts",
           "src/shared/selectedProvider.ts",
           "src/shared/authToken.ts",
@@ -231,7 +231,8 @@
             ]
           }
         ],
-        "importx/no-unresolved": "error",
+        // scripts/vite-language-files.mjs makes the virtual module; src/vite-env.d.ts declares it.
+        "importx/no-unresolved": ["error", { "ignore": ["^virtual:language-files$"] }],
         "importx/no-useless-path-segments": "warn",
         "import/no-absolute-path": "error",
 

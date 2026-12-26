@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { mkdtemp, writeFile, rm, mkdir, appendFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, mkdir, appendFile } from 'node:fs/promises';
 import { zstdCompressSync } from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
+import { usedParserCode } from '../parser-source.service.js';
 import { createTokenMonitorService } from '../token-monitor.service.js';
 
 async function fixture(provider: string, rows: unknown[]) {
@@ -60,53 +61,76 @@ test('unknown sessions reject without reading caller supplied paths', async () =
   await assert.rejects(service.snapshot('../../etc/passwd'), { code: 'SESSION_NOT_FOUND' });
 });
 
-/** Serves the latest release and the pinned-commit compare from one mocked GitHub API. */
-function mockUpstream(t: TestContext, compare: (url: string) => Response) {
+const PARSER_SOURCE = `const fs = require('node:fs');
+function num(value) {
+  return Number(value) || 0;
+}
+// Shared by both parsers.
+function makeTokens(raw) {
+  return { total: num(raw.total) };
+}
+function unrelated() {
+  return fs.readdirSync('/');
+}
+function parseClaudeTranscript(text) {
+  return makeTokens(JSON.parse(text));
+}
+function parseCodexTranscript(text) {
+  return makeTokens(JSON.parse(text));
+}
+module.exports = { parseClaudeTranscript, parseCodexTranscript };
+`;
+
+test('used parser code follows calls and ignores comments and unrelated functions', () => {
+  const pinned = usedParserCode(PARSER_SOURCE);
+  assert.deepEqual(Object.keys(pinned), ['makeTokens', 'num', 'parseClaudeTranscript', 'parseCodexTranscript']);
+  const cosmetic = PARSER_SOURCE.replace('// Shared by both parsers.', '// Reworded.\n').replace("readdirSync('/')", "readdirSync('/tmp')");
+  assert.deepEqual(usedParserCode(cosmetic), pinned);
+  const fixed = usedParserCode(PARSER_SOURCE.replace('Number(value) || 0', 'Math.max(0, Number(value) || 0)'));
+  assert.notEqual(fixed.num, pinned.num);
+  assert.equal(fixed.makeTokens, pinned.makeTokens);
+});
+
+/** Serves the latest release and its parser file from one mocked GitHub API. */
+function mockUpstream(t: TestContext, parserFile: () => Response) {
   const urls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
     const url = input instanceof Request ? input.url : String(input); urls.push(url);
     if (url.endsWith('/releases/latest')) return Response.json({ tag_name: 'v1.0.0', html_url: 'https://untrusted.invalid' });
-    return compare(url);
+    return parserFile();
   });
   return urls;
 }
+const parserFile = (source: string) => () => Response.json({ encoding: 'base64', content: Buffer.from(source).toString('base64') });
 
 test('upstream release checks coalesce and compare semantic versions instead of strings', async t => {
-  const urls = mockUpstream(t, () => Response.json({ status: 'ahead', files: [{ filename: 'src/electron/main.js' }] }));
+  const urls = mockUpstream(t, parserFile(PARSER_SOURCE));
   const service = createTokenMonitorService();
   const [a, b] = await Promise.all([service.updates(), service.updates()]);
   assert.equal(a.updateAvailable, true);
   assert.equal(b.latestVersion, '1.0.0');
   assert.equal(urls.length, 2);
-  assert.match(urls[1], /\/compare\/[0-9a-f]{40}\.\.\.v1\.0\.0\?per_page=1$/);
+  assert.match(urls[1], /\/contents\/src\/shared\/sessionDetail\.js\?ref=v1\.0\.0$/);
   assert.equal(a.url, 'https://github.com/Javis603/token-monitor/releases/latest');
 });
 
-test('a newer release reminds only when a bundled parser input changed', async t => {
-  mockUpstream(t, () => Response.json({ status: 'ahead', files: [{ filename: 'src/electron/main.js' }, { filename: 'docs/x.md' }] }));
-  const unchanged = await createTokenMonitorService().updates();
-  assert.equal(unchanged.updateAvailable, true);
-  assert.equal(unchanged.parserChanged, false);
-  assert.deepEqual(unchanged.parserChangedFiles, []);
-  t.mock.restoreAll();
-
-  mockUpstream(t, () => Response.json({ status: 'ahead', files: [
-    { filename: 'src/shared/sessionDetail.js' },
-    { filename: 'src/shared/renamed.js', previous_filename: 'src/shared/config.js' },
-  ] }));
+test('a newer release counts as necessary only when it changes parser code the adapter runs', async t => {
+  const provenance = JSON.parse(await readFile(new URL('../../../../plugins/token-monitor/vendor/provenance.json', import.meta.url), 'utf8'));
+  assert.ok(provenance.usedCode.parseCodexTranscript && provenance.usedCode.parseClaudeTranscript);
+  mockUpstream(t, parserFile(PARSER_SOURCE));
   const changed = await createTokenMonitorService().updates();
   assert.equal(changed.parserChanged, true);
-  assert.deepEqual(changed.parserChangedFiles, ['src/shared/config.js', 'src/shared/sessionDetail.js']);
+  assert.ok((changed.parserChangedCode as string[]).includes('parseCodexTranscript'));
+  t.mock.restoreAll();
+
+  // A parser file that moved away can no longer be compared, which is itself a change to adopt.
+  mockUpstream(t, () => new Response('missing', { status: 404 }));
+  assert.deepEqual((await createTokenMonitorService().updates()).parserChangedCode, ['src/shared/sessionDetail.js']);
 });
 
-test('a parser change that cannot be ruled out stays a reminder', async t => {
-  const unprovable = [
-    () => Response.json({ status: 'diverged', files: [] }),
-    () => Response.json({ status: 'ahead', files: Array.from({ length: 300 }, (_, i) => ({ filename: `src/electron/${i}.js` })) }),
-    () => new Response('rate limited', { status: 403 }),
-  ];
-  for (const compare of unprovable) {
-    mockUpstream(t, compare);
+test('a release that could not be compared yet is reported as unknown', async t => {
+  for (const response of [() => new Response('rate limited', { status: 403 }), () => Response.json({ encoding: 'none', content: '' })]) {
+    mockUpstream(t, response);
     const result = await createTokenMonitorService().updates();
     assert.equal(result.status, 'ok');
     assert.equal(result.updateAvailable, true);

@@ -1,9 +1,10 @@
-import { lazy, Suspense, useCallback, useState, useEffect, useRef } from 'react';
+import { Suspense, useCallback, useState, useEffect, useRef } from 'react';
 import type { MouseEvent, MutableRefObject } from 'react';
 
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 import type { CodeEditorFile } from '@/shared/types';
 
-const CodeEditor = lazy(() => import('@/modules/code-editor/CodeEditor'));
+const CodeEditor = lazyPanel(() => import('@/modules/code-editor/CodeEditor'));
 
 type EditorSidebarProps = {
   editingFile: CodeEditorFile | null;

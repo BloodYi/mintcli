@@ -39,7 +39,6 @@ export {
 } from './dot-assistant/dot-assistant.types.js';
 export {
   opsMonitorService,
-  redactSecrets,
   type ManagedSshHost,
   type OpsMonitorConfig,
   type PatrolAlert,

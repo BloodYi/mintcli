@@ -331,17 +331,18 @@ class ThinkTranslateEngineTests(TestCase):
             self.assertIsNotNone(get_translate_cooldown_reason("ineligible@example.com", "gemini-4-hydrogen-low"))
 
     def test_free_freepro_pool_classification_and_candidates_exclude_paid_accounts(self) -> None:
-        import app  # noqa: E402
+        import account_files  # noqa: E402
+        import translate_accounts  # noqa: E402
 
-        self.assertEqual(app._classify_translate_free_pool_kind("FreePro"), "freepro")
-        self.assertEqual(app._classify_translate_free_pool_kind("Free Pro"), "freepro")
-        self.assertEqual(app._classify_translate_free_pool_kind("Free"), "free")
-        self.assertEqual(app._classify_translate_free_pool_kind("Antigravity Starter Quota"), "free")
-        self.assertEqual(app._classify_translate_free_pool_kind("Standard"), "free")
-        self.assertIsNone(app._classify_translate_free_pool_kind("PaidPro"))
-        self.assertIsNone(app._classify_translate_free_pool_kind("Ultra 20x"))
-        self.assertIsNone(app._classify_translate_free_pool_kind("Pro"))
-        self.assertIsNone(app._classify_translate_free_pool_kind(None))
+        self.assertEqual(translate_accounts._classify_translate_free_pool_kind("FreePro"), "freepro")
+        self.assertEqual(translate_accounts._classify_translate_free_pool_kind("Free Pro"), "freepro")
+        self.assertEqual(translate_accounts._classify_translate_free_pool_kind("Free"), "free")
+        self.assertEqual(translate_accounts._classify_translate_free_pool_kind("Antigravity Starter Quota"), "free")
+        self.assertEqual(translate_accounts._classify_translate_free_pool_kind("Standard"), "free")
+        self.assertIsNone(translate_accounts._classify_translate_free_pool_kind("PaidPro"))
+        self.assertIsNone(translate_accounts._classify_translate_free_pool_kind("Ultra 20x"))
+        self.assertIsNone(translate_accounts._classify_translate_free_pool_kind("Pro"))
+        self.assertIsNone(translate_accounts._classify_translate_free_pool_kind(None))
 
         stored = [
             {"id": "paid-ultra", "email": "ultra@example.com", "active": True, "subscription_tier": "Ultra 20x"},
@@ -350,9 +351,9 @@ class ThinkTranslateEngineTests(TestCase):
             {"id": "freepro-main", "email": "freepro@example.com", "active": False, "subscription_tier": "FreePro"},
             {"id": "unknown-tier", "email": "unknown@example.com", "active": False, "subscription_tier": None},
         ]
-        with patch.object(app, "_resolve_account_file", side_effect=lambda acc_id: Path(f"/tmp/{acc_id}.json")):
-            candidates = app._build_agy_translate_candidates(
-                app.AUTO_FREE_FREEPRO_ACCOUNT_ID,
+        with patch.object(account_files, "resolve_account_file", side_effect=lambda acc_id: Path(f"/tmp/{acc_id}.json")):
+            candidates = translate_accounts.build_agy_translate_candidates(
+                translate_accounts.AUTO_FREE_FREEPRO_ACCOUNT_ID,
                 "gemini-4-hydrogen-medium",
                 stored,
             )
@@ -371,7 +372,12 @@ class ThinkTranslateEngineTests(TestCase):
         )
 
     def test_api_think_translate_auto_switches_from_freepro_to_free_without_using_paid(self) -> None:
-        import app  # noqa: E402
+        import account_files  # noqa: E402
+        import account_quota  # noqa: E402
+        import account_store  # noqa: E402
+        import agy_homes  # noqa: E402
+        import think_translate_routes  # noqa: E402
+        import translate_accounts  # noqa: E402
         from fastapi import HTTPException  # noqa: E402
 
         stored = [
@@ -406,20 +412,20 @@ class ThinkTranslateEngineTests(TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "think_translate_config.json"
-            save_think_translate_config(cfg_path, account_id=app.AUTO_FREE_FREEPRO_ACCOUNT_ID, model="gemini-4-hydrogen-medium")
+            save_think_translate_config(cfg_path, account_id=translate_accounts.AUTO_FREE_FREEPRO_ACCOUNT_ID, model="gemini-4-hydrogen-medium")
             with (
-                patch.object(app, "_think_translate_config_path", return_value=cfg_path),
-                patch.object(app, "_list_stored_accounts", return_value=stored),
-                patch.object(app, "_resolve_account_file", side_effect=lambda acc_id: Path(tmp) / f"{acc_id}.json"),
-                patch.object(app, "_agy_environment", return_value={"PATH": "/usr/bin:/bin"}),
-                patch.object(app, "_sync_account_home_token_to_storage", return_value=None),
-                patch.object(app, "_load_quota_disk_cache", return_value={}),
-                patch.object(app, "_account_quota_cache", {}),
-                patch.object(app, "_fetch_quota_for_account", AsyncMock(side_effect=RuntimeError("no live probe in unit test"))),
-                patch.object(app, "_schedule_translate_quota_refresh", return_value=None),
-                patch.object(app, "translate_thinking_text", side_effect=fake_translate),
+                patch.object(think_translate_routes, "_think_translate_config_path", return_value=cfg_path),
+                patch.object(account_store, "list_stored_accounts", return_value=stored),
+                patch.object(account_files, "resolve_account_file", side_effect=lambda acc_id: Path(tmp) / f"{acc_id}.json"),
+                patch.object(agy_homes, "agy_environment", return_value={"PATH": "/usr/bin:/bin"}),
+                patch.object(agy_homes, "sync_account_home_token_to_storage", return_value=None),
+                patch.object(account_quota, "load_quota_disk_cache", return_value={}),
+                patch.object(account_quota, "_account_quota_cache", {}),
+                patch.object(account_quota, "fetch_quota_for_account", AsyncMock(side_effect=RuntimeError("no live probe in unit test"))),
+                patch.object(translate_accounts, "schedule_translate_quota_refresh", return_value=None),
+                patch.object(think_translate_routes, "translate_thinking_text", side_effect=fake_translate),
             ):
-                res = asyncio.run(app.api_think_translate(app.ThinkTranslateRequest(text="Switch between Free and FreePro.")))
+                res = asyncio.run(think_translate_routes.api_think_translate(think_translate_routes.ThinkTranslateRequest(text="Switch between Free and FreePro.")))
                 self.assertEqual(res["account_id"], "free-starter")
                 self.assertEqual(res["account_email"], "starter@example.com")
                 self.assertTrue(res["fallback_used"])
@@ -435,16 +441,21 @@ class ThinkTranslateEngineTests(TestCase):
                         account_wide=True,
                     )
                 )
-                with patch.object(app, "translate_thinking_text", fail_all):
+                with patch.object(think_translate_routes, "translate_thinking_text", fail_all):
                     with self.assertRaises(HTTPException) as err_ctx:
-                        asyncio.run(app.api_think_translate(app.ThinkTranslateRequest(text="All free exhausted.")))
+                        asyncio.run(think_translate_routes.api_think_translate(think_translate_routes.ThinkTranslateRequest(text="All free exhausted.")))
                     self.assertEqual(err_ctx.exception.status_code, 502)
                     self.assertIn("免费 / FreePro", str(err_ctx.exception.detail))
                     called_accounts = [call.kwargs["account_id"] for call in fail_all.call_args_list]
                     self.assertNotIn("paid-pro", called_accounts)
 
     def test_proactive_five_hour_or_weekly_zero_quota_switches_immediately(self) -> None:
-        import app  # noqa: E402
+        import account_files  # noqa: E402
+        import account_quota  # noqa: E402
+        import account_store  # noqa: E402
+        import agy_homes  # noqa: E402
+        import think_translate_routes  # noqa: E402
+        import translate_accounts  # noqa: E402
         from fastapi import HTTPException  # noqa: E402
 
         now_ts = 1_800_000_000.0
@@ -452,7 +463,7 @@ class ThinkTranslateEngineTests(TestCase):
         past_iso = "2020-01-01T00:00:00Z"
 
         # 1) Weekly == 0% with Five-Hour == 75% => exhausted
-        weekly_zero = app._inspect_translate_account_quota(
+        weekly_zero = account_quota.inspect_translate_account_quota(
             "freepro-main",
             "gemini-4-hydrogen-low",
             {
@@ -469,7 +480,7 @@ class ThinkTranslateEngineTests(TestCase):
         self.assertFalse(weekly_zero["five_hour_exhausted"])
 
         # 2) Five-Hour == 0% with Weekly == 90% => exhausted
-        five_hour_zero = app._inspect_translate_account_quota(
+        five_hour_zero = account_quota.inspect_translate_account_quota(
             "freepro-main",
             "gemini-4-hydrogen-low",
             {
@@ -486,7 +497,7 @@ class ThinkTranslateEngineTests(TestCase):
         self.assertFalse(five_hour_zero["weekly_exhausted"])
 
         # 3) 0% whose reset time already passed => triggers sync refresh instead of staying permanently blocked
-        past_reset = app._inspect_translate_account_quota(
+        past_reset = account_quota.inspect_translate_account_quota(
             "freepro-main",
             "gemini-4-hydrogen-low",
             {
@@ -539,19 +550,19 @@ class ThinkTranslateEngineTests(TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "think_translate_config.json"
-            save_think_translate_config(cfg_path, account_id=app.AUTO_FREE_FREEPRO_ACCOUNT_ID, model="gemini-4-hydrogen-low")
+            save_think_translate_config(cfg_path, account_id=translate_accounts.AUTO_FREE_FREEPRO_ACCOUNT_ID, model="gemini-4-hydrogen-low")
             with (
-                patch.object(app, "_think_translate_config_path", return_value=cfg_path),
-                patch.object(app, "_list_stored_accounts", return_value=stored),
-                patch.object(app, "_resolve_account_file", side_effect=lambda acc_id: Path(tmp) / f"{acc_id}.json"),
-                patch.object(app, "_agy_environment", return_value={"PATH": "/usr/bin:/bin"}),
-                patch.object(app, "_sync_account_home_token_to_storage", return_value=None),
-                patch.object(app, "_load_quota_disk_cache", return_value=disk_quotas),
-                patch.object(app, "_account_quota_cache", {}),
-                patch.object(app, "_schedule_translate_quota_refresh", return_value=None),
-                patch.object(app, "translate_thinking_text", side_effect=fake_translate),
+                patch.object(think_translate_routes, "_think_translate_config_path", return_value=cfg_path),
+                patch.object(account_store, "list_stored_accounts", return_value=stored),
+                patch.object(account_files, "resolve_account_file", side_effect=lambda acc_id: Path(tmp) / f"{acc_id}.json"),
+                patch.object(agy_homes, "agy_environment", return_value={"PATH": "/usr/bin:/bin"}),
+                patch.object(agy_homes, "sync_account_home_token_to_storage", return_value=None),
+                patch.object(account_quota, "load_quota_disk_cache", return_value=disk_quotas),
+                patch.object(account_quota, "_account_quota_cache", {}),
+                patch.object(translate_accounts, "schedule_translate_quota_refresh", return_value=None),
+                patch.object(think_translate_routes, "translate_thinking_text", side_effect=fake_translate),
             ):
-                res = asyncio.run(app.api_think_translate(app.ThinkTranslateRequest(text="Skip zero weekly quota.")))
+                res = asyncio.run(think_translate_routes.api_think_translate(think_translate_routes.ThinkTranslateRequest(text="Skip zero weekly quota.")))
                 self.assertEqual(res["account_id"], "free-starter")
                 self.assertEqual(tried_accounts, ["free-starter"])
                 self.assertTrue(res["fallback_used"])
@@ -567,7 +578,7 @@ class ThinkTranslateEngineTests(TestCase):
                     {"model": "Gemini Models", "type": "weekly", "percentage": 100, "resets_at": "2099-12-31T00:00:00Z"},
                     {"model": "Gemini Models", "type": "five_hour", "percentage": 0, "resets_at": "2099-12-31T00:00:00Z"},
                 ]
-                res2 = asyncio.run(app.api_think_translate(app.ThinkTranslateRequest(text="Skip zero 5h quota.")))
+                res2 = asyncio.run(think_translate_routes.api_think_translate(think_translate_routes.ThinkTranslateRequest(text="Skip zero 5h quota.")))
                 self.assertEqual(res2["account_id"], "freepro-main")
                 self.assertEqual(tried_accounts, ["freepro-main"])
 
@@ -575,7 +586,7 @@ class ThinkTranslateEngineTests(TestCase):
                 tried_accounts.clear()
                 disk_quotas["freepro-main"]["quotas"][0]["percentage"] = 0
                 with self.assertRaises(HTTPException) as err_ctx:
-                    asyncio.run(app.api_think_translate(app.ThinkTranslateRequest(text="Both exhausted.")))
+                    asyncio.run(think_translate_routes.api_think_translate(think_translate_routes.ThinkTranslateRequest(text="Both exhausted.")))
                 self.assertEqual(err_ctx.exception.status_code, 502)
                 self.assertEqual(tried_accounts, [])
                 self.assertIn("周额度已用尽", str(err_ctx.exception.detail))

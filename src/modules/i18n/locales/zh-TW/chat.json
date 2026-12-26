@@ -114,6 +114,7 @@
   "input": {
     "sendNow": "立即傳送",
     "sendNowHint": "中止目前回合，結合這則補充訊息繼續處理",
+    "mobilePlaceholder": "輸入訊息…",
     "placeholder": "輸入 / 叫用指令，@ 選取檔案，或向 {{provider}} 提問...",
     "placeholderDefault": "輸入您的訊息...",
     "disabled": "輸入已停用",
@@ -190,6 +191,14 @@
   "providerSelection": {
     "title": "選擇您的 AI 助手",
     "description": "選擇一個提供者以開始新對話",
+    "clickToChange": "點擊更換模型",
+    "chooseModel": "選擇模型",
+    "chooseModelDescription": "內建模型和自訂模型都在這裡",
+    "addModel": "新增模型",
+    "searchModels": "搜尋模型…",
+    "manageModels": "管理模型",
+    "noModelsFound": "找不到模型。",
+    "loadingModels": "正在載入模型…",
     "selectModel": "選擇模型",
     "providerInfo": {
       "anthropic": "由 Anthropic 提供",
@@ -304,6 +313,15 @@
     "recallFailed": "撤回失敗，請稍後重試。"
   },
   "composer": {
+    "more": "更多",
+    "sideChat": "側聊",
+    "subagents": "子代理",
+    "parallel": "多模型平行執行",
+    "stash": "暫存草稿",
+    "stack": "草稿堆疊",
+    "copyLink": "複製提示深層連結",
+    "companion": "桌邊夥伴",
+    "usageCost": "用量與費用",
     "fastMode": "Fast 加速模式",
     "fastModeHint": "加快回應，消耗更多額度；是否支援取決於模型與帳號。",
     "fastModeError": "Fast 設定讀取或儲存失敗，請重試。",

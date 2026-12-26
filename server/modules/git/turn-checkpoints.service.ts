@@ -4,9 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type Database from 'better-sqlite3';
 
-import { getConnection } from '@/modules/database/index.js';
+import { featureDatabase } from '@/modules/database/index.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/index.js';
 
 import { checkSharedCheckoutGuard, isLinkedGitWorktree } from './shared-checkout-guard.service.js';
@@ -62,27 +61,9 @@ CREATE TABLE IF NOT EXISTS turn_checkpoints (
 CREATE INDEX IF NOT EXISTS idx_turn_checkpoints_session ON turn_checkpoints(session_id, turn_index DESC);
 `;
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryCheckpoints: TurnCheckpointSummary[] = [];
 
-function shouldUseMemoryOnly(): boolean {
-  return process.env.NODE_ENV === 'test' && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('Git', SCHEMA_SQL);
 
 function sanitizeRefSegment(value: string): string {
   return value.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'session';

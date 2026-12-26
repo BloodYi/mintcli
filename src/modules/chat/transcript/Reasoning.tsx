@@ -89,9 +89,13 @@ export const Reasoning = React.memo<ReasoningProps>(
       }
     }, [isStreaming]);
 
-    // Auto-open when streaming starts
+    // Auto-open when streaming starts, and only then: a reader who closes the
+    // block while it is still being written wants it closed.
+    const wasStreamingRef = React.useRef(false);
     React.useEffect(() => {
-      if (isStreaming && !isOpen && !isExplicitlyClosed) {
+      const hasJustStarted = isStreaming && !wasStreamingRef.current;
+      wasStreamingRef.current = isStreaming;
+      if (hasJustStarted && !isOpen && !isExplicitlyClosed) {
         setIsOpen(true);
       }
     }, [isStreaming, isOpen, setIsOpen, isExplicitlyClosed]);

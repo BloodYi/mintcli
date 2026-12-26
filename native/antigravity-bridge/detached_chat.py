@@ -139,6 +139,8 @@ class WebTurn:
         self._turn_assistants = [self.assistant]
         self._pending_segments: dict[str, dict] = {}
         self._inject_handler = None
+        self._injector_ready = asyncio.Event()
+        self._injector_closed = False
         self._inject_lock = asyncio.Lock()
         self._step_seq = 0
         self._step_raw: dict[str, str] = {}
@@ -159,8 +161,25 @@ class WebTurn:
 
     def set_injector(self, handler):
         self._inject_handler = handler
+        if handler is not None:
+            self._injector_ready.set()
+
+    def mark_injector_closed(self):
+        self._injector_closed = True
+        self._inject_handler = None
+        self._injector_ready.set()
 
     async def inject(self, content: str, *, formatted_prompt: str, attachments=None, message_id: str | None = None):
+        if (
+            self.status == 'running'
+            and not self.stop_requested
+            and self._inject_handler is None
+            and not self._injector_closed
+        ):
+            try:
+                await asyncio.wait_for(self._injector_ready.wait(), timeout=15.0)
+            except asyncio.TimeoutError:
+                return None
         async with self._inject_lock:
             if self.status != 'running' or self.stop_requested or self._inject_handler is None:
                 return None
@@ -561,7 +580,7 @@ class WebTurn:
         if self.cid:
             self.messages = [row for row in self.messages if isinstance(row, dict) and row.get('turnId') == self.id]
         self._step_raw.clear()
-        self._inject_handler = None
+        self.mark_injector_closed()
 
     async def run(self):
         outcome = 'error'

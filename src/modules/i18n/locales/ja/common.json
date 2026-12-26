@@ -88,6 +88,8 @@
     "openInEditor": "エディタで開く"
   },
   "mainContent": {
+    "sessionActions": "セッションの操作",
+    "switchProject": "プロジェクトを切り替え",
     "loading": "mintcli を読み込んでいます",
     "settingUpWorkspace": "ワークスペースを準備しています...",
     "chooseProject": "プロジェクトを選択",
@@ -241,31 +243,8 @@
     }
   },
   "versionUpdate": {
-    "title": "アップデートのお知らせ",
-    "newVersionReady": "新しいバージョンが利用可能です",
-    "currentVersion": "現在のバージョン",
-    "latestVersion": "最新バージョン",
-    "whatsNew": "変更点:",
-    "viewFullRelease": "リリース全文を見る",
-    "updateProgress": "アップデートの進捗:",
-    "manualUpgrade": "手動アップグレード:",
-    "npmUpgradeCommand": "git clone https://github.com/BloodYi/mintcli.git && cd mintcli && npm install && npm run build",
-    "manualUpgradeHint": "または「今すぐ更新」をクリックして自動的にアップデートを実行できます。",
-    "updateCompleted": "アップデートが完了しました！",
-    "restartServer": "変更を適用するにはサーバーを再起動してください。",
-    "updateFailed": "アップデートに失敗しました",
-    "buttons": {
-      "close": "閉じる",
-      "later": "後で",
-      "copyCommand": "コマンドをコピー",
-      "updateNow": "今すぐ更新",
-      "updating": "更新中..."
-    },
     "ariaLabels": {
-      "closeModal": "バージョンアップグレードモーダルを閉じる",
       "showSidebar": "サイドバーを表示",
-      "settings": "設定",
-      "updateAvailable": "アップデートあり",
       "closeSidebar": "サイドバーを閉じる",
       "resizeSidebar": "サイドバーの幅を変更"
     }

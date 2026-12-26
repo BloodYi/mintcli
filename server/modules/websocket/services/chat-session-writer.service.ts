@@ -1,5 +1,7 @@
+import { LiveTextStream } from '@/modules/websocket/services/live-text.service.js';
 import { WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import type {
+  ChatRunEvent,
   LLMProvider,
   NormalizedMessage,
   RealtimeClientConnection,
@@ -24,7 +26,7 @@ type ChatSessionWriterOptions = {
    * Returns `null` when the event must be dropped (duplicate terminal
    * `complete` after an abort already completed the run).
    */
-  decorateOutboundEvent: (message: NormalizedMessage) => NormalizedMessage | null;
+  decorateOutboundEvent: (message: ChatRunEvent) => ChatRunEvent | null;
 };
 
 /**
@@ -38,6 +40,8 @@ type ChatSessionWriterOptions = {
  *
  * - `session_created` events are swallowed and turned into a provider-id
  *   mapping; the frontend never learns provider-native ids.
+ * - text that is still being written is passed on piece by piece
+ *   (`LiveTextStream`).
  * - every other event gets `sessionId` remapped to the app session id and a
  *   per-run `seq` assigned before being forwarded.
  * - `setSessionId(...)` calls (used by runtimes to label captured ids) are
@@ -50,7 +54,10 @@ export class ChatSessionWriter {
    * gateway writer is a drop-in replacement for `WebSocketWriter`.
    */
   isWebSocketWriter = true;
+  /** Tells the runtimes that they may send a reply while it is being written. */
+  acceptsPartialRows = true;
 
+  private readonly liveText = new LiveTextStream((event) => this.deliver(event));
   private readonly options: Omit<ChatSessionWriterOptions, 'connection'>;
   /**
    * Every socket currently watching this run, not just the one that started
@@ -110,10 +117,7 @@ export class ChatSessionWriter {
       return;
     }
 
-    const outbound = this.options.decorateOutboundEvent(message);
-    if (outbound) {
-      this.forward(outbound);
-    }
+    this.liveText.accept(message);
   }
 
   /**
@@ -121,16 +125,12 @@ export class ChatSessionWriter {
    * (runtime crash before completing, or user abort).
    */
   sendComplete(opts: { exitCode: number; aborted?: boolean }): void {
-    const message = createCompleteMessage({
+    this.liveText.accept(createCompleteMessage({
       provider: this.options.provider,
       sessionId: this.providerSessionId,
       exitCode: opts.exitCode,
       aborted: opts.aborted,
-    });
-    const outbound = this.options.decorateOutboundEvent(message);
-    if (outbound) {
-      this.forward(outbound);
-    }
+    }));
   }
 
   /**
@@ -159,7 +159,14 @@ export class ChatSessionWriter {
     this.options.onProviderSessionId(providerSessionId);
   }
 
-  private forward(message: NormalizedMessage): void {
+  private deliver(event: ChatRunEvent): void {
+    const outbound = this.options.decorateOutboundEvent(event);
+    if (outbound) {
+      this.forward(outbound);
+    }
+  }
+
+  private forward(message: ChatRunEvent): void {
     let payload: string | undefined;
 
     // Sending is also when dead sockets get collected: a refreshed tab leaves

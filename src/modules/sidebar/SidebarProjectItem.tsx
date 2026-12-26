@@ -29,6 +29,7 @@ type SidebarProjectItemProps = {
   sessionRenameId: string | null;
   sessionRenameDraft: string;
   tasksEnabled: boolean;
+  hasTaskmaster: boolean;
   mcpServerStatus: MCPServerStatus;
   onRenameDraftChange: (name: string) => void;
   onToggleProject: (projectId: string) => void;
@@ -80,6 +81,7 @@ function SidebarProjectItem({
   sessionRenameId,
   sessionRenameDraft,
   tasksEnabled,
+  hasTaskmaster,
   mcpServerStatus,
   onRenameDraftChange,
   onToggleProject,
@@ -113,7 +115,7 @@ function SidebarProjectItem({
   const totalSessionCount = Number(project.sessionMeta?.total ?? sessions.length);
   const sessionCountDisplay = getSessionCountDisplay(project, sessions);
   const sessionCountLabel = `${sessionCountDisplay} session${totalSessionCount === 1 ? '' : 's'}`;
-  const taskStatus = getTaskIndicatorStatus(project, mcpServerStatus);
+  const taskStatus = getTaskIndicatorStatus(hasTaskmaster, mcpServerStatus);
   const mobileRenameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {

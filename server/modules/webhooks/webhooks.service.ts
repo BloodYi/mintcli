@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
-import type Database from 'better-sqlite3';
 
-import { getConnection, projectsDb, sessionsDb } from '@/modules/database/index.js';
+import { featureDatabase, keepsRecordsInMemory, projectsDb, sessionsDb } from '@/modules/database/index.js';
 import { providerRuntimeService } from '@/modules/providers/index.js';
 import { queueOrRunDetachedChatTurn } from '@/modules/websocket/index.js';
 import { worktreeServices } from '@/modules/worktrees/index.js';
@@ -89,33 +88,10 @@ CREATE INDEX IF NOT EXISTS idx_inbound_deliveries_webhook ON inbound_webhook_del
 CREATE INDEX IF NOT EXISTS idx_inbound_deliveries_dedupe ON inbound_webhook_deliveries(webhook_id, delivery_key, created_at DESC);
 `;
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryWebhooks = new Map<string, InboundWebhookRecord>();
 const memoryDeliveries: InboundWebhookDelivery[] = [];
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('Webhooks', SCHEMA_SQL);
 
 type WebhookRow = {
   id: string;
@@ -694,7 +670,7 @@ export const webhooksService = {
       }
     }
 
-    if (!shouldUseMemoryOnly()) {
+    if (!keepsRecordsInMemory()) {
       void queueOrRunDetachedChatTurn(
         {
           sessionId,

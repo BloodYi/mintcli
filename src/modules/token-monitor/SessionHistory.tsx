@@ -11,6 +11,8 @@ function providerLabel(provider: string): string {
   if (provider === 'antigravity') return 'AGY';
   if (provider === 'codex') return 'Codex';
   if (provider === 'claude') return 'Claude';
+  if (provider === 'cursor') return 'Cursor';
+  if (provider === 'opencode') return 'OpenCode';
   return provider;
 }
 

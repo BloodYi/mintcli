@@ -66,16 +66,15 @@ export default function NextTaskBanner({ onShowAllTasks = null, onStartTask = nu
   const [showSetupModal, setShowSetupModal] = useState(false);
   const [showSetupDetails, setShowSetupDetails] = useState(false);
 
-  if (!currentProject || isLoadingTasks) {
+  // Until the project's details are known, offering to set TaskMaster up may be wrong.
+  if (!currentProject || !projectTaskMaster || isLoadingTasks) {
     return null;
   }
 
   const hasTasks = Array.isArray(tasks) && tasks.length > 0;
-  const hasTaskMaster = Boolean(projectTaskMaster?.hasTaskmaster || currentProject.taskmaster?.hasTaskmaster);
+  const hasTaskMaster = Boolean(projectTaskMaster.hasTaskmaster);
 
   const handleSetupRefresh = () => {
-    // setCurrentProject re-reads the project's TaskMaster details itself, so
-    // the refreshProjects() that used to precede it was the same request twice.
     setCurrentProject(currentProject);
     void refreshTasks();
   };

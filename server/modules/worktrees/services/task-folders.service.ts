@@ -4,9 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import type Database from 'better-sqlite3';
-
-import { getConnection, projectsDb } from '@/modules/database/index.js';
+import { featureDatabase, keepsRecordsInMemory, projectsDb } from '@/modules/database/index.js';
 import { createProject, deleteOrArchiveProject } from '@/modules/projects/index.js';
 import { AppError, getPrimaryWorkspaceRoot } from '@/shared/utils.js';
 
@@ -42,32 +40,9 @@ CREATE TABLE IF NOT EXISTS task_folders (
 );
 `;
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryFolders = new Map<string, TaskFolderRecord>();
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('Worktrees', SCHEMA_SQL);
 
 function sanitizeSlug(raw: string, fallback: string): string {
   return raw
@@ -216,7 +191,7 @@ export const taskFoldersService = {
       ].join('\n');
       await fs.writeFile(path.join(folderPath, 'TASK_WORKSPACE.md'), manifest, 'utf8');
 
-      if (!shouldUseMemoryOnly()) {
+      if (!keepsRecordsInMemory()) {
         const created = await createProject({
           projectPath: folderPath,
           customName: `Task: ${name}`,
@@ -273,7 +248,7 @@ export const taskFoldersService = {
       await runGit(repo.sourcePath, ['worktree', 'remove', '--force', repo.worktreePath]).catch(() => undefined);
     }
     await fs.rm(found.folderPath, { recursive: true, force: true }).catch(() => undefined);
-    if (found.projectId && !shouldUseMemoryOnly()) {
+    if (found.projectId && !keepsRecordsInMemory()) {
       await deleteOrArchiveProject(found.projectId, false).catch(() => undefined);
     }
     const db = openDb();

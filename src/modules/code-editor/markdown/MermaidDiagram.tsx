@@ -42,6 +42,15 @@ export default function MermaidDiagram({ code }: MermaidDiagramProps) {
           startOnLoad: false,
           securityLevel: 'strict',
           theme: isDarkMode ? 'dark' : 'default',
+          // Mermaid 12 has a new style, and arranges these diagrams with ELK, a further 1.4 MB, and
+          // with wider boxes. The settings keep diagrams as they were. They are given per kind,
+          // because a layout for all of them would replace the one that mind maps have.
+          look: 'classic',
+          flowchart: { layout: 'dagre', minNodeWidth: 0 },
+          state: { layout: 'dagre', minNodeWidth: 0 },
+          class: { layout: 'dagre' },
+          er: { layout: 'dagre' },
+          requirement: { layout: 'dagre' },
           suppressErrorRendering: true,
         });
         return mermaid.render(renderId, code.trim());

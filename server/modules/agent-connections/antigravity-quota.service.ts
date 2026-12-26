@@ -11,6 +11,11 @@ type NativeQuota = {
   subscription_tier?: string | null;
   quota_mode?: string;
   dashboard_url?: string | null;
+  credits?: number | null;
+  credits_reported?: boolean;
+  credits_ineligible?: boolean;
+  use_g1_credits?: boolean;
+  credits_billing_url?: string | null;
   quotas?: { model: string; type: string; type_name?: string; label?: string; percentage?: number; resets_at?: string }[];
   usage_groups?: NativeUsageGroup[];
 };
@@ -34,6 +39,11 @@ export type AntigravityQuotaSnapshot = {
   reason?: string;
   source?: string;
   dashboardUrl?: string;
+  credits?: number | null;
+  creditsReported?: boolean;
+  creditsIneligible?: boolean;
+  useG1Credits?: boolean;
+  creditsBillingUrl?: string;
   checkedAt: number;
   windows: AntigravityQuotaWindow[];
 };
@@ -45,6 +55,13 @@ export function antigravityQuotaSnapshot(quota: NativeQuota): AntigravityQuotaSn
   const planType = typeof quota.subscription_tier === 'string' && quota.subscription_tier.trim()
     ? quota.subscription_tier.trim()
     : undefined;
+  const creditsMeta = {
+    ...(typeof quota.credits === 'number' && Number.isFinite(quota.credits) ? { credits: quota.credits } : {}),
+    ...(typeof quota.credits_reported === 'boolean' ? { creditsReported: quota.credits_reported } : {}),
+    ...(typeof quota.credits_ineligible === 'boolean' ? { creditsIneligible: quota.credits_ineligible } : {}),
+    ...(typeof quota.use_g1_credits === 'boolean' ? { useG1Credits: quota.use_g1_credits } : {}),
+    ...(typeof quota.credits_billing_url === 'string' && quota.credits_billing_url ? { creditsBillingUrl: quota.credits_billing_url } : {}),
+  };
   const windows = (quota.quotas || []).map(item => ({
     model: item.model,
     type: item.type,
@@ -57,6 +74,7 @@ export function antigravityQuotaSnapshot(quota: NativeQuota): AntigravityQuotaSn
     return {
       status: 'available',
       ...(planType ? { planType } : {}),
+      ...creditsMeta,
       source: 'agy 原生用量',
       checkedAt: quota.timestamp * 1000,
       windows,
@@ -86,6 +104,7 @@ export function antigravityQuotaSnapshot(quota: NativeQuota): AntigravityQuotaSn
       status: 'managed',
       quotaMode: 'managed',
       ...(planType ? { planType } : {}),
+      ...creditsMeta,
       reason: '企业/团队共享配额由管理员统一管理，官方不提供个人 5 小时/每周百分比窗口。',
       source: 'agy 原生用量',
       dashboardUrl: quota.dashboard_url || GEMINI_ADMIN_CONSOLE_URL,
@@ -97,6 +116,7 @@ export function antigravityQuotaSnapshot(quota: NativeQuota): AntigravityQuotaSn
   return {
     status: 'unavailable',
     ...(planType ? { planType } : {}),
+    ...creditsMeta,
     reason: 'agy 未返回额度',
     checkedAt: quota.timestamp * 1000,
     windows: [],

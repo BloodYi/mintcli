@@ -122,7 +122,7 @@
     "deleteSessionsPartialFailure": "{{total}}件中{{count}}件のセッションを削除できませんでした。もう一度お試しください。"
   },
   "version": {
-    "updateAvailable": "main に新しい変更あり",
+    "updateAvailable": "アップデートあり",
     "restartRequired": "更新が適用されていません。サーバーを再起動してください"
   },
   "search": {

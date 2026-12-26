@@ -602,3 +602,123 @@ test('a file in another folder of the workspace can be read, but never written t
     await fsPromises.rm(outsideDirectory, { recursive: true, force: true });
   }
 });
+
+test('the workspace chooser lists only immediate directories, without metadata or a deeper walk', async () => {
+  const root = path.resolve('broad-workspace');
+  const opened: string[] = [];
+  let metadataReads = 0;
+  const service = createFileTreeService(createDependencies(createFakeFileSystem({
+    access: async () => undefined,
+    stat: async () => createStats(true, 0o755),
+    lstat: async () => { metadataReads += 1; return createStats(true, 0o700); },
+    openDirectory: createDirectoryReader((dir) => {
+      opened.push(dir);
+      return ['.hidden', 'node_modules', 'other', 'Projects', '.git'].map(name => createDirectoryEntry(name, true))
+        .concat(createDirectoryEntry('README', false));
+    }),
+  }), root));
+  const result = await service.browseWorkspace(null);
+  assert.deepEqual(result.suggestions.map(item => item.name), ['Projects', 'other', '.hidden']);
+  assert.deepEqual(opened, [root]);
+  assert.equal(metadataReads, 0);
+});
+
+test('folder requests stay shallow even when a sibling would exceed the recursive budget', async () => {
+  const root = path.resolve('broad-workspace');
+  const opened: string[] = [];
+  const service = createFileTreeService(createDependencies(createFakeFileSystem({
+    access: async () => undefined,
+    lstat: async p => createStats(!p.endsWith('.ts'), 0o750),
+    readTextFile: async () => 'src/ignored.ts\n',
+    openDirectory: createDirectoryReader(dir => {
+      opened.push(dir);
+      if (dir === root) return [createDirectoryEntry('huge', true), createDirectoryEntry('src', true)];
+      if (dir === path.join(root, 'src')) return [createDirectoryEntry('a.ts', false), createDirectoryEntry('ignored.ts', false)];
+      return Array.from({ length: 10_001 }, (_, i) => createDirectoryEntry(String(i), false));
+    }),
+  }), root));
+  const first = await service.listProjectFiles('id', { respectGitignore: true, directory: '.' });
+  assert.deepEqual(first.map(item => item.name), ['huge', 'src']);
+  assert.ok(first.every(item => !('children' in item)));
+  const nested = await service.listProjectFiles('id', { respectGitignore: true, directory: first[1].path });
+  assert.deepEqual(nested.map(item => item.name), ['a.ts']);
+  assert.equal(nested[0].permissionsRwx, 'rwxr-x---');
+  assert.deepEqual(opened, [root, path.join(root, 'src')]);
+});
+
+test('direct expansion enforces parent exclusions, containment and real directory identity', async () => {
+  const root = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'file-tree-safe-'));
+  try {
+    await fsPromises.mkdir(path.join(root, 'private', 'x'), { recursive: true });
+    await fsPromises.mkdir(path.join(root, 'src'), { recursive: true });
+    await fsPromises.writeFile(path.join(root, '.gitignore'), 'private/\n');
+    await fsPromises.symlink(path.join(root, 'src'), path.join(root, 'alias'), 'junction');
+    await fsPromises.symlink(path.dirname(root), path.join(root, 'outside'), 'junction');
+    const service = createRealFileSystemService(root);
+    for (const directory of ['../elsewhere', 'node_modules/inner', '.git/refs', 'private/x', 'alias', 'outside']) {
+      await assert.rejects(service.listProjectFiles('id', { respectGitignore: true, directory }),
+        (error: unknown) => error instanceof AppError && error.statusCode === 403, directory);
+    }
+    await assert.rejects(service.listProjectFiles('id', { respectGitignore: true, directory: '.gitignore' }),
+      (error: unknown) => error instanceof AppError && error.statusCode === 400);
+    assert.deepEqual(await service.listProjectFiles('id', { respectGitignore: true, directory: 'src' }), []);
+  } finally {
+    await fsPromises.rm(root, { force: true, recursive: true });
+  }
+});
+
+test('name search finds a nested file beyond 10,000 siblings, stats only returned nodes and honors ignore rules', async () => {
+  const root = path.resolve('names');
+  const reads: string[] = [];
+  const calls: string[] = [];
+  const service = createFileTreeService(createDependencies(createFakeFileSystem({
+    access: async () => undefined,
+    lstat: async p => { reads.push(p); return createStats(false, 0o600); },
+    readTextFile: async () => 'build/\n',
+    openDirectory: createDirectoryReader(dir => {
+      calls.push(dir);
+      if (dir === root) return [createDirectoryEntry('src', true), createDirectoryEntry('.git', true), createDirectoryEntry('build', true)];
+      const list = Array.from({ length: 10_002 }, (_, n) => createDirectoryEntry(`f-${n}.ts`, false));
+      return [...list, createDirectoryEntry('Main.ts', false)];
+    }),
+  }), root + path.sep));
+  const opts = { respectGitignore: true, namesOnly: true, query: 'src/main', signal: new AbortController().signal };
+  const names = await service.findProjectFiles('id', opts);
+  assert.equal(names.truncated, false);
+  assert.deepEqual(names.nodes[0].children?.map(item => item.name), ['Main.ts']);
+  assert.deepEqual(Object.keys(names.nodes[0].children![0]).sort(), ['name', 'path', 'type']);
+  assert.deepEqual(calls, [root, path.join(root, 'src')]);
+  assert.equal(reads.length, 0);
+  const expanded = await service.findProjectFiles('id', { ...opts, query: 'main', namesOnly: false });
+  assert.equal(expanded.nodes[0].children?.[0].permissions, '600');
+  assert.equal(reads.length, 2);
+});
+
+test('name queries stop reading a large directory at the result budget or on cancellation', async () => {
+  const controller = new AbortController();
+  const root = path.resolve('many-files');
+  let seen = 0;
+  let closed = 0;
+  let cancel = false;
+  const service = createFileTreeService(createDependencies(createFakeFileSystem({
+    access: async () => undefined,
+    openDirectory: async function* () {
+      try {
+        for (let n = 0; n < 20_000; n++) {
+          seen += 1;
+          if (cancel && n === 5) controller.abort();
+          yield createDirectoryEntry(String(n), false);
+        }
+      } finally { closed += 1; }
+    },
+  }), root));
+  const opts = { query: '', namesOnly: true, respectGitignore: false, signal: controller.signal };
+  const first = await service.findProjectFiles('id', opts);
+  assert.equal(first.truncated, true);
+  assert.equal(first.nodes.length, 500);
+  assert.equal(seen, 501);
+  cancel = true;
+  await assert.rejects(service.findProjectFiles('id', { ...opts, query: 'absent' }), { name: 'AbortError' });
+  assert.equal(seen, 507);
+  assert.equal(closed, 2);
+});

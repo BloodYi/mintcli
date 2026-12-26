@@ -8,6 +8,7 @@ import {
   normalizeAttachmentDescriptors
 } from '@/shared/image-attachments.js';
 import { notifyRunFailed, notifyRunStopped } from '@/modules/notifications/index.js';
+import { CursorLiveText } from '@/modules/providers/list/cursor/cursor-live-text.js';
 import { createCompleteMessage, createNormalizedMessage, flattenPromptForWindowsShell, stripAnsiSequences } from '@/shared/utils.js';
 
 // cross-spawn resolves .cmd shims/PATHEXT on Windows and delegates to
@@ -39,6 +40,8 @@ async function spawnCursor(command, options = {}, ws, context) {
   const providerSessionId = context.resolveProviderSessionId(options.sessionId);
   const recorded = await context.resolveResumeModel(options.sessionId, options.model);
   const catalog = await context.getProviderModels();
+  // Lazy barrel import keeps providers free of static cycles with token-monitor.
+  const { createCursorUsageRecorder } = await import('@/modules/token-monitor/index.js');
   // Stale tabs and resumed sessions may still name a separately billed model.
   const resolvedModel = [recorded, options.model]
     .map(id => id === 'grok-4.5' ? 'cursor-grok-4.5-high' : id)
@@ -102,6 +105,9 @@ async function spawnCursor(command, options = {}, ws, context) {
 
       // Request streaming JSON when we are providing a prompt
       baseArgs.push('--output-format', 'stream-json');
+      if (ws.acceptsPartialRows) {
+        baseArgs.push('--stream-partial-output');
+      }
     }
 
     // Add skip permissions flag if enabled
@@ -129,6 +135,12 @@ async function spawnCursor(command, options = {}, ws, context) {
       let runSawWorkspaceTrustPrompt = false;
       let stdoutLineBuffer = '';
       let terminalNotificationSent = false;
+      const liveText = new CursorLiveText(args.includes('--stream-partial-output'));
+      const usageRecorder = createCursorUsageRecorder({
+        sessionId,
+        providerSessionId: capturedSessionId,
+        requestedModel: resolvedModel,
+      });
 
       const notifyTerminalState = ({ code = null, error = null } = {}) => {
         if (terminalNotificationSent) {
@@ -193,6 +205,20 @@ async function spawnCursor(command, options = {}, ws, context) {
 
         try {
           const response = JSON.parse(line);
+          const tokenBudget = usageRecorder.observe(response);
+          if (tokenBudget) {
+            ws.send(createNormalizedMessage({
+              kind: 'status',
+              text: 'token_budget',
+              tokenBudget,
+              sessionId: response.session_id || capturedSessionId || sessionId || null,
+              provider: 'cursor',
+            }));
+          }
+
+          for (const row of liveText.read(response)) {
+            ws.send({ ...row, sessionId: capturedSessionId || sessionId || null });
+          }
 
           // Handle different message types
           switch (response.type) {
@@ -227,14 +253,6 @@ async function spawnCursor(command, options = {}, ws, context) {
 
             case 'user':
               // User messages are not displayed in the UI — skip.
-              break;
-
-            case 'assistant':
-              // Accumulate assistant message chunks
-              if (response.message && response.message.content && response.message.content.length > 0) {
-                const normalized = context.normalizeMessage(response, capturedSessionId || sessionId || null);
-                for (const msg of normalized) ws.send(msg);
-              }
               break;
 
             case 'result': {
@@ -391,6 +409,17 @@ function getActiveCursorSessions() {
   return Array.from(activeCursorProcesses.keys());
 }
 
+/**
+ * Cursor CLI runtime adapter.
+ *
+ * Note on live mid-turn steering: `cursor-agent` (verified through 2026.12.23)
+ * does not expose a non-aborting mid-turn steer API in headless `--print` mode
+ * (stdin is never read after launch), and its `acp` server's `handlePrompt`
+ * cancels the active turn (`pendingPromptCancel()`). Per MintCLI's permanent
+ * non-interrupting live-steering invariant, mid-turn messages must never abort
+ * and restart a running task, so `injectMessage` is intentionally omitted here
+ * until upstream Cursor CLI exposes a non-aborting steer primitive.
+ */
 export const cursorRuntime = {
   run: spawnCursor,
   abort: abortCursorSession,

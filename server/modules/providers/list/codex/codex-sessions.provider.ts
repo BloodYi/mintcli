@@ -371,6 +371,13 @@ export function readCodexProposedPlan(text: string): string | null {
   return body || null;
 }
 
+const PROPOSED_PLAN_TAG = '<proposed_plan>';
+
+/** Whether a reply that is still being written is, or may yet turn out to be, a plan. A plan is shown as a card once it is complete, never as markup. */
+function mayBecomeProposedPlan(text: string): boolean {
+  return PROPOSED_PLAN_TAG.startsWith(text.trimStart().slice(0, PROPOSED_PLAN_TAG.length));
+}
+
 /**
  * The block Codex appends to a reply that leaned on its memory files. It is
  * always the last thing in the message and is meant for programmatic parsing,
@@ -2149,7 +2156,9 @@ export class CodexSessionsProvider implements IProviderSessions {
       return [];
     }
 
-    if (raw.message?.role) {
+    // A live item may have a `message` as well, but only its own branch below
+    // keeps the item's id and tells reasoning from a reply.
+    if (raw.message?.role && raw.type !== 'item') {
       return this.normalizeHistoryEntry(raw, sessionId);
     }
 
@@ -2163,6 +2172,19 @@ export class CodexSessionsProvider implements IProviderSessions {
 
       switch (raw.itemType) {
         case 'agent_message': {
+          if (raw.isStreaming) {
+            const unfinished = String(raw.message?.content || '');
+            return [createNormalizedMessage({
+              id: itemId,
+              sessionId,
+              timestamp: ts,
+              provider: PROVIDER,
+              kind: 'text',
+              role: 'assistant',
+              content: mayBecomeProposedPlan(unfinished) ? '' : unfinished,
+              isStreaming: true,
+            })];
+          }
           const cited = readCodexMemoryCitations(String(raw.message?.content || ''));
           const text = cited.text;
           const proposedPlan = readCodexProposedPlan(text);
@@ -2200,6 +2222,7 @@ export class CodexSessionsProvider implements IProviderSessions {
             provider: PROVIDER,
             kind: 'thinking',
             content: raw.message?.content || '',
+            ...(raw.isStreaming ? { isStreaming: true } : {}),
           })];
         case 'command_execution': {
           const toolUse = createNormalizedMessage({

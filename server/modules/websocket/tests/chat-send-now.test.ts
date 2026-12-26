@@ -7,7 +7,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
-import { abortChatRun, handleChatConnection, runDetachedChatTurn } from '@/modules/websocket/services/chat-websocket.service.js';
+import {
+  abortChatRun,
+  handleChatConnection,
+  queueOrRunDetachedChatTurn,
+  runDetachedChatTurn,
+} from '@/modules/websocket/services/chat-websocket.service.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients } from '@/modules/websocket/services/websocket-state.service.js';
 import type { AnyRecord, ProviderRuntimeWriter } from '@/shared/types.js';
@@ -22,6 +27,8 @@ type GatewayOptions = {
   failWith?: string;
   /** How long an engine needs to start; it cannot be stopped before. */
   startupMs?: number;
+  /** Race the runtime's settlement against the stop acknowledgement. */
+  settleDuringAbort?: 'complete' | 'silent';
 };
 
 async function withGateway(
@@ -34,6 +41,7 @@ async function withGateway(
     frames: AnyRecord[];
     finishes: Array<() => void>;
     startDetached: (content: string) => Promise<unknown>;
+    queueDetached: (content: string) => Promise<{ started: boolean; queued: boolean; error: string | null }>;
     abort: () => Promise<boolean | null>;
   }) => Promise<void>,
 ) {
@@ -65,6 +73,9 @@ async function withGateway(
           const index = calls.length;
           await new Promise<void>((resolve) => {
             stop = () => {
+              if (options.settleDuringAbort === 'complete') {
+                writer.send({ kind: 'complete', provider: 'claude', sessionId: 's1', exitCode: 0, success: true });
+              }
               setTimeout(() => {
                 calls.push(`aborted-close-${index}`);
                 resolve();
@@ -92,6 +103,7 @@ async function withGateway(
           if (options.startupMs && !stop) return false;
           aborts.push(Date.now());
           stop?.();
+          if (options.settleDuringAbort) await delay(50);
           return true;
         },
         hasBackgroundWork: () => Boolean(releaseHeld),
@@ -105,6 +117,7 @@ async function withGateway(
     };
     handleChatConnection(socket as never, { user: { id: 1 } } as never, dependencies);
     const startDetached = (content: string) => runDetachedChatTurn({ sessionId: 's1', userId: 1, content }, dependencies);
+    const queueDetached = (content: string) => queueOrRunDetachedChatTurn({ sessionId: 's1', userId: 1, content }, dependencies);
     const abort = () => abortChatRun('s1', dependencies);
     const send = async (type: string, content?: string) => {
       const listener = socket.listeners('message')[0] as (raw: string) => Promise<void>;
@@ -112,7 +125,7 @@ async function withGateway(
         content === undefined ? { type, sessionId: 's1' } : { type, sessionId: 's1', content, deliveryId: options.deliveryId },
       ));
     };
-    await check({ send, calls, injected, aborts, frames, finishes, startDetached, abort });
+    await check({ send, calls, injected, aborts, frames, finishes, startDetached, queueDetached, abort });
   } finally {
     holding = false;
     releaseHeld?.();
@@ -218,6 +231,21 @@ test('chat.abort cancels the active run and drops any queued follow-ups', async 
     assert.equal(chatRunRegistry.isProcessing('s1'), false);
   });
 });
+
+for (const settleDuringAbort of ['complete', 'silent'] as const) {
+  test(`a runtime settling during stop (${settleDuringAbort}) emits one aborted completion`, async () => {
+    await withGateway({ settleDuringAbort, cleanupDelayMs: 0 }, async ({ send, calls, frames }) => {
+      void send('chat.send', 'turn A');
+      await until(() => calls.length === 1);
+      await send('chat.abort');
+      await until(() => calls.includes('aborted-close-1'));
+      const terminal = frames.filter(frame => frame.kind === 'complete');
+      assert.equal(terminal.length, 1);
+      assert.equal(terminal[0]?.aborted, true);
+      assert.equal(terminal[0]?.success, false);
+    });
+  });
+}
 
 test('empty follow-up while running leaves the current run untouched', async () => {
   await withGateway({ supportLiveInject: true }, async ({ send, calls, injected, frames }) => {
@@ -350,5 +378,33 @@ test('a turn that fails before it replies says why in the chat', async () => {
     assert.deepEqual(live.map((frame) => frame.kind), ['error', 'complete']);
     assert.equal(live[0].content, 'No account is selected.');
     assert.equal(live[1].exitCode, 1);
+  });
+});
+
+test('queueOrRunDetachedChatTurn injects live into an active run when supported without aborting it', async () => {
+  await withGateway({ supportLiveInject: true }, async ({ send, calls, injected, aborts, queueDetached }) => {
+    void send('chat.send', 'primary task');
+    await until(() => calls.length === 1);
+
+    const outcome = await queueDetached('subagent finished with finding X');
+    assert.deepEqual(outcome, { started: false, queued: true, error: null });
+    assert.deepEqual(calls, ['primary task']);
+    assert.deepEqual(injected, ['subagent finished with finding X']);
+    assert.equal(aborts.length, 0);
+  });
+});
+
+test('live injected messages are mirrored to sibling open tabs watching the session', async () => {
+  await withGateway({ supportLiveInject: true }, async ({ send, calls, injected }) => {
+    const siblingFrames: AnyRecord[] = [];
+    const siblingSocket = { readyState: 1, send: (raw: string) => siblingFrames.push(JSON.parse(raw)) };
+    chatRunRegistry.setShownSessions(siblingSocket as never, ['s1']);
+
+    void send('chat.send', 'primary task');
+    await until(() => calls.length === 1);
+
+    await send('chat.send', 'steer live now');
+    assert.deepEqual(injected, ['steer live now']);
+    assert.ok(siblingFrames.some((frame) => frame.kind === 'text' && frame.role === 'user' && frame.content === 'steer live now'));
   });
 });

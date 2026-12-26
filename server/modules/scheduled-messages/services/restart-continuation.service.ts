@@ -1,6 +1,5 @@
-import type Database from 'better-sqlite3';
 
-import { appConfigDb, getConnection, sessionsDb } from '@/modules/database/index.js';
+import { appConfigDb, featureDatabase, keepsRecordsInMemory, sessionsDb } from '@/modules/database/index.js';
 import { providerRuntimeService } from '@/modules/providers/index.js';
 import { secretRequestsService } from '@/modules/secrets/index.js';
 import {
@@ -66,35 +65,12 @@ CREATE TABLE IF NOT EXISTS interrupted_runs (
 CREATE INDEX IF NOT EXISTS idx_interrupted_runs_status ON interrupted_runs(status, updated_at DESC);
 `;
 
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryRuns = new Map<string, InterruptedRunRecord>();
 let memoryConfig: RestartContinuationConfig = { ...DEFAULT_RESTART_CONTINUATION_CONFIG };
 let startupTimer: ReturnType<typeof setTimeout> | null = null;
 let shuttingDown = false;
 
-function shouldUseMemoryOnly(): boolean {
-  const isNodeTest =
-    process.env.NODE_ENV === 'test'
-    || Boolean(process.env.NODE_TEST_CONTEXT)
-    || process.execArgv.includes('--test')
-    || process.argv.includes('--test');
-  return isNodeTest && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('Restart continuation', SCHEMA_SQL);
 
 type InterruptedRunRow = {
   session_id: string;
@@ -288,7 +264,7 @@ export function evaluateRestartContinuationCandidate(
 
 export const restartContinuationService = {
   getConfig(): RestartContinuationConfig {
-    if (shouldUseMemoryOnly()) {
+    if (keepsRecordsInMemory()) {
       return { ...memoryConfig };
     }
     try {
@@ -302,7 +278,7 @@ export const restartContinuationService = {
 
   updateConfig(patch: Record<string, unknown>): RestartContinuationConfig {
     const merged = normalizeConfig({ ...this.getConfig(), ...patch });
-    if (shouldUseMemoryOnly()) {
+    if (keepsRecordsInMemory()) {
       memoryConfig = merged;
       return { ...merged };
     }

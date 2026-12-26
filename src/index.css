@@ -1207,6 +1207,14 @@
     -webkit-text-fill-color: rgb(75 85 99) !important;
   }
   
+  /* Only the empty phone composer is single-line. Drafts still wrap and grow. */
+  [data-slot="prompt-input-textarea"][rows="1"]:placeholder-shown,
+  [data-slot="prompt-input-textarea"][rows="1"]::placeholder {
+    white-space: nowrap;
+    overflow-x: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* Custom class for chat input placeholder */
   .chat-input-placeholder::placeholder {
     color: rgb(156 163 175) !important;
@@ -1890,8 +1898,22 @@ html[data-ui-font-weight="bold"] .prose :where(strong, b, th, h1, h2, h3, h4) {
 }
 
 @container workspace-header (max-width: 1368px) {
-  .workspace-header .workspace-header-label,
-  .workspace-header .workspace-header-menu > span {
+  .workspace-header .workspace-header-label {
+    display: none;
+  }
+}
+
+/* Phone chat: the header floats without a bar of its own, so text used to show between its buttons. It now
+   fades out just below them. A mask, not a background, leaves the wallpaper of a theme in view. */
+.chat-messages-pane-under-header {
+  --header-edge: calc(3rem + env(safe-area-inset-top));
+  -webkit-mask-image: linear-gradient(to bottom, transparent var(--header-edge), #000 calc(var(--header-edge) + 0.75rem));
+  mask-image: linear-gradient(to bottom, transparent var(--header-edge), #000 calc(var(--header-edge) + 0.75rem));
+}
+
+/* Quota windows beside the one that runs out first. */
+@container workspace-header (max-width: 1080px) {
+  .workspace-header .workspace-header-wide {
     display: none;
   }
 }
@@ -1900,4 +1922,26 @@ html[data-ui-font-weight="bold"] .prose :where(strong, b, th, h1, h2, h3, h4) {
   .workspace-header .workspace-header-extra {
     display: none;
   }
+}
+
+.composer-more > :is(div, span) {
+  display: contents;
+}
+
+.composer-more button {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 0.6rem;
+  padding-inline: 0.65rem;
+  border: none;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  background: transparent;
+}
+
+.composer-more button:is(:hover, :focus-visible, [aria-pressed=true]) {
+  background: hsl(var(--accent));
 }

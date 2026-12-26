@@ -312,8 +312,36 @@ export function createFileTreeRouter(
   }, logger));
 
   router.get('/projects/:projectId/files', createRouteHandler(async (request, response) => {
-    response.json(await services.listProjectFiles(readProjectId(request), {
-      respectGitignore: request.query.respectGitignore === 'true',
+    const projectId = readProjectId(request);
+    const respectGitignore = request.query.respectGitignore === 'true';
+    const { directory, match, namesOnly } = request.query;
+    if ((directory !== undefined && (typeof directory !== 'string' || !directory || directory.includes('\0')))
+      || (namesOnly !== undefined && namesOnly !== 'true')
+      || (match !== undefined && (typeof match !== 'string' || !match.trim() || match.includes('\0') || match.length > 1024))
+      || (directory !== undefined && (match !== undefined || namesOnly !== undefined))) {
+      throw new AppError('Invalid file listing options', { statusCode: 400, code: 'INVALID_FILE_TREE_REQUEST' });
+    }
+
+    response.setHeader('Cache-Control', 'private, no-store');
+    if (namesOnly || match !== undefined) {
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      response.once('close', cancel);
+      try {
+        const result = await services.findProjectFiles(projectId, {
+          respectGitignore, query: match ?? '', namesOnly: namesOnly === 'true', signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (result.truncated) response.setHeader('X-File-Tree-Truncated', 'true');
+        response.json(result.nodes);
+      } finally {
+        response.off('close', cancel);
+      }
+      return;
+    }
+
+    response.json(await services.listProjectFiles(projectId, {
+      respectGitignore, ...(directory !== undefined ? { directory } : {}),
     }));
   }, logger));
 

@@ -1,22 +1,22 @@
-import { ListChecks, ChevronDown, ChevronLeft, ChevronRight, Search, SlidersHorizontal, Sparkles, SquarePen } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, SlidersHorizontal, SquarePen } from 'lucide-react';
+import { Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import type { AgentConnectionChoice, AppTab, LLMProvider, Project, ProjectSession } from '@/shared/types';
+import { DotAssistantDrawer } from '@/modules/chatgpt-dots';
+import { OPEN_DOT_ASSISTANT_EVENT, OPEN_HOST_RESOURCES_EVENT, OPEN_WORKSPACE_CENTER_EVENT } from '@/shared/constants';
 import { LLMProviderLogo } from '@/shared/ui';
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 import { cn, formatCompactAccountLabel } from '@/shared/utils';
 import MobileMenuButton from '@/modules/project-workspace/MobileMenuButton';
 import WorkspaceConnectionStatus from '@/modules/project-workspace/WorkspaceConnectionStatus';
-import WorkspacePluginsMenu from '@/modules/project-workspace/WorkspacePluginsMenu';
 import WorkspaceTabs from '@/modules/project-workspace/WorkspaceTabs';
 import WorkspaceTitle from '@/modules/project-workspace/WorkspaceTitle';
-import ProjectPortsAndScriptsPopover from '@/modules/project-workspace/ProjectPortsAndScriptsPopover';
-import HostResourcesPopover from '@/modules/project-workspace/HostResourcesPopover';
+import WorkspaceToolsMenu from '@/modules/project-workspace/WorkspaceToolsMenu';
+import ProjectPortsAndScriptsPanel from '@/modules/project-workspace/ProjectPortsAndScriptsPanel';
+import HostResourcesPanel from '@/modules/project-workspace/HostResourcesPanel';
 
-const WorkspaceCenter = lazy(() => import('@/modules/project-workspace/WorkspaceCenter'));
-const DotAssistantDrawer = lazy(async () => ({
-  default: (await import('@/modules/chatgpt-dots')).DotAssistantDrawer,
-}));
+const WorkspaceCenter = lazyPanel(() => import('@/modules/project-workspace/WorkspaceCenter'));
 
 type WorkspaceHeaderProps = {
   onNotifications?: () => void;
@@ -40,8 +40,10 @@ type WorkspaceHeaderProps = {
   onStartNewSession?: () => void;
   onOpenPlugins?: () => void;
   onOpenContentSearch?: () => void;
-  /** Desktop only: receives the header element the chat's account switcher portals into. */
+  /** Desktop only: receives the header element the chat's account switcher and quota portal into. */
   onDesktopAccountSlotChange?: (element: HTMLDivElement | null) => void;
+  /** Desktop only: receives the header element beside the title that the chat's export button portals into. */
+  onExportSlotChange?: (element: HTMLDivElement | null) => void;
   /** Persists a new title for a session; resolves false when the backend refuses it. */
   onRenameSession: (sessionId: string, summary: string) => Promise<boolean>;
 };
@@ -67,37 +69,37 @@ export default function WorkspaceHeader({
   onOpenContentSearch,
   onNotifications,
   onDesktopAccountSlotChange,
+  onExportSlotChange,
   onRenameSession,
 }: WorkspaceHeaderProps) {
   const { t } = useTranslation();
   // The center only loads on demand, including on mobile.
-  const [center, setCenter] = useState(false);
+  const [centerOpen, setCenterOpen] = useState(false);
   const [dotOpen, setDotOpen] = useState(false);
+  // Panels opened from the tools menu, which hang below its button.
+  const [hostResourcesOpen, setHostResourcesOpen] = useState(false);
+  const [portsOpen, setPortsOpen] = useState(false);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const closeHostResources = useCallback(() => setHostResourcesOpen(false), []);
+  const closePorts = useCallback(() => setPortsOpen(false), []);
 
+  // The phone's workspace sheet and the sidebar's pressure warning open these from outside the header.
   useEffect(() => {
-    const handleOpenDot = () => setDotOpen(true);
-    window.addEventListener('mintcli:open-dot-assistant', handleOpenDot);
-    return () => window.removeEventListener('mintcli:open-dot-assistant', handleOpenDot);
+    const openCenter = () => setCenterOpen(true);
+    const openDot = () => setDotOpen(true);
+    const openHostResources = () => setHostResourcesOpen(true);
+    window.addEventListener(OPEN_WORKSPACE_CENTER_EVENT, openCenter);
+    window.addEventListener(OPEN_DOT_ASSISTANT_EVENT, openDot);
+    window.addEventListener(OPEN_HOST_RESOURCES_EVENT, openHostResources);
+    return () => {
+      window.removeEventListener(OPEN_WORKSPACE_CENTER_EVENT, openCenter);
+      window.removeEventListener(OPEN_DOT_ASSISTANT_EVENT, openDot);
+      window.removeEventListener(OPEN_HOST_RESOURCES_EVENT, openHostResources);
+    };
   }, []);
 
-  const dotButton = (
+  const openPanels = (
     <>
-      <button
-        type="button"
-        aria-label="打开 Dot 控制助手"
-        title="Dot（GPT 项目控制助手）"
-        onClick={() => setDotOpen((prev) => !prev)}
-        className={cn(
-          'flex shrink-0 items-center justify-center rounded-full border transition-all active:scale-95',
-          isMobile
-            ? 'h-9 w-9 border-emerald-500/40 bg-emerald-500/10 text-emerald-600 shadow-sm backdrop-blur-md hover:bg-emerald-500/20 dark:text-emerald-300'
-            : 'h-8 gap-1.5 border-emerald-500/40 bg-emerald-500/10 px-2.5 text-xs font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300',
-          dotOpen && 'ring-2 ring-emerald-500/40',
-        )}
-      >
-        <Sparkles className={isMobile ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
-        {!isMobile && <span className="workspace-header-extra">Dot</span>}
-      </button>
       {dotOpen && (
         <Suspense fallback={null}>
           <DotAssistantDrawer
@@ -109,19 +111,17 @@ export default function WorkspaceHeader({
           />
         </Suspense>
       )}
+      {centerOpen && (
+        <Suspense fallback={<span role="status">…</span>}>
+          <WorkspaceCenter key={selectedProject.projectId} project={selectedProject} session={selectedSession}
+            onClose={() => setCenterOpen(false)} chat={() => setActiveTab('chat')} notifications={onNotifications} />
+        </Suspense>
+      )}
+      {hostResourcesOpen && (
+        <HostResourcesPanel project={selectedProject} onClose={closeHostResources} anchorRef={toolsRef} />
+      )}
     </>
   );
-
-  const centerButton = <>
-    <button type="button" aria-label="任务中心" title="任务中心" onClick={() => setCenter(true)}
-      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border bg-background/90 hover:bg-accent">
-      <ListChecks size={17} />
-    </button>
-    {center && <Suspense fallback={<span role="status">…</span>}>
-      <WorkspaceCenter key={selectedProject.projectId} project={selectedProject} session={selectedSession}
-        close={() => setCenter(false)} chat={() => setActiveTab('chat')} notifications={onNotifications} />
-    </Suspense>}
-  </>;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
@@ -214,7 +214,7 @@ export default function WorkspaceHeader({
               aria-label="切换账号与查看额度"
               title={activeAccount ? `${activeAccount.name}${activeAccount.email && activeAccount.email !== activeAccount.name ? ` · ${activeAccount.email}` : ''}` : '账号与额度'}
               className={cn(
-                'pointer-events-auto flex h-9 min-w-0 max-w-[calc(100%-10rem)] items-center gap-1.5 rounded-full border px-3 shadow-sm backdrop-blur-md transition-all active:scale-[0.98]',
+                'pointer-events-auto flex h-9 min-w-0 max-w-[calc(100%-8rem)] items-center gap-1.5 rounded-full border px-3 shadow-sm backdrop-blur-md transition-all active:scale-[0.98]',
                 mobileAccountOpen
                   ? 'border-primary/40 bg-primary/10 text-primary'
                   : 'border-border/50 bg-background/80 text-foreground hover:bg-accent/60',
@@ -253,7 +253,7 @@ export default function WorkspaceHeader({
                 }
               }}
               className={cn(
-                'pointer-events-auto flex h-9 min-w-0 max-w-[calc(100%-10rem)] items-center gap-1.5 rounded-full border border-border/50 bg-background/80 px-3 shadow-sm backdrop-blur-md transition-all',
+                'pointer-events-auto flex h-9 min-w-0 max-w-[calc(100%-8rem)] items-center gap-1.5 rounded-full border border-border/50 bg-background/80 px-3 shadow-sm backdrop-blur-md transition-all',
                 onOpenMobileControls && 'cursor-pointer active:scale-[0.98] hover:bg-accent/60',
               )}
             >
@@ -277,10 +277,8 @@ export default function WorkspaceHeader({
             </div>
           )}
 
-          {/* Right: Dot + Center + New Chat + Workspace & Tools Menu trigger */}
+          {/* Right: New Chat + Workspace & Tools Menu trigger. The sheet behind it also opens the task center and Dot. */}
           <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
-            {dotButton}
-            {centerButton}
             {onStartNewSession && (
               <button
                 type="button"
@@ -315,6 +313,7 @@ export default function WorkspaceHeader({
             )}
           </div>
         </div>
+        {openPanels}
       </header>
     );
   }
@@ -322,9 +321,8 @@ export default function WorkspaceHeader({
   return (
     <header className="workspace-header pwa-header-safe relative z-30 flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
       <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-        {/* The tabs take the width they need; the title and account share the rest. */}
-        <div className={cn('flex min-w-0 items-center gap-2 sm:min-w-[16rem] sm:flex-[1_1_0%]', onDesktopAccountSlotChange && activeTab === 'chat' ? 'sm:max-w-[40rem]' : 'sm:max-w-[24rem]')}>
-          {isMobile && <MobileMenuButton onMenuClick={onMenuClick} />}
+        {/* The tabs take the width they need; the title, account and quota share the rest. */}
+        <div className="flex min-w-0 items-center gap-2 sm:min-w-[16rem] sm:flex-[1_1_0%]">
           <WorkspaceTitle
             activeTab={activeTab}
             selectedProject={selectedProject}
@@ -332,12 +330,13 @@ export default function WorkspaceHeader({
             shouldShowTasksTab={shouldShowTasksTab}
             onRenameSession={onRenameSession}
           />
+          {onExportSlotChange && (
+            <div ref={onExportSlotChange} className={cn('shrink-0 empty:hidden', activeTab === 'chat' ? 'flex' : 'hidden')} />
+          )}
           <WorkspaceConnectionStatus />
-          {centerButton}
-          {dotButton}
-          {/* The account switcher only matters beside the conversation, so the slot hides on other tabs. */}
+          {/* Account and quota only matter beside the conversation, so the slot hides on other tabs. */}
           {onDesktopAccountSlotChange && (
-            <div ref={onDesktopAccountSlotChange} className={cn('min-w-0 shrink-[2] items-center', activeTab === 'chat' ? 'flex' : 'hidden')} />
+            <div ref={onDesktopAccountSlotChange} className={cn('min-w-0 shrink-[2] items-center gap-0.5', activeTab === 'chat' ? 'flex' : 'hidden')} />
           )}
         </div>
 
@@ -387,24 +386,22 @@ export default function WorkspaceHeader({
             )}
           </div>
 
-          {onOpenContentSearch && (
-            <button
-              type="button"
-              onClick={onOpenContentSearch}
-              title="全项目代码全文搜索 (Ctrl/Cmd+Shift+F)"
-              aria-label="全项目代码全文搜索"
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-background/90 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:inline-flex"
-            >
-              <Search className="h-3.5 w-3.5" />
-            </button>
-          )}
-          <HostResourcesPopover project={selectedProject} />
-          <ProjectPortsAndScriptsPopover project={selectedProject} />
-          {onOpenPlugins && (
-            <WorkspacePluginsMenu activeTab={activeTab} setActiveTab={setActiveTab} onOpenPlugins={onOpenPlugins} />
-          )}
+          <ProjectPortsAndScriptsPanel project={selectedProject} isOpen={portsOpen} onClose={closePorts} anchorRef={toolsRef} />
+          <div ref={toolsRef} className="flex shrink-0">
+            <WorkspaceToolsMenu
+              activeTab={activeTab}
+              setActiveTab={setActiveTab}
+              onOpenCenter={() => setCenterOpen(true)}
+              onOpenDotAssistant={() => setDotOpen(true)}
+              onOpenContentSearch={onOpenContentSearch}
+              onOpenHostResources={() => setHostResourcesOpen(true)}
+              onOpenPortsAndScripts={() => setPortsOpen(true)}
+              onOpenPlugins={onOpenPlugins}
+            />
+          </div>
         </div>
       </div>
+      {openPanels}
     </header>
   );
 }

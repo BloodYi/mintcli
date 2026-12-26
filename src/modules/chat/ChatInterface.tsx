@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownIcon } from 'lucide-react';
@@ -42,6 +43,7 @@ import ChatMessagesPane from '@/modules/chat/transcript/ChatMessagesPane';
 import ChatComposer from '@/modules/chat/composer/ChatComposer';
 import SideChatDrawer from '@/modules/chat/side-chat/SideChatDrawer';
 import { useSideChat } from '@/modules/chat/side-chat/useSideChat';
+import { useStopTurnOnEscape } from '@/modules/chat/hooks/useStopTurnOnEscape';
 import DelegatedSubagentsDrawer from '@/modules/chat/orchestrator/DelegatedSubagentsDrawer';
 import ParentSessionBanner from '@/modules/chat/orchestrator/ParentSessionBanner';
 import ChildApprovalsBanner from '@/modules/chat/orchestrator/ChildApprovalsBanner';
@@ -65,7 +67,8 @@ type ChatInterfaceProps = {
   /** Desktop only: true while the docked code editor sidebar narrows the chat column. */
   isEditorDocked?: boolean;
   mobileToolsSlot?: HTMLElement | null;
-  mobileExportSlot?: HTMLElement | null;
+  /** Element outside the transcript that takes the export button. */
+  exportSlot?: HTMLElement | null;
   onCloseMobileAccount?: () => void;
   onCloseMobileControls?: () => void;
   onActiveConnectionChange?: (choice: AgentConnectionChoice | null) => void;
@@ -91,6 +94,8 @@ type ChatInterfaceProps = {
   onTaskClick?: (...args: unknown[]) => void;
   onShowAllTasks?: (() => void) | null;
   onOpenBrowserTab?: () => void;
+  /** Names and switches the project on the new-chat page. Pass a constant element: a new one re-renders the chat. */
+  projectPicker?: ReactNode;
 };
 
 /**
@@ -105,7 +110,7 @@ function ChatInterface({
   desktopAccountSlot = null,
   isEditorDocked = false,
   mobileToolsSlot = null,
-  mobileExportSlot = null,
+  exportSlot = null,
   onCloseMobileAccount,
   onCloseMobileControls,
   onActiveConnectionChange,
@@ -128,6 +133,7 @@ function ChatInterface({
   newSessionTrigger,
   onShowAllTasks,
   onOpenBrowserTab,
+  projectPicker,
 }: ChatInterfaceProps) {
   const { tasksEnabled, isTaskMasterInstalled } = useTasksSettings();
   const { subscribe } = useWebSocket();
@@ -255,7 +261,7 @@ function ChatInterface({
         onSessionEstablished?.(sessionId, { provider: next, project: selectedProject, summary: selectedSession?.summary });
       }
     }
-  }, [currentSessionId, onSessionEstablished, provider, selectedProject, selectedSession, setProvider]);
+  }, [currentSessionId, onSessionEstablished, provider, selectedProject, selectedSession?.id, selectedSession?.summary, setProvider]);
 
   const supportsFastMode = provider === 'codex' && !usingApiConnection;
   const { fastMode, selectFastMode, fastModePending, fastModeError } = useCodexFastMode(
@@ -429,25 +435,8 @@ function ChatInterface({
     ? recallTarget
     : null;
 
-  useEffect(() => {
-    if (!canAbortSession || activeRecallTarget) {
-      return;
-    }
-
-    const handleGlobalEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented) {
-        return;
-      }
-
-      event.preventDefault();
-      handleAbortSession();
-    };
-
-    document.addEventListener('keydown', handleGlobalEscape, { capture: true });
-    return () => {
-      document.removeEventListener('keydown', handleGlobalEscape, { capture: true });
-    };
-  }, [activeRecallTarget, canAbortSession, handleAbortSession]);
+  // Only for the visible chat: in the terminal or a file, Escape belongs to what is open there.
+  useStopTurnOnEscape(isActive && canAbortSession && !activeRecallTarget, handleAbortSession);
 
 
   const handleRequestRecallMessage = useCallback((message: ChatMessage) => {
@@ -744,7 +733,6 @@ function ChatInterface({
                 mobileSlot={mobileAccountSlot}
                 onOpenManager={onCloseMobileAccount}
                 compactFloatingQuota={sideChat.isOpen || isSubagentsDrawerOpen || isEditorDocked}
-                reserveFloatingQuotaRight={chatMessages.length > 0}
               />
               <ChatBrowserContext.Provider value={chatBrowserContextValue}>
               <DelegatedTasksContext.Provider value={delegatedTasksContextValue}>
@@ -752,7 +740,7 @@ function ChatInterface({
                 <TranscriptSessionContext.Provider value={transcriptSessionValue}>
                   <ChatMessagesPane
               isMobile={isMobile}
-              mobileExportSlot={mobileExportSlot}
+              exportSlot={exportSlot}
               scrollContainerRef={scrollContainerRef}
               // Not redundant with the `scroll` listener. The first page is bounded,
               // tool results fold into their calls, and the "load earlier" link is
@@ -784,6 +772,7 @@ function ChatInterface({
               isTaskMasterInstalled={isTaskMasterInstalled}
               onShowAllTasks={onShowAllTasks}
               setInput={setInput}
+              projectPicker={projectPicker}
               isLoadingMoreMessages={isLoadingMoreMessages}
               hasMoreMessages={hasMoreMessages}
               totalMessages={totalMessages}

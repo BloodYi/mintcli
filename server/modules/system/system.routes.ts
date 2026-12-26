@@ -17,9 +17,11 @@ export function createSystemRouter(
     }
   });
 
-  router.get('/host-resources', (_request, response, next) => {
+  router.get('/host-resources', (request, response, next) => {
     try {
-      response.json({ success: true, data: hostResourcesService.getSnapshot() });
+      const includeProcesses = request.query.summary !== 'true';
+      response.setHeader('Cache-Control', 'private, no-store');
+      response.json({ success: true, data: hostResourcesService.getSnapshot({ includeProcesses }) });
     } catch (error) {
       next(error);
     }

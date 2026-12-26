@@ -9,11 +9,24 @@ const toMessageKeyPart = (value: unknown): string | null => {
   return normalized.length > 0 ? normalized : null;
 };
 
+/** The id a row was first shown under, by the id it has now. */
+const firstShownIds = new Map<string, string>();
+
+/**
+ * Called by the session store when a finished row takes the place of the one
+ * that was being written. A row whose key changes is built anew: the text looks
+ * the same, but it flickers, a selection in it is lost, and a thinking block
+ * closes under the reader.
+ */
+export const keepMessageKey = (id: string, replacedId: string): void => {
+  firstShownIds.set(id, firstShownIds.get(replacedId) ?? replacedId);
+};
+
 export const getIntrinsicMessageKey = (message: ChatMessage): string | null => {
   const candidates = [
     message.id,
     message.messageId,
-    message.modelSourceId,
+    message.modelSourceId && (firstShownIds.get(message.modelSourceId) ?? message.modelSourceId),
     message.toolId,
     message.toolCallId,
     message.blobId,

@@ -655,3 +655,49 @@ test('Codex history rows keep their ids while the transcript grows', { concurren
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
+
+test('Codex live text retains the item id across revisions even when a message role is present', () => {
+  const provider = new CodexSessionsProvider();
+  const item = { type: 'item', itemType: 'agent_message', itemId: 'turn-1:reply-1' };
+  const revisions = ['First', 'First draft'].map(content => provider.normalizeMessage({
+    ...item, message: { role: 'assistant', content },
+  }, 'session-1'));
+  assert.deepEqual(revisions.map(rows => rows.map(({ id, kind, content }) => [id, kind, content])), [
+    [['turn-1:reply-1', 'text', 'First']],
+    [['turn-1:reply-1', 'text', 'First draft']],
+  ]);
+});
+
+test('Codex live reasoning uses its own row and the following reply stays a separate item', () => {
+  const provider = new CodexSessionsProvider();
+  const [status] = provider.normalizeMessage({
+    type: 'item', itemType: 'reasoning', itemId: 'turn-1:status',
+    message: { role: 'assistant', content: 'Processing', isReasoning: true },
+  }, 'session-1');
+  const [reply] = provider.normalizeMessage({
+    type: 'item', itemType: 'agent_message', itemId: 'turn-1:answer',
+    message: { role: 'assistant', content: 'Done' },
+  }, 'session-1');
+  assert.equal(status.kind, 'thinking');
+  assert.equal(status.id, 'turn-1:status');
+  assert.equal(reply.kind, 'text');
+  assert.equal(reply.id, 'turn-1:answer');
+});
+
+test('Codex live plan messages become plan cards and persisted text still uses its history id', () => {
+  const provider = new CodexSessionsProvider();
+  const [plan] = provider.normalizeMessage({
+    type: 'item', itemType: 'agent_message', itemId: 'turn-1:plan',
+    message: { role: 'assistant', content: '<proposed_plan>\n# Prepare release\n</proposed_plan>' },
+  }, 'session-1');
+  assert.equal(plan.kind, 'tool_use');
+  assert.equal(plan.toolName, 'ExitPlanMode');
+  assert.equal(plan.toolId, 'turn-1:plan');
+  assert.deepEqual(plan.toolInput, { plan: '# Prepare release' });
+  const [saved] = provider.normalizeMessage({
+    uuid: 'saved-1', message: { role: 'assistant', content: [{ type: 'text', text: 'Saved reply' }] },
+  }, 'session-1');
+  assert.equal(saved.id, 'saved-1');
+  assert.equal(saved.kind, 'text');
+  assert.equal(saved.content, 'Saved reply');
+});

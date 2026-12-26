@@ -145,6 +145,7 @@
     "loading": "Cargando…"
   },
   "input": {
+    "mobilePlaceholder": "Escribe un mensaje…",
     "placeholder": "Escribe / para comandos, @ para archivos, o pregúntale lo que quieras a {{provider}}...",
     "placeholderDefault": "Escribe tu mensaje...",
     "disabled": "Entrada deshabilitada",
@@ -173,6 +174,15 @@
     }
   },
   "composer": {
+    "more": "Más",
+    "sideChat": "Chat lateral",
+    "subagents": "Subagentes",
+    "parallel": "Ejecutar modelos en paralelo",
+    "stash": "Guardar borrador",
+    "stack": "Pila de borradores",
+    "copyLink": "Copiar enlace al mensaje",
+    "companion": "Compañero de escritorio",
+    "usageCost": "Uso y coste",
     "reasoning": "Razonamiento",
     "model": "Modelo",
     "effortDefault": "Por defecto",

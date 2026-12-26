@@ -1,6 +1,9 @@
-export { default as ChatgptDotsSection } from '@/modules/chatgpt-dots/ChatgptDotsSection';
-export { default as DotAssistantDrawer } from '@/modules/chatgpt-dots/DotAssistantDrawer';
-export { default as OAuthAuthorizePage } from '@/modules/chatgpt-dots/OAuthAuthorizePage';
+import { lazyPanel } from '@/shared/ui/lazyPanel';
+
+// Most page loads never show these, so their code is fetched when they first render.
+export const ChatgptDotsSection = lazyPanel(() => import('@/modules/chatgpt-dots/ChatgptDotsSection'));
+export const DotAssistantDrawer = lazyPanel(() => import('@/modules/chatgpt-dots/DotAssistantDrawer'));
+export const OAuthAuthorizePage = lazyPanel(() => import('@/modules/chatgpt-dots/OAuthAuthorizePage'));
 export { detectWebMcpContext, registerMintcliWebMcp } from '@/modules/chatgpt-dots/registerMintcliWebMcp';
 export type {
   DotAssistantConfig,

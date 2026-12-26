@@ -118,6 +118,7 @@
     "technicalDetails": "Teknik ayrıntılar"
   },
   "input": {
+    "mobilePlaceholder": "Mesaj yazın…",
     "placeholder": "Komutlar için /, dosyalar için @ yaz ya da {{provider}}'a her şeyi sor...",
     "placeholderDefault": "Mesajını yaz...",
     "disabled": "Girdi devre dışı",
@@ -142,6 +143,7 @@
   "providerSelection": {
     "title": "AI Asistanını Seç",
     "description": "Yeni bir konuşma başlatmak için bir sağlayıcı seç",
+    "clickToChange": "Modeli değiştirmek için tıkla",
     "selectModel": "Model Seç",
     "providerInfo": {
       "anthropic": "Anthropic tarafından",
@@ -247,6 +249,15 @@
     "answeredBy": "{{model}} tarafından yanıtlandı"
   },
   "composer": {
+    "more": "Diğer",
+    "sideChat": "Yan sohbet",
+    "subagents": "Alt ajanlar",
+    "parallel": "Modelleri paralel çalıştır",
+    "stash": "Taslağı kaydet",
+    "stack": "Taslak yığını",
+    "copyLink": "İstem bağlantısını kopyala",
+    "companion": "Masa arkadaşı",
+    "usageCost": "Kullanım ve maliyet",
     "permissionHeading": "{{provider}} eylemleri nasıl onaylansın?",
     "permissionCycleHint": "Modu değiştirmek için giriş alanında Tab tuşuna bas",
     "permissionTriggerLabel": "{{mode}}: {{heading}}",

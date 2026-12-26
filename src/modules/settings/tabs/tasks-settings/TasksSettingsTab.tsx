@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useTasksSettings } from '@/modules/task-master';
@@ -13,13 +14,18 @@ export default function TasksSettingsTab() {
     tasksEnabled,
     setTasksEnabled,
     isTaskMasterInstalled,
-    isCheckingInstallation,
+    checkInstallation,
   } = useTasksSettings();
+
+  // This is where someone looks right after installing TaskMaster, so an earlier answer is not enough.
+  useEffect(() => {
+    void checkInstallation();
+  }, [checkInstallation]);
 
   return (
     <div className="space-y-8">
       <SettingsSection title={t('mainTabs.tasks')}>
-        {isCheckingInstallation ? (
+        {isTaskMasterInstalled === null ? (
           <SettingsCard className="p-4">
             <div className="flex items-center gap-3">
               <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />

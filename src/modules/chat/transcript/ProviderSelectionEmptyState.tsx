@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { Suspense, useCallback, useMemo, useState } from "react";
 import { ChevronDown, Plus } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
 
@@ -72,6 +72,8 @@ type ProviderSelectionEmptyStateProps = {
   isTaskMasterInstalled: boolean | null;
   onShowAllTasks?: (() => void) | null;
   setInput: React.Dispatch<React.SetStateAction<string>>;
+  /** Names and switches the project the new chat runs in; supplied by project-workspace. */
+  projectPicker?: React.ReactNode;
 };
 
 function getModelConfig(
@@ -113,6 +115,7 @@ export default function ProviderSelectionEmptyState({
   isTaskMasterInstalled,
   onShowAllTasks,
   setInput,
+  projectPicker,
 }: ProviderSelectionEmptyStateProps) {
   const { t } = useTranslation("chat");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -210,6 +213,18 @@ export default function ProviderSelectionEmptyState({
     setPickerOpen(true);
   };
 
+  // Has its own boundary: its code loads late, and the chat around it must not wait for that.
+  const nextTaskBanner = tasksEnabled && isTaskMasterInstalled && (
+    <div className="mt-5">
+      <Suspense fallback={null}>
+        <NextTaskBanner
+          onStartTask={() => setInput(nextTaskPrompt)}
+          onShowAllTasks={onShowAllTasks}
+        />
+      </Suspense>
+    </div>
+  );
+
   if (!selectedSession && !currentSessionId) {
     return (
       <div
@@ -227,9 +242,11 @@ export default function ProviderSelectionEmptyState({
             <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-xl">
               {getProviderDisplayName(provider)} · 新聊天
             </h2>
-            <p className="mt-1.5 text-[13px] text-muted-foreground">
-              {t("providerSelection.description")}
-            </p>
+            <div className="mt-1.5 flex justify-center">
+              {projectPicker ?? (
+                <p className="text-[13px] text-muted-foreground">{t("providerSelection.description")}</p>
+              )}
+            </div>
           </div>
 
           <Dialog open={dialogOpen} onOpenChange={setPickerOpen}>
@@ -354,27 +371,6 @@ export default function ProviderSelectionEmptyState({
             </DialogContent>
           </Dialog>
 
-          <p className="mt-4 text-center text-xs text-muted-foreground/75 sm:text-sm">
-            {
-              {
-                antigravity: "已准备好使用 agy，可在控制菜单中切换账号与额度。",
-                claude: t("providerSelection.readyPrompt.claude", {
-                  model: providerModels.claude,
-                }),
-                cursor: t("providerSelection.readyPrompt.cursor", {
-                  model: providerModels.cursor,
-                }),
-                codex: t("providerSelection.readyPrompt.codex", {
-                  model: providerModels.codex,
-                }),
-                opencode: t("providerSelection.readyPrompt.opencode", {
-                  model: providerModels.opencode,
-                  defaultValue: "Ready with OpenCode {{model}}",
-                }),
-              }[provider]
-            }
-          </p>
-
           <p className="mt-3 hidden items-center justify-center gap-1.5 text-center text-xs text-muted-foreground/60 sm:flex">
             <Trans
               ns="chat"
@@ -388,14 +384,7 @@ export default function ProviderSelectionEmptyState({
             />
           </p>
 
-          {provider && tasksEnabled && isTaskMasterInstalled && (
-            <div className="mt-5">
-              <NextTaskBanner
-                onStartTask={() => setInput(nextTaskPrompt)}
-                onShowAllTasks={onShowAllTasks}
-              />
-            </div>
-          )}
+          {provider && nextTaskBanner}
         </div>
       </div>
     );
@@ -412,14 +401,7 @@ export default function ProviderSelectionEmptyState({
             {t("session.continue.description")}
           </p>
 
-          {tasksEnabled && isTaskMasterInstalled && (
-            <div className="mt-5">
-              <NextTaskBanner
-                onStartTask={() => setInput(nextTaskPrompt)}
-                onShowAllTasks={onShowAllTasks}
-              />
-            </div>
-          )}
+          {nextTaskBanner}
         </div>
       </div>
     );

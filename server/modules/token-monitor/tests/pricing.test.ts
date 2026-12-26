@@ -223,7 +223,7 @@ test('pricing reads surcharge tiers, aliases and DeepSeek prices from the catalo
   const directory = await mkdtemp(path.join(os.tmpdir(), 'monitor-tiers-'));
   try {
     const bundledPath = path.join(directory, 'bundled.json');
-    await writeFile(bundledPath, JSON.stringify({ version: 2, ...prices }));
+    await writeFile(bundledPath, JSON.stringify({ version: 3, ...prices }));
     const tier = await createPricingService({ cachePath: path.join(directory, 'none.json'), bundledPath, refresh: false }).billingTiers();
     assert.equal(tier('gpt-9', 272_000), null);
     assert.equal(tier('gpt-9', 272_001), 'long');
@@ -231,6 +231,54 @@ test('pricing reads surcharge tiers, aliases and DeepSeek prices from the catalo
     assert.equal(tier('gpt-9', 10, 'default'), null);
     assert.equal(tier('claude-opus-9', 10, 'fast'), 'fast');
     assert.equal(tier('missing', 999_999, 'priority'), null);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('pricing includes first-party xAI Grok models and Cursor Grok display/effort variants', async () => {
+  const entries = filterLiteLlmCatalog({
+    'xai/grok-4.7': {
+      litellm_provider: 'xai', mode: 'chat',
+      input_cost_per_token: 2e-6, output_cost_per_token: 6e-6, cache_read_input_token_cost: 5e-7,
+      input_cost_per_token_above_200k_tokens: 4e-6, output_cost_per_token_above_200k_tokens: 1.2e-5,
+      cache_read_input_token_cost_above_200k_tokens: 1e-6,
+    },
+    'xai/grok-4.6': { litellm_provider: 'xai', mode: 'chat', input_cost_per_token: 2e-6, output_cost_per_token: 6e-6, cache_read_input_token_cost: 5e-7 },
+    'xai/grok-4.5': { litellm_provider: 'xai', mode: 'chat', input_cost_per_token: 2e-6, output_cost_per_token: 6e-6, cache_read_input_token_cost: 3e-7 },
+    'xai/grok-latest': { alias_of: 'xai/grok-4.7' },
+    'xai/grok-imagine-image': { litellm_provider: 'xai', mode: 'image_generation', input_cost_per_token: 1, output_cost_per_token: 1 },
+    'azure_ai/grok-4.7': { litellm_provider: 'azure_ai', mode: 'chat', input_cost_per_token: 9, output_cost_per_token: 9 },
+  });
+  assert.deepEqual(Object.keys(entries).sort(), ['xai/grok-4.5', 'xai/grok-4.6', 'xai/grok-4.7', 'xai/grok-latest']);
+
+  const prices = { fetchedAt: 1, source: 'test', entries };
+  assert.equal(resolveModelPrice(prices, 'grok-4.7')?.match, 'exact');
+  assert.equal(resolveModelPrice(prices, 'xai/grok-4.7')?.matchedKey, 'xai/grok-4.7');
+  assert.equal(resolveModelPrice(prices, 'x-ai/grok-4.7')?.matchedKey, 'xai/grok-4.7');
+  assert.equal(resolveModelPrice(prices, 'grok-4.7-xhigh')?.matchedKey, 'xai/grok-4.7');
+  assert.equal(resolveModelPrice(prices, 'grok-4.7-xhigh')?.match, 'normalized');
+  assert.equal(resolveModelPrice(prices, 'grok-4.7-high-fast')?.matchedKey, 'xai/grok-4.7');
+  assert.equal(resolveModelPrice(prices, 'Grok 4.7 256K Extra High')?.matchedKey, 'xai/grok-4.7');
+  assert.equal(resolveModelPrice(prices, 'Grok 4.7 High Fast\u200b\u200b')?.matchedKey, 'xai/grok-4.7');
+  assert.equal(resolveModelPrice(prices, 'cursor-grok-4.6-high')?.matchedKey, 'xai/grok-4.6');
+  assert.equal(resolveModelPrice(prices, 'cursor-grok-4.5-high-fast')?.matchedKey, 'xai/grok-4.5');
+  assert.equal(resolveModelPrice(prices, 'grok-4.8'), null);
+
+  const grok47 = resolveModelPrice(prices, 'grok-4.7-xhigh')!;
+  assert.equal(grok47.longContextAbove, 200_000);
+  assert.equal(grok47.tiers?.long.input, 4e-6);
+  assert.equal(grok47.tiers?.long.output, 1.2e-5);
+  assert.equal(grok47.tiers?.long.cacheRead, 1e-6);
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'monitor-grok-tiers-'));
+  try {
+    const bundledPath = path.join(directory, 'bundled.json');
+    await writeFile(bundledPath, JSON.stringify({ version: 3, ...prices }));
+    const tier = await createPricingService({ cachePath: path.join(directory, 'none.json'), bundledPath, refresh: false }).billingTiers();
+    assert.equal(tier('grok-4.7-xhigh', 200_000), null);
+    assert.equal(tier('grok-4.7-xhigh', 200_001), 'long');
+    assert.equal(tier('Grok 4.7 256K Extra High', 220_000), 'long');
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

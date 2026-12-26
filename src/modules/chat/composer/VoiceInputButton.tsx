@@ -40,7 +40,7 @@ export default function VoiceInputButton({ state, onToggle, errorMsg }: Props) {
           onToggle();
         }}
       >
-        {icon}
+        {icon}{state === 'recording' ? t('voice.stopRecording') : t('voice.input')}
       </PromptInputButton>
     </span>
   );

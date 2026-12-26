@@ -8,6 +8,7 @@ import AutomationRecoveryAndWebhooksSection from '@/modules/settings/tabs/api-se
 import OrchestratorSettingsSection from '@/modules/settings/tabs/api-settings/sections/OrchestratorSettingsSection';
 import AcpAndExternalMcpSection from '@/modules/settings/tabs/api-settings/sections/AcpAndExternalMcpSection';
 import NewApiKeyAlert from '@/modules/settings/tabs/api-settings/sections/NewApiKeyAlert';
+import { OverageBalancesPanel } from '@/modules/agent-connections';
 
 /** Rendered by Settings for the "api" tab, managing mintcli API keys and GitHub credentials. */
 export default function CredentialsSettingsTab() {
@@ -97,6 +98,8 @@ export default function CredentialsSettingsTab() {
       <AutomationRecoveryAndWebhooksSection />
 
       <OrchestratorSettingsSection />
+
+      <OverageBalancesPanel />
 
       <AcpAndExternalMcpSection />
 

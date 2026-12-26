@@ -11,6 +11,7 @@ import { getConnection, monitorSupplementDb } from '@/modules/database/index.js'
 import type { AnyRecord as Row, MonitorTokens } from '@/shared/index.js';
 
 import { getAgyStoragePaths } from './antigravity-monitor.service.js';
+import { getCursorCaptureDirectory, readCursorCaptureFileUsage } from './cursor-monitor.service.js';
 import { addBilledTokens, emptyMonitorTokens, promptTokens, UNATTRIBUTED_MODEL } from './model-usage.service.js';
 import type { BillingTierResolver } from './model-usage.service.js';
 import { readSessionHistory } from './session-history.service.js';
@@ -321,6 +322,30 @@ async function scanClaude(stamps: Map<string, string>, booked: Set<string>, now:
     } catch { /* An unreadable transcript is retried next time. */ }
   }
 }
+
+async function scanCursor(stamps: Map<string, string>, booked: Set<string>, now: number, billingTier?: BillingTierResolver) {
+  const captureDir = getCursorCaptureDirectory();
+  for (const name of await readdir(captureDir).catch(() => [] as string[])) {
+    if (!name.endsWith('.jsonl')) continue;
+    let id: string;
+    try { id = decodeURIComponent(name.slice(0, -'.jsonl'.length)); } catch { continue; }
+    if (!id) continue;
+    const file = path.join(captureDir, name);
+    const identity = monitorSupplementDb.hashIdentity('cursor', id);
+    const current = await fileStamp(file);
+    if (!current || booked.has(identity) || current.stamp === stamps.get(identity) || now - current.changedAt < SETTLE_MS) continue;
+    try {
+      const turns = await readCursorCaptureFileUsage(file);
+      const models: ModelTokens = new Map();
+      for (const turn of turns) {
+        const model = turn.model || turn.requestedModel || UNATTRIBUTED_MODEL;
+        addRequest(models, model, turn.tokens, billingTier, turn.serviceTier);
+      }
+      monitorSupplementDb.save({ identity_hash: identity, source: 'cursor-unlisted',
+        owner_hash: null, stamp: current.stamp, items: 1, usage: usageRows(models) });
+    } catch { /* An unreadable capture file is retried next time. */ }
+  }
+}
 // ---------------------------
 
 let scanning: Promise<void> | null = null;
@@ -336,7 +361,7 @@ export function scanSupplementalUsage(billingTier?: BillingTierResolver): Promis
     const stamps = monitorSupplementDb.stamps();
     const booked = new Set((getConnection().prepare('SELECT identity_hash FROM monitor_lifetime_usage').all() as { identity_hash: string }[]).map(row => row.identity_hash));
     // One unreadable source must not hide the others.
-    for (const scan of [() => scanCodex(stamps, booked, now, billingTier), () => scanClaude(stamps, booked, now, billingTier), () => scanAgy(stamps, now)]) {
+    for (const scan of [() => scanCodex(stamps, booked, now, billingTier), () => scanClaude(stamps, booked, now, billingTier), () => scanCursor(stamps, booked, now, billingTier), () => scanAgy(stamps, now)]) {
       await scan().catch(error => console.warn('[Usage] Supplemental scan failed', error instanceof Error ? error.message : error));
     }
     scannedAt = Date.now();

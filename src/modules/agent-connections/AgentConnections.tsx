@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronLeft, ChevronRight, Plus, RefreshCw, Settings2, ShieldAlert } from 'lucide-react';
 
@@ -34,7 +34,7 @@ const PROTOCOL_LABELS: Record<ApiProtocol, string> = { chat_completions: 'Chat C
 const rawAccountId = (item: AgentConnectionChoice) => item.kind === 'api' ? item.accountId.replace(/^api:/, '') : item.accountId;
 const labels: Record<string, string> = { chatgpt: 'Codex', api: '第三方 API', claude: 'Claude', antigravity: 'agy', cursor: 'Cursor', opencode: 'OpenCode' };
 /** The only account picker and manager in the shared workbench. Models remain in the existing composer. */
-export function AgentConnections({
+export const AgentConnections = memo(function AgentConnections({
   provider,
   sessionId,
   disabled,
@@ -46,7 +46,6 @@ export function AgentConnections({
   desktopHeader = false,
   desktopSlot = null,
   compactFloatingQuota = false,
-  reserveFloatingQuotaRight = true,
 }: {
   provider: LLMProvider;
   sessionId?: string | null;
@@ -57,15 +56,13 @@ export function AgentConnections({
   mobileSlot?: HTMLElement | null;
   onOpenManager?: () => void;
   /**
-   * Chat on desktop: the account switcher goes into the workspace header (`desktopSlot`) and the quota
-   * floats over the transcript, instead of an account row plus a full-width quota bar.
+   * Chat on desktop: the account switcher and the quota go into the workspace header (`desktopSlot`),
+   * instead of an account row plus a full-width quota bar.
    */
   desktopHeader?: boolean;
   desktopSlot?: HTMLElement | null;
   /** Desktop chat: folds the floating quota card into its pill while a side drawer narrows the transcript. */
   compactFloatingQuota?: boolean;
-  /** Desktop chat: reserves space on the right for the sticky transcript export button. */
-  reserveFloatingQuotaRight?: boolean;
 }) {
   // The server owns saved identities and cross-device selection; the browser receives safe metadata only.
   const [catalog, setCatalog] = useState<AgentConnectionsCatalog>({ activeId: '', connections: [] });
@@ -81,18 +78,28 @@ export function AgentConnections({
   const [managerFilterKind, setManagerFilterKind] = useState<string>('all');
   const [showSwitcherQuota, setShowSwitcherQuota] = useShowSwitcherQuota();
   const { open: openAuthorization, navigate: showAuthorization, closePlaceholder } = useAuthorizationPopup();
+  // Whether it is settled which engine a new chat starts with.
   const initialized = useRef(false);
+  // Choices on their way to the server. Until they are through, no list decides for the user.
+  const choosing = useRef(0);
+  // Raised by a choice that came to nothing, to read the lists again that it had discarded.
+  const [failedChoices, setFailedChoices] = useState(0);
   const requestId = useRef(0);
   const initialProvider = useRef(onProviderChange);
   initialProvider.current = onProviderChange;
-  const reload = useCallback(async (force = false) => { const request = ++requestId.current; const result = await readApiJson<AgentConnectionsCatalog>(await api.agentConnections.list(force)); if (request === requestId.current) setCatalog(result); return result; }, []);
+  const reload = useCallback(async (freshness?: 'known' | 'new') => {
+    const request = ++requestId.current;
+    const result = await readApiJson<AgentConnectionsCatalog>(await api.agentConnections.list(freshness));
+    if (request === requestId.current) setCatalog(result);
+    return result;
+  }, []);
   useEffect(() => {
     const selected = (event: Event) => {
       const id = (event as CustomEvent<string>).detail;
       void reload().then(next => {
         if (next.activeId !== id) return;
         const item = next.connections.find(entry => entry.id === id);
-        if (item) initialProvider.current(item.provider);
+        if (item) { initialized.current = true; initialProvider.current(item.provider); }
       }).catch(error => setNotice(String(error)));
     };
     window.addEventListener('mintcli-center-selected', selected);
@@ -104,7 +111,7 @@ export function AgentConnections({
     setRefreshingEntitlements(true);
     void (async () => {
       try {
-        await reload(true);
+        await reload('new');
         // Claude profiles, the Codex plan and agy tiers are re-read asynchronously; pick up the results shortly after.
         await new Promise(resolve => setTimeout(resolve, 6000));
         await reload();
@@ -112,7 +119,23 @@ export function AgentConnections({
       finally { setRefreshingEntitlements(false); }
     })();
   }, [reload]);
-  useEffect(() => { let alive = true; void reload().then(result => { if (!initialized.current && alive && !sessionId) { const active = result.connections.find(item => item.id === result.activeId); if (active) initialProvider.current(active.provider); } initialized.current = true; }).catch(error => setNotice(error.message)); const timer = setInterval(() => { if (!document.hidden) void reload().catch(() => {}); }, 30000); return () => { alive = false; clearInterval(timer); }; }, [reload, sessionId]);
+  useEffect(() => {
+    // An open chat has its engine. A page that starts with a new chat takes the one of the active account.
+    if (sessionId) initialized.current = true;
+    let alive = true;
+    const update = async (freshness?: 'known') => {
+      let result = await reload(freshness);
+      // An outdated list is only there to be seen while the current one is on its way.
+      if (result.isOutdated) result = await reload();
+      if (!alive || initialized.current || choosing.current) return;
+      initialized.current = true;
+      const active = result.connections.find(item => item.id === result.activeId);
+      if (active) initialProvider.current(active.provider);
+    };
+    void update('known').catch(error => setNotice(error.message));
+    const timer = setInterval(() => { if (!document.hidden) void update().catch(() => {}); }, 30000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [reload, sessionId, failedChoices]);
   const active = catalog.connections.find(item => item.id === catalog.activeId && item.provider === provider)
     || catalog.connections.find(item => item.provider === provider && item.current)
     || catalog.connections.find(item => item.provider === provider);
@@ -129,7 +152,23 @@ export function AgentConnections({
   }, [form.id, form.kind, login?.status, open, reload, closePlaceholder]);
   const run = async (action: () => Promise<void>) => { setPending(true); setNotice(''); try { await action(); } catch (error) { closePlaceholder(); setNotice(error instanceof Error ? error.message : '操作失败'); } finally { setPending(false); } };
   const edit = (item?: AgentConnectionChoice, initialKind?: string) => { setForm(item ? { ...empty, id: rawAccountId(item), kind: item.kind, name: item.name, baseUrl: item.baseUrl || '', agent: item.agent || (item.protocol === 'chat_completions' ? 'chat' : 'codex'), protocol: (item.protocol || 'responses') as ApiProtocol, model: item.model || '' } : { ...empty, kind: initialKind || empty.kind }); setLogin(null); setCode(''); setNotice(''); setManagerFilterKind('all'); setOpen(true); };
-  const select = async (id: string) => { ++requestId.current; const result = await readApiJson<AgentConnectionsCatalog>(await api.agentConnections.select(id, sessionId)); ++requestId.current; setCatalog(result); const item = result.connections.find(value => value.id === id); if (item) onProviderChange(item.provider); window.dispatchEvent(new Event('codex-account-updated')); };
+  const select = async (id: string) => {
+    // Neither a list that is on its way nor one asked for meanwhile knows of this choice.
+    ++requestId.current;
+    choosing.current += 1;
+    let chosen: AgentConnectionChoice | undefined;
+    try {
+      const result = await readApiJson<AgentConnectionsCatalog>(await api.agentConnections.select(id, sessionId));
+      ++requestId.current;
+      setCatalog(result);
+      chosen = result.connections.find(value => value.id === id);
+      if (chosen) { initialized.current = true; onProviderChange(chosen.provider); }
+      window.dispatchEvent(new Event('codex-account-updated'));
+    } finally {
+      choosing.current -= 1;
+      if (!chosen) setFailedChoices(count => count + 1);
+    }
+  };
   // Settings' "打开账号管理" reaches the chat's own instance only (desktop header or mobile sheet), never onboarding's.
   const editRef = useRef(edit);
   editRef.current = edit;
@@ -145,7 +184,7 @@ export function AgentConnections({
   const input = 'mt-1 w-full rounded-md border border-border bg-background p-2 text-sm';
   const button = 'rounded-md border border-border px-3 py-2 text-sm disabled:opacity-50';
   const nativeCli = form.kind === 'cursor' || form.kind === 'opencode' ? form.kind : null;
-  const onNativeChanged = useCallback(async () => { await reload(true); window.dispatchEvent(new Event('codex-account-updated')); }, [reload]);
+  const onNativeChanged = useCallback(async () => { await reload('new'); window.dispatchEvent(new Event('codex-account-updated')); }, [reload]);
   const selectedForm = catalog.connections.find(item => rawAccountId(item) === form.id && item.kind === form.kind);
   const beginOfficialLogin = (method: 'browser' | 'device' = 'browser') => {
     openAuthorization(); setLogin(null); setCode('');
@@ -516,13 +555,14 @@ export function AgentConnections({
           onManage={item => edit(item)}
           onAddForKind={kind => edit(undefined, kind)}
         />, desktopSlot)}
-        {/* Zero-height anchor so the quota card floats over the transcript's top-right corner without taking a row. */}
+        {/* The quota is one line behind the switcher. This zero-height anchor is for the card a user can choose instead: it
+            floats over the transcript's top-right corner without taking a row. */}
         <div className="relative h-0" data-testid="agent-connections">
           <AccountQuota
             id={active?.id}
             floating
+            headerSlot={desktopSlot}
             compactOnOverlay={compactFloatingQuota}
-            reserveRightSlot={reserveFloatingQuotaRight}
           />
         </div>
       </>
@@ -606,7 +646,7 @@ export function AgentConnections({
         {form.kind === 'antigravity' && form.id ? (selectedForm ? <AgyAccountPanel item={selectedForm} isActive={active?.id === selectedForm.id || Boolean(selectedForm.current)} disabled={pending || disabled}
           onUse={() => select(selectedForm.id)}
           onChanged={async () => { await reload(); }}
-          onDeleted={() => { setForm({ ...empty, kind: 'antigravity' }); void reload(true).catch(() => {}); window.dispatchEvent(new Event('codex-account-updated')); setNotice('账号已删除，聊天记录保留'); }} /> : <p className="text-sm text-muted-foreground">这个账号已不存在。</p>) : nativeCli ? <><CliAccountAccess key={nativeCli} provider={nativeCli} disabled={disabled} onChanged={onNativeChanged} />{selectedForm && <AccountQuota key={selectedForm.id + String(selectedForm.authorized)} id={selectedForm.id} />}{selectedForm && <button type="button" className={button} disabled={pending || disabled} onClick={() => void run(async () => { await select(selectedForm.id); setNotice('已切换账号'); })}>使用此账号</button>}</> : <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void run(async () => {
+          onDeleted={() => { setForm({ ...empty, kind: 'antigravity' }); void reload('new').catch(() => {}); window.dispatchEvent(new Event('codex-account-updated')); setNotice('账号已删除，聊天记录保留'); }} /> : <p className="text-sm text-muted-foreground">这个账号已不存在。</p>) : nativeCli ? <><CliAccountAccess key={nativeCli} provider={nativeCli} disabled={disabled} onChanged={onNativeChanged} />{selectedForm && <AccountQuota key={selectedForm.id + String(selectedForm.authorized)} id={selectedForm.id} />}{selectedForm && <button type="button" className={button} disabled={pending || disabled} onClick={() => void run(async () => { await select(selectedForm.id); setNotice('已切换账号'); })}>使用此账号</button>}</> : <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void run(async () => {
           if (form.kind === 'antigravity') {
             if (form.id) { setNotice('现有 agy 账号可直接使用；重新导入授权可更新账号资料'); return; }
             if (!form.credentials.trim()) { setNotice('请使用上方“打开官方授权 / 添加账号”完成登录，或展开“手动导入”粘贴 agy 凭证 JSON'); return; }
@@ -658,4 +698,4 @@ export function AgentConnections({
       </DialogContent>
     </Dialog>
   </>;
-}
+});

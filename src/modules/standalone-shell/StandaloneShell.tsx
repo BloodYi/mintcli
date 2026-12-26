@@ -1,10 +1,11 @@
-import { lazy, Suspense, useCallback, useState } from 'react';
+import { Suspense, useCallback, useState } from 'react';
 
+import { lazyPanel } from '@/shared/ui/lazyPanel';
 import type { Project, ProjectSession } from '@/shared/types';
 import StandaloneShellEmptyState from '@/modules/standalone-shell/StandaloneShellEmptyState';
 import StandaloneShellHeader from '@/modules/standalone-shell/StandaloneShellHeader';
 
-const Shell = lazy(async () => ({default: (await import('@/modules/shell')).Shell}));
+const Shell = lazyPanel(async () => ({default: (await import('@/modules/shell')).Shell}));
 
 type StandaloneShellProps = {
   project?: Project | null;

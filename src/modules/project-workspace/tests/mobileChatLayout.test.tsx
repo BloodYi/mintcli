@@ -107,6 +107,8 @@ describe('Mobile chat floating header, separate sheets, and popover viewport cla
 
     fireEvent.click(screen.getByRole('button', { name: /New Session|新对话/i }));
     expect(onStartNewSession).toHaveBeenCalledTimes(1);
+    // Menu, account, new chat, controls: nothing else competes for the narrow row.
+    expect(header?.querySelectorAll('button').length).toBe(4);
   });
 
   it('mounts dedicated account slot inside MobileAccountSheet', () => {
@@ -152,6 +154,17 @@ describe('Mobile chat floating header, separate sheets, and popover viewport cla
     expect(tabs.length).toBe(6);
     expect(screen.getByText('GitHub')).toBeTruthy();
     expect(screen.getByText('Token Monitor')).toBeTruthy();
+
+    // The task center and Dot are opened by the header, which used to have a button for each.
+    const requested: string[] = [];
+    const note = (event: Event) => requested.push(event.type);
+    window.addEventListener('mintcli:open-workspace-center', note);
+    window.addEventListener('mintcli:open-dot-assistant', note);
+    fireEvent.click(screen.getByRole('button', { name: '任务中心' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dot 助手' }));
+    expect(requested).toEqual(['mintcli:open-workspace-center', 'mintcli:open-dot-assistant']);
+    window.removeEventListener('mintcli:open-workspace-center', note);
+    window.removeEventListener('mintcli:open-dot-assistant', note);
 
     expect(screen.queryByRole('switch')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Plugins' }));

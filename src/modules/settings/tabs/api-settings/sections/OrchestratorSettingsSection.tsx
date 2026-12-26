@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { Check, KeyRound, Loader2, Network, Plug } from 'lucide-react';
 
 import { api } from '@/shared/api';
-import { extractApiErrorMessage, type ApiErrorPayload } from '@/shared/apiError';
 import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
 
 type OrchestratorConfigState = {
@@ -86,11 +85,13 @@ export default function OrchestratorSettingsSection() {
     setMessage(null);
     try {
       const res = await api.orchestrator.updateConfig(config);
-      const json = (await res.json().catch(() => null)) as (ApiErrorPayload & {
+      const json = (await res.json().catch(() => null)) as {
         data?: { config?: Partial<OrchestratorConfigState> };
-      }) | null;
+        error?: string;
+        message?: string;
+      } | null;
       if (!res.ok) {
-        throw new Error(extractApiErrorMessage(json, `HTTP ${res.status}`));
+        throw new Error(json?.error || json?.message || `HTTP ${res.status}`);
       }
       if (json?.data?.config) {
         setConfig((prev) => ({ ...prev, ...json.data?.config }));
@@ -108,11 +109,12 @@ export default function OrchestratorSettingsSection() {
     setMessage(null);
     try {
       const res = await api.orchestrator.syncMcp(register);
-      const json = (await res.json().catch(() => null)) as (ApiErrorPayload & {
+      const json = (await res.json().catch(() => null)) as {
         data?: { results?: Array<{ provider: string; ok: boolean; error?: string }> };
-      }) | null;
+        error?: string;
+      } | null;
       if (!res.ok) {
-        throw new Error(extractApiErrorMessage(json, `HTTP ${res.status}`));
+        throw new Error(json?.error || `HTTP ${res.status}`);
       }
       const summary = (json?.data?.results ?? [])
         .map((item) => `${item.provider}: ${item.ok ? '已同步' : item.error || '失败'}`)

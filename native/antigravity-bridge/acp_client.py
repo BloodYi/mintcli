@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
 from process_lifecycle import reap_cli_process
+import task_isolation
 from armor_engine import (
     ARMOR_DELIVERY_SEAT,
     ARMOR_EXEC_SEAT,
@@ -355,7 +356,7 @@ async def stream_agy_acp(
                 acp_env = dict(run_env)
                 acp_env.pop("AGY_UPSTREAM_PROFILE", None)
 
-                proc = await asyncio.create_subprocess_exec(
+                proc = await task_isolation.start_process(
                     *argv,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
@@ -887,7 +888,7 @@ async def probe_agy_acp_info(
     try:
         acp_env = dict(run_env) if run_env is not None else dict(os.environ)
         acp_env.pop("AGY_UPSTREAM_PROFILE", None)
-        proc = await asyncio.create_subprocess_exec(
+        proc = await task_isolation.start_process(
             agy_bin,
             "acp",
             stdin=asyncio.subprocess.PIPE,

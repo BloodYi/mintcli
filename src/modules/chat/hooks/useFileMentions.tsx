@@ -1,26 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Dispatch, KeyboardEvent, RefObject, SetStateAction } from 'react';
 
 import { api } from '@/shared/api';
+import { useProjectFileNames } from '@/shared/hooks/useProjectFileNames';
 import { escapeRegExp } from '@/modules/chat/utils/chatFormatting';
-import type { Project } from '@/shared/types';
-
-type ProjectFileNode = {
-  name: string;
-  type: 'file' | 'directory';
-  path?: string;
-  children?: ProjectFileNode[];
-};
-
-export type MentionableFile = {
-  name: string;
-  path: string;
-  relativePath?: string;
-  /** Categorizes enhanced `@` references while keeping plain file mentions unchanged. */
-  kind?: 'file' | 'thread' | 'project';
-  /** Optional text inserted instead of `path` when selected (e.g. session reference token). */
-  insertText?: string;
-};
+import type { MentionableFile, Project, ProjectSession } from '@/shared/types';
 
 type UseFileMentionsOptions = {
   selectedProject: Project | null;
@@ -29,225 +13,98 @@ type UseFileMentionsOptions = {
   textareaRef: RefObject<HTMLTextAreaElement>;
 };
 
-const flattenFileTree = (files: ProjectFileNode[], basePath = ''): MentionableFile[] => {
-  let flattened: MentionableFile[] = [];
-
-  files.forEach((file) => {
-    const fullPath = basePath ? `${basePath}/${file.name}` : file.name;
-    if (file.type === 'directory' && file.children) {
-      flattened = flattened.concat(flattenFileTree(file.children, fullPath));
-      return;
-    }
-
-    if (file.type === 'file') {
-      flattened.push({
-        name: file.name,
-        path: fullPath,
-        relativePath: file.path,
-      });
-    }
-  });
-
-  return flattened;
-};
-
-// True when both flattened lists hold the same files in the same order.
-const haveSameFiles = (left: MentionableFile[], right: MentionableFile[]) =>
-  left.length === right.length &&
-  left.every(
-    (file, index) => file.path === right[index].path && file.relativePath === right[index].relativePath,
-  );
-
-/** Offered until the project was listed; one object, so that waiting does not re-run the filter. */
-const NO_FILES: MentionableFile[] = [];
-
+/** Used by the composer to suggest project files, threads and projects at the current caret. */
 export function useFileMentions({ selectedProject, input, setInput, textareaRef }: UseFileMentionsOptions) {
   const projectId = selectedProject?.projectId;
-  // The files last listed and the project they belong to: the list of a project
-  // the user has left must not be offered in the next one.
-  const [listedFiles, setListedFiles] = useState<{ projectId?: string; files: MentionableFile[] }>({ files: NO_FILES });
-  const fileList = listedFiles.projectId === projectId ? listedFiles.files : NO_FILES;
-  const [threadList, setThreadList] = useState<MentionableFile[]>([]);
-  const [projectList, setProjectList] = useState<MentionableFile[]>([]);
-  const [fileMentions, setFileMentions] = useState<string[]>([]);
-  const [filteredFiles, setFilteredFiles] = useState<MentionableFile[]>([]);
-  const [showFileDropdown, setShowFileDropdown] = useState(false);
-  const [selectedFileIndex, setSelectedFileIndex] = useState(-1);
+  // The caret can move independently of the text while editing an earlier reference.
   const [cursorPosition, setCursorPosition] = useState(0);
-  const [atSymbolPosition, setAtSymbolPosition] = useState(-1);
-  // The file-list request still in flight. Starting a new one aborts it, so an
-  // older response can never overwrite a newer list.
-  const fileListRequestRef = useRef<AbortController | null>(null);
-  // The project whose list was already asked for ahead of an `@`.
-  const prefetchedProjectIdRef = useRef<string | null>(null);
+  // Only proposals explicitly inserted from this picker receive a highlight in the input.
+  const [fileMentions, setFileMentions] = useState<string[]>([]);
+  const mention = useMemo(() => {
+    const before = input.slice(0, cursorPosition);
+    const start = before.lastIndexOf('@');
+    if (start < 0) return null;
+    const fragment = before.slice(start + 1);
+    if (/\s/.test(fragment)) return null;
+    const prefix = /^(thread|session|project):/i.exec(fragment);
+    const kind = !prefix ? 'file' : prefix[1].toLowerCase() === 'project' ? 'project' : 'thread';
+    return { projectId, start, kind, query: fragment.slice(prefix?.[0].length ?? 0).toLowerCase() };
+  }, [input, cursorPosition, projectId]);
 
-  const loadProjectFiles = useCallback(async (targetProjectId: string) => {
-    fileListRequestRef.current?.abort();
-    const abortController = new AbortController();
-    fileListRequestRef.current = abortController;
+  // Escape applies only to the current edit. A late response cannot reopen the menu.
+  const [dismissed, setDismissed] = useState<typeof mention>(null);
+  const showFileDropdown = Boolean(mention && mention !== dismissed);
+  const kind = showFileDropdown ? mention?.kind : undefined;
+  const atSymbolPosition = mention?.start ?? -1;
+  const query = mention?.query ?? '';
+  const { files, cancel } = useProjectFileNames(
+    projectId, kind === 'file', query, input.length > 0 && !input.includes('@'),
+  );
 
-    try {
-      // File list is keyed by DB projectId now; the backend resolves it to
-      // the project's path before reading.
-      const response = await api.getFiles(targetProjectId, {
-        signal: abortController.signal,
-      });
-      if (!response.ok) {
-        return;
-      }
-
-      const files = (await response.json()) as ProjectFileNode[];
-      if (abortController.signal.aborted) {
-        return;
-      }
-      const nextFileList = flattenFileTree(files);
-      // Keeping the same array when nothing changed stops the filter effect
-      // below from re-running and resetting the highlighted row.
-      setListedFiles((previous) => (
-        previous.projectId === targetProjectId && haveSameFiles(previous.files, nextFileList)
-          ? previous
-          : { projectId: targetProjectId, files: nextFileList }
-      ));
-    } catch (error) {
-      // Ignore aborts from newer requests and rapid project switches; we only care about the latest request.
-      if ((error as { name?: string })?.name === 'AbortError') {
-        return;
-      }
-      console.error('Error fetching files:', error);
-    }
-  }, []);
-
-  useEffect(() => () => {
-    fileListRequestRef.current?.abort();
-    prefetchedProjectIdRef.current = null;
-  }, [projectId]);
-
-  // Listing a project walks its whole tree, so it waits until the user starts to
-  // write: opening a conversation to read it costs nothing, and the list is
-  // there by the time an `@` is typed. A text with an `@` is left to the effect
-  // below, which fetches the list itself.
-  const isWriting = input.length > 0 && !input.includes('@');
+  // Keep the most recent non-file list tied to its source. Empty is a valid response.
+  const [references, setReferences] = useState<{
+    projectId?: string; kind: 'project' | 'thread'; items: MentionableFile[];
+  } | null>(null);
   useEffect(() => {
-    if (!isWriting || !projectId || prefetchedProjectIdRef.current === projectId) {
-      return;
-    }
+    if (kind !== 'thread' && kind !== 'project') return;
+    if (kind === 'thread' && !projectId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
 
-    prefetchedProjectIdRef.current = projectId;
-    void loadProjectFiles(projectId);
-  }, [isWriting, projectId, loadProjectFiles]);
-
-  // Files keep appearing after that list was loaded (uploads, agent edits,
-  // the terminal, git checkouts) and nothing tells the composer about them, so
-  // the list is refetched each time the `@` dropdown opens. The dropdown stays
-  // open while the query is typed, so this is one request per `@`, not one per
-  // keystroke, and the previous list stays visible until the response lands.
-  useEffect(() => {
-    const refreshProjectFiles = async () => {
-      if (!showFileDropdown || !projectId) {
-        return;
+    async function readReferences() {
+      if (kind === 'thread' && projectId) {
+        const response = await api.projectSessions(projectId, { limit: 20, offset: 0 }, { signal });
+        if (!response.ok) return;
+        const { sessions } = await response.json() as { sessions?: ProjectSession[] };
+        if (signal.aborted || !Array.isArray(sessions)) return;
+        const items = sessions.map((row): MentionableFile => {
+          const label = (row.summary || row.title || row.name || row.id).trim();
+          return {
+            name: label, path: `thread:${row.id}`, kind: 'thread',
+            insertText: `[Session: "${label.replace(/"/g, "'")}" (id: ${row.id})]`,
+          };
+        });
+        setReferences({ projectId, kind, items });
+      } else if (kind === 'project') {
+        const response = await api.projects({ signal });
+        if (!response.ok) return;
+        const rows: unknown = await response.json();
+        if (signal.aborted || !Array.isArray(rows)) return;
+        const items = (rows as Project[]).filter(row => row.fullPath || row.path).map((row): MentionableFile => {
+          const path = row.fullPath || row.path || '';
+          return { name: row.displayName || path.split(/[\\/]/).pop() || path, path, kind: 'project', insertText: path };
+        });
+        setReferences({ projectId, kind, items });
       }
-
-      await loadProjectFiles(projectId);
-    };
-
-    refreshProjectFiles();
-  }, [showFileDropdown, projectId, loadProjectFiles]);
-
-  useEffect(() => {
-    const textBeforeCursor = input.slice(0, cursorPosition);
-    const lastAtIndex = textBeforeCursor.lastIndexOf('@');
-
-    if (lastAtIndex === -1) {
-      setShowFileDropdown(false);
-      setAtSymbolPosition(-1);
-      return;
     }
 
-    const textAfterAt = textBeforeCursor.slice(lastAtIndex + 1);
-    if (textAfterAt.includes(' ')) {
-      setShowFileDropdown(false);
-      setAtSymbolPosition(-1);
-      return;
-    }
+    void readReferences().catch(() => undefined);
+    return () => controller.abort();
+  }, [kind, projectId]);
 
-    setAtSymbolPosition(lastAtIndex);
-    setShowFileDropdown(true);
-    setSelectedFileIndex(-1);
-
-    const lowerQuery = textAfterAt.toLowerCase();
-
-    // Enhanced `@thread:` / `@session:` context reference (reference-only, never dumps transcript)
-    if (lowerQuery.startsWith('thread:') || lowerQuery.startsWith('session:')) {
-      const subQuery = lowerQuery.slice(lowerQuery.indexOf(':') + 1);
-      if (threadList.length === 0 && projectId && typeof api.projectSessions === 'function') {
-        void api.projectSessions(projectId, { limit: 20, offset: 0 })
-          .then(async (res) => {
-            if (!res.ok) return;
-            const json = (await res.json()) as { sessions?: Array<{ id: string; summary?: string; title?: string; name?: string }> };
-            const rows = Array.isArray(json.sessions) ? json.sessions : [];
-            setThreadList(
-              rows.map((row) => {
-                const label = (row.summary || row.title || row.name || row.id).trim();
-                return {
-                  name: label,
-                  path: `thread:${row.id}`,
-                  kind: 'thread' as const,
-                  insertText: `[Session: "${label.replace(/"/g, "'")}" (id: ${row.id})]`,
-                };
-              }),
-            );
-          })
-          .catch(() => undefined);
+  const filteredFiles = useMemo((): MentionableFile[] => {
+    if (!kind) return [];
+    const matches: MentionableFile[] = [];
+    if (kind === 'file') {
+      // The portable path includes the filename. Stop once all visible rows are filled.
+      for (const file of files) {
+        if (query && !file.relativePath.toLowerCase().includes(query)) continue;
+        matches.push({ name: file.name, path: file.relativePath, relativePath: file.path });
+        if (matches.length === 10) break;
       }
-      const matches = threadList
-        .filter((item) => !subQuery || item.name.toLowerCase().includes(subQuery) || item.path.toLowerCase().includes(subQuery))
-        .slice(0, 10);
-      setFilteredFiles(matches);
-      return;
-    }
-
-    // Enhanced `@project:` context reference (inserts another workspace project's absolute path)
-    if (lowerQuery.startsWith('project:')) {
-      const subQuery = lowerQuery.slice(lowerQuery.indexOf(':') + 1);
-      if (projectList.length === 0 && typeof api.projects === 'function') {
-        void api.projects()
-          .then(async (res) => {
-            if (!res.ok) return;
-            const rows = (await res.json()) as Array<{ projectId?: string; displayName?: string; fullPath?: string; path?: string }>;
-            if (!Array.isArray(rows)) return;
-            setProjectList(
-              rows
-                .filter((row) => Boolean(row.fullPath || row.path))
-                .map((row) => {
-                  const absPath = row.fullPath || row.path || '';
-                  return {
-                    name: row.displayName || absPath.split('/').pop() || absPath,
-                    path: absPath,
-                    kind: 'project' as const,
-                    insertText: absPath,
-                  };
-                }),
-            );
-          })
-          .catch(() => undefined);
+    } else if (references && references.kind === kind && references.projectId === projectId) {
+      for (const item of references.items) {
+        if (query && !item.name.toLowerCase().includes(query) && !item.path.toLowerCase().includes(query)) continue;
+        matches.push(item);
+        if (matches.length === 10) break;
       }
-      const matches = projectList
-        .filter((item) => !subQuery || item.name.toLowerCase().includes(subQuery) || item.path.toLowerCase().includes(subQuery))
-        .slice(0, 10);
-      setFilteredFiles(matches);
-      return;
     }
+    return matches;
+  }, [kind, query, files, references, projectId]);
 
-    const matchingFiles = fileList
-      .filter(
-        (file) =>
-          file.name.toLowerCase().includes(lowerQuery) ||
-          file.path.toLowerCase().includes(lowerQuery),
-      )
-      .slice(0, 10);
-
-    setFilteredFiles(matchingFiles);
-  }, [input, cursorPosition, fileList, projectId, projectList, threadList]);
+  // Arrow-key navigation is valid only for the list it selected from.
+  const [highlight, setHighlight] = useState<{ items: MentionableFile[]; index: number } | null>(null);
+  const selectedFileIndex = highlight?.items === filteredFiles ? highlight.index : -1;
 
   const activeFileMentions = useMemo(() => {
     if (!input || fileMentions.length === 0) {
@@ -321,8 +178,7 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
         previousMentions.includes(token) ? previousMentions : [...previousMentions, token],
       );
 
-      setShowFileDropdown(false);
-      setAtSymbolPosition(-1);
+      setDismissed(mention);
 
       if (!textareaRef.current) {
         return;
@@ -338,7 +194,7 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
         }
       });
     },
-    [input, atSymbolPosition, textareaRef, setInput],
+    [input, atSymbolPosition, textareaRef, setInput, mention],
   );
 
   const handleFileMentionsKeyDown = useCallback(
@@ -353,8 +209,8 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
         // this would re-open the dropdown (or first show it, when nothing
         // matched yet) and take the next Enter. Drop it; re-opening the
         // dropdown fetches again.
-        fileListRequestRef.current?.abort();
-        setShowFileDropdown(false);
+        cancel();
+        setDismissed(mention);
         return true;
       }
 
@@ -362,19 +218,15 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
         return false;
       }
 
-      if (event.key === 'ArrowDown') {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
-        setSelectedFileIndex((previousIndex) =>
-          previousIndex < filteredFiles.length - 1 ? previousIndex + 1 : 0,
-        );
-        return true;
-      }
-
-      if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        setSelectedFileIndex((previousIndex) =>
-          previousIndex > 0 ? previousIndex - 1 : filteredFiles.length - 1,
-        );
+        const down = event.key === 'ArrowDown';
+        setHighlight(previous => {
+          const index = previous?.items === filteredFiles ? previous.index : -1;
+          const count = filteredFiles.length;
+          const next = down ? (index + 1) % count : index > 0 ? index - 1 : count - 1;
+          return { items: filteredFiles, index: next };
+        });
         return true;
       }
 
@@ -390,7 +242,7 @@ export function useFileMentions({ selectedProject, input, setInput, textareaRef 
 
       return false;
     },
-    [showFileDropdown, filteredFiles, selectedFileIndex, selectFile],
+    [showFileDropdown, filteredFiles, selectedFileIndex, selectFile, cancel, mention],
   );
 
   return {

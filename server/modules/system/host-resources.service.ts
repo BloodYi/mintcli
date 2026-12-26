@@ -3,11 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { projectsDb } from '@/modules/database/index.js';
-import { AppError, getAppDataDir } from '@/shared/utils.js';
+import { AppError, getAppDataDir, redactSecrets } from '@/shared/index.js';
 
-export type PressureLevel = 'normal' | 'elevated' | 'critical';
+type PressureLevel = 'normal' | 'elevated' | 'critical';
 
-export type AttributedProcess = {
+type AttributedProcess = {
   pid: number;
   name: string;
   command: string;
@@ -18,7 +18,7 @@ export type AttributedProcess = {
   killable: boolean;
 };
 
-export type DiskUsageInfo = {
+type DiskUsageInfo = {
   path: string;
   totalGb: number;
   usedGb: number;
@@ -26,7 +26,7 @@ export type DiskUsageInfo = {
   usedPercent: number;
 };
 
-export type HostResourcesSnapshot = {
+type HostResourcesSnapshot = {
   timestamp: string;
   hostname: string;
   platform: string;
@@ -50,26 +50,31 @@ export type HostResourcesSnapshot = {
   topProcesses: AttributedProcess[];
 };
 
-let prevCpuTotals: { idle: number; total: number } | null = null;
+let prevCpuTotals: { idle: number; total: number; percent: number } | null = null;
 
-function sampleCpuPercent(): number {
-  const cpus = os.cpus();
+function sampleCpuPercent(cpus: os.CpuInfo[], load1: number): number {
   let idle = 0;
   let total = 0;
   for (const cpu of cpus) {
     idle += cpu.times.idle;
     total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.idle + cpu.times.irq;
   }
+  const cores = Math.max(1, cpus.length);
   if (!prevCpuTotals) {
-    prevCpuTotals = { idle, total };
-    const load1 = os.loadavg()[0] || 0;
-    return Math.min(100, Math.round((load1 / Math.max(1, cpus.length)) * 100));
+    const percent = Math.min(100, Math.round((load1 / cores) * 100));
+    prevCpuTotals = { idle, total, percent };
+    return percent;
   }
   const diffIdle = idle - prevCpuTotals.idle;
   const diffTotal = total - prevCpuTotals.total;
-  prevCpuTotals = { idle, total };
-  if (diffTotal <= 0) return 0;
-  return Math.max(0, Math.min(100, Math.round(((diffTotal - diffIdle) / diffTotal) * 100)));
+  // A details request often follows a summary within the same scheduler tick.
+  // Keep the last reading until enough time has passed to take another sample.
+  if (diffTotal >= 0 && diffTotal < 250 * cores) return prevCpuTotals.percent;
+  const percent = diffTotal > 0
+    ? Math.max(0, Math.min(100, Math.round(((diffTotal - diffIdle) / diffTotal) * 100)))
+    : 0;
+  prevCpuTotals = { idle, total, percent };
+  return percent;
 }
 
 function readMemoryInfo(): { totalMb: number; usedMb: number; availableMb: number; usedPercent: number } {
@@ -102,9 +107,12 @@ function readDiskInfo(targetPath: string): DiskUsageInfo | null {
     const stat = fs.statfsSync(targetPath);
     const total = Number(stat.blocks) * Number(stat.bsize);
     const free = Number(stat.bavail) * Number(stat.bsize);
-    const used = Math.max(0, total - free);
+    // bfree includes reserved blocks. Like df, count only allocated blocks as
+    // used, and compute pressure against the space available to ordinary writers.
+    const used = Math.max(0, total - Number(stat.bfree) * Number(stat.bsize));
+    const usable = used + free;
     const toGb = (b: number) => Math.round((b / (1024 ** 3)) * 10) / 10;
-    const usedPercent = total > 0 ? Math.round((used / total) * 1000) / 10 : 0;
+    const usedPercent = usable > 0 ? Math.round((used / usable) * 1000) / 10 : 0;
     return {
       path: targetPath,
       totalGb: toGb(total),
@@ -150,6 +158,19 @@ const SAFE_KILL_NAMES = new Set([
   'playwright',
 ]);
 
+// Redact whole arguments before truncation, including flag values containing spaces.
+function displayCommand(raw: string, name: string): string {
+  // Limit parsing even if the process received megabytes of input on its command line.
+  const args = raw.slice(0, 2048).split('\0');
+  for (let i = 1; i < args.length; i++) {
+    const key = /^[\w-]*(?:password|passwd|secret|token|api[_-]?key|authorization|access[_-]?key)(=|$)/i.exec(args[i]);
+    if (key?.[1] === '=') args[i] = key[0] + '[REDACTED]';
+    else if (key && i + 1 < args.length) args[++i] = '[REDACTED]';
+  }
+  const command = args.join(' ').trim().replace(/(\b\w+:\/\/)[^\s/@]+@/g, '$1[REDACTED]@');
+  return redactSecrets(command).slice(0, 220) || name;
+}
+
 function scanAttributedProcesses(): AttributedProcess[] {
   if (process.platform !== 'linux') return [];
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : -1;
@@ -172,7 +193,7 @@ function scanAttributedProcesses(): AttributedProcess[] {
     return [];
   }
 
-  const results: AttributedProcess[] = [];
+  const ranked: Array<{ pid: number; name: string; rssKb: number }> = [];
   for (const pidStr of entries) {
     const pid = Number.parseInt(pidStr, 10);
     if (!Number.isFinite(pid) || pid <= 1) continue;
@@ -188,8 +209,21 @@ function scanAttributedProcesses(): AttributedProcess[] {
 
       const nameMatch = /^Name:\s+(.+)$/m.exec(statusText);
       const name = (nameMatch?.[1] || '').trim();
+      ranked.push({ pid, name, rssKb });
+    } catch {
+      // Process exited or unreadable.
+    }
+  }
+
+  // Only the top rows need command lines, working directories and project attribution.
+  // If a process disappears between reads, keep going until the list is full.
+  const results: AttributedProcess[] = [];
+  ranked.sort((a, b) => b.rssKb - a.rssKb);
+  for (const { pid, name, rssKb } of ranked) {
+    if (results.length >= 15) break;
+    try {
       const rawCmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-      const command = rawCmd.replace(/\u0000+/g, ' ').trim().slice(0, 220) || name;
+      const command = displayCommand(rawCmd, name);
       let cwd: string | null = null;
       try {
         cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
@@ -209,7 +243,7 @@ function scanAttributedProcesses(): AttributedProcess[] {
         }
       }
 
-      const isCriticalSelf = isProtectedSelfProcess(pid, selfPid, parentPid, command, cwd);
+      const isCriticalSelf = isProtectedSelfProcess(pid, selfPid, parentPid, rawCmd.replace(/\0/g, ' '), cwd);
       const killable = !isCriticalSelf && SAFE_KILL_NAMES.has(name.toLowerCase());
 
       results.push({
@@ -227,11 +261,10 @@ function scanAttributedProcesses(): AttributedProcess[] {
     }
   }
 
-  return results
-    .sort((a, b) => b.rssMb - a.rssMb)
-    .slice(0, 15);
+  return results;
 }
 
+/** Used by the system snapshot and cross-feature monitoring tests to evaluate host thresholds. */
 export function evaluateHostPressure(input: {
   memoryUsedPercent: number;
   diskUsedPercent: number | null;
@@ -276,13 +309,15 @@ export function evaluateHostPressure(input: {
   return { pressure: level, warnings };
 }
 
+/** Used by the system routes and external MCP monitor. Process details are opt-out for existing callers. */
 export const hostResourcesService = {
-  getSnapshot(): HostResourcesSnapshot {
-    const cores = Math.max(1, os.cpus().length);
+  getSnapshot({ includeProcesses = true } = {}): HostResourcesSnapshot {
+    const cpus = os.cpus();
+    const cores = Math.max(1, cpus.length);
     const [load1m = 0, load5m = 0, load15m = 0] = os.loadavg();
     const memory = readMemoryInfo();
     const disk = readDiskInfo(getAppDataDir()) ?? readDiskInfo(process.cwd());
-    const cpuUsage = sampleCpuPercent();
+    const cpuUsage = sampleCpuPercent(cpus, load1m);
     const { pressure, warnings } = evaluateHostPressure({
       memoryUsedPercent: memory.usedPercent,
       diskUsedPercent: disk?.usedPercent ?? null,
@@ -306,7 +341,7 @@ export const hostResourcesService = {
       disk,
       pressure,
       warnings,
-      topProcesses: scanAttributedProcesses(),
+      topProcesses: includeProcesses ? scanAttributedProcesses() : [],
     };
   },
 

@@ -2,6 +2,7 @@ import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
 import type {
+  FileTreeNode,
   MonitorCostBreakdown,
   MonitorCostSummary,
   MonitorModelPrice,
@@ -11,6 +12,7 @@ import type {
   MonitorTokens,
   MonitorUsageLedger,
   Project,
+  ProjectFilePath,
   ProjectSession,
   QuickSettingsTab,
   SlashCommand,
@@ -431,6 +433,7 @@ const MONITOR_SUPPLEMENT_LABELS: Record<string, string> = {
   'codex-unlisted': 'Codex 旧线程（切换引擎后留下）',
   'claude-subagent': 'Claude 子代理',
   'claude-unlisted': 'Claude 未列出的会话',
+  'cursor-unlisted': 'Cursor 未列出的会话',
   'think-translate': '思考翻译',
   'text-generation': '标题、提交说明与侧边对话',
 };
@@ -509,4 +512,25 @@ export function getDesktopNotificationsBridge(): unknown {
   if (typeof window === 'undefined') return null;
   const host = window as unknown as { mintcliDesktopNotifications?: unknown; cloudcliDesktopNotifications?: unknown };
   return host.mintcliDesktopNotifications || host.cloudcliDesktopNotifications || null;
+}
+
+// ---------------------------
+
+//----------------- PROJECT FILE LISTS ------------
+
+/** Used by file pickers and editor links to flatten matching branches, retaining both forms of the path in tree order. */
+export function flattenProjectFiles(nodes: FileTreeNode[]): ProjectFilePath[] {
+  const files: ProjectFilePath[] = [];
+  function visit(level: FileTreeNode[], parent: string) {
+    for (const node of level) {
+      const relativePath = parent + node.name;
+      if (node.type === 'directory') {
+        if (node.children) visit(node.children, relativePath + '/');
+      } else {
+        files.push({ name: node.name, path: node.path, relativePath });
+      }
+    }
+  }
+  visit(nodes, '');
+  return files;
 }

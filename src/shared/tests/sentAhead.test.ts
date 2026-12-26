@@ -15,6 +15,7 @@ async function openPage(path: string, fetchMock: ReturnType<typeof vi.fn>) {
   vi.stubGlobal('fetch', fetchMock);
   vi.resetModules();
   vi.doMock('@/modules/project-workspace', () => ({}));
+  vi.doMock('@/modules/chat/ChatInterface', () => ({}));
   window.history.replaceState(null, '', path);
   await import('@/startup');
   return { api: (await import('@/shared/api')).api, wasSentAhead: (await import('@/shared/sentAhead')).wasSentAhead };
@@ -37,7 +38,7 @@ it('asks at startup for exactly what the first screen then reads, and hands each
   const page = { limit: SESSION_MESSAGES_PAGE_SIZE, offset: 0 };
   const answers = await Promise.all([
     api.auth.status(), api.auth.user(), api.user.onboardingStatus(), api.user.preferences(), api.projects(),
-    api.sessionDetails('some-id'), api.providers.sessionMessages('some-id', page),
+    api.agentConnections.list('known'), api.sessionDetails('some-id'), api.providers.sessionMessages('some-id', page),
   ]);
   expect(requested(fetchMock)).toEqual(sentAtStartup);
   expect(await Promise.all(answers.map(async (answer) => (await answer.json()).url))).toEqual(sentAtStartup);

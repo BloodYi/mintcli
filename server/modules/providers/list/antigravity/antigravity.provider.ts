@@ -233,6 +233,27 @@ export function normalizeAgy(
   return result;
 }
 
+function isSameValue(left: unknown, right: unknown): boolean {
+  return left === right
+    || (typeof left === 'object' && typeof right === 'object' && JSON.stringify(left) === JSON.stringify(right));
+}
+
+/**
+ * Whether a row would look the same as when it was last sent.
+ *
+ * With every word of a reply all rows of the turn are compared, among them the
+ * complete output of every command so far. Hence no serializing: what did not
+ * change is still the same string.
+ */
+function isSameRow(sent: NormalizedMessage | undefined, row: NormalizedMessage): boolean {
+  if (!sent) return false;
+  return (['kind', 'role', 'content', 'isStreaming', 'status', 'toolId', 'toolName', 'toolInput', 'model', 'images', 'files'] as const)
+    .every((field) => isSameValue(sent[field], row[field]))
+    && sent.toolResult?.content === row.toolResult?.content
+    && sent.toolResult?.isError === row.toolResult?.isError
+    && isSameValue(sent.toolResult?.toolUseResult, row.toolResult?.toolUseResult);
+}
+
 export function applyAgyStreamEvent(
   message: AnyRecord,
   event: AnyRecord,
@@ -596,27 +617,13 @@ const runtime: IProviderRuntime = {
     let failed = false;
     let done = false;
     const streamState = { stepSeq: 0 };
-    const emittedSignatures = new Map<string, string>();
+    const emittedRows = new Map<string, NormalizedMessage>();
     let relay: Awaited<ReturnType<typeof startApiRelay>> | null = null;
     const send = (value: NormalizedMessage) => writer.send(value);
     const emitChanged = (items: NormalizedMessage[]) => {
       for (const normalized of items) {
-        const signature = JSON.stringify({
-          kind: normalized.kind,
-          role: normalized.role ?? null,
-          content: normalized.content ?? null,
-          isStreaming: Boolean(normalized.isStreaming),
-          status: normalized.status ?? null,
-          toolId: normalized.toolId ?? null,
-          toolName: normalized.toolName ?? null,
-          toolInput: normalized.toolInput ?? null,
-          toolResult: normalized.toolResult ?? null,
-          model: normalized.model ?? null,
-          images: normalized.images ?? null,
-          files: normalized.files ?? null,
-        });
-        if (emittedSignatures.get(normalized.id) === signature) continue;
-        emittedSignatures.set(normalized.id, signature);
+        if (isSameRow(emittedRows.get(normalized.id), normalized)) continue;
+        emittedRows.set(normalized.id, normalized);
         send(normalized);
       }
     };
@@ -734,7 +741,7 @@ const runtime: IProviderRuntime = {
           for (let i = lastToolIdx + 1; i < currentSteps.length; i++) {
             const st = currentSteps[i];
             const stId = st?.type === 'text' && typeof st.id === 'string' ? st.id : '';
-            if (stId && emittedSignatures.has(stId)) {
+            if (stId && emittedRows.has(stId)) {
               const cleared = createNormalizedMessage({
                 sessionId: appId,
                 provider,
@@ -744,7 +751,7 @@ const runtime: IProviderRuntime = {
                 role: 'assistant',
                 content: '',
               });
-              emittedSignatures.delete(stId);
+              emittedRows.delete(stId);
               send(cleared);
             }
           }
