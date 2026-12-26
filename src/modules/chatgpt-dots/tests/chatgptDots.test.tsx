@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Suspense } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -120,7 +121,11 @@ describe('ChatGPT Dots frontend integration', () => {
       Response.json({ success: true, data: { revoked: true } }),
     );
 
-    render(<ChatgptDotsSection />);
+    render(
+      <Suspense fallback={null}>
+        <ChatgptDotsSection />
+      </Suspense>,
+    );
 
     expect((await screen.findAllByText('https://mintcli.example.com/mcp')).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Business \(owner@example\.com\)/)).toBeTruthy();
@@ -177,7 +182,9 @@ describe('ChatGPT Dots frontend integration', () => {
     const onRedirect = vi.fn();
     render(
       <MemoryRouter initialEntries={['/oauth/authorize?response_type=code&client_id=https%3A%2F%2Fchatgpt.com%2Foauth%2Fclient.json&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector_platform_oauth_redirect&code_challenge=abc&code_challenge_method=S256&state=st-1']}>
-        <OAuthAuthorizePage onRedirect={onRedirect} />
+        <Suspense fallback={null}>
+          <OAuthAuthorizePage onRedirect={onRedirect} />
+        </Suspense>
       </MemoryRouter>,
     );
 

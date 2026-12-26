@@ -1,6 +1,6 @@
-import type Database from 'better-sqlite3';
 
-import { getConnection } from '@/modules/database/connection.js';
+import { featureDatabase } from '@/modules/database/feature-database.js';
+import { ACCOUNT_QUOTA_SNAPSHOTS_TABLE_SCHEMA_SQL } from '@/modules/database/schema.js';
 import type { AnyRecord } from '@/shared/types.js';
 
 export type PersistedQuotaSnapshot = {
@@ -17,43 +17,9 @@ export type PersistedQuotaSnapshot = {
   updatedAt: number;
 };
 
-const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS account_quota_snapshots (
-    connection_id TEXT PRIMARY KEY,
-    provider TEXT NOT NULL,
-    status TEXT NOT NULL,
-    plan_type TEXT,
-    windows_json TEXT NOT NULL,
-    source TEXT,
-    reason TEXT,
-    reset_credits_json TEXT,
-    dashboard_url TEXT,
-    checked_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-`;
-
-const initializedDbs = new WeakSet<Database.Database>();
 const memoryFallback = new Map<string, PersistedQuotaSnapshot>();
 
-function shouldUseMemoryOnly(): boolean {
-  return process.env.NODE_ENV === 'test' && !process.env.DATABASE_PATH;
-}
-
-function openDb(): Database.Database | null {
-  if (shouldUseMemoryOnly()) return null;
-  try {
-    const db = getConnection();
-    if (!db.open) return null;
-    if (!initializedDbs.has(db)) {
-      db.exec(SCHEMA_SQL);
-      initializedDbs.add(db);
-    }
-    return db;
-  } catch {
-    return null;
-  }
-}
+const openDb = featureDatabase('Account quotas', ACCOUNT_QUOTA_SNAPSHOTS_TABLE_SCHEMA_SQL);
 
 type SnapshotRow = {
   connection_id: string;
