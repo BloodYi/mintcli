@@ -10,6 +10,8 @@ vi.mock('@/shared/context/ThemeContext', () => ({ useTheme: vi.fn() }));
 
 describe('AnimatedThemeBackdrop', () => {
   test.each([
+    ['aris', 'light', 'aris-desktop.webm', 'aris-desktop.mp4', 'aris-desktop.webp', '0.66', '50% 24%', '50% 24%'],
+    ['aris', 'dark', 'aris-desktop.webm', 'aris-desktop.mp4', 'aris-desktop.webp', '0.68', '50% 24%', '50% 24%'],
     ['bella', 'light', 'bella-light-4k-live2d-v2.webm', 'bella-light-4k-live2d-v2.mp4', 'bella-light-4k-poster.webp', '0.66', '62% 24%', '54% 22%'],
     ['bella', 'dark', 'bella-dark-4k-live2d-v2.webm', 'bella-dark-4k-live2d-v2.mp4', 'bella-dark-4k-poster.webp', '0.68', '62% 24%', '52% 22%'],
     ['mygo', 'light', 'mygo-light-4k-live2d-v2.webm', 'mygo-light-4k-live2d-v2.mp4', 'mygo-light-4k-poster.webp', '0.66', '64% 30%', '50% 24%'],
@@ -302,4 +304,56 @@ describe('Oregairu illustrated backdrop', () => {
     expect(container.querySelector('video,[data-oregairu-wind],[data-season-air]')).toBeNull();
     unmount();
   });
+});
+
+test('Bella Sunset uses its own masks, respects reduced motion and can be disabled', () => {
+  const state = {
+    activeTheme: 'bellaSunset', intensity: 'standard', customBackdrops: {}, ready: true,
+    setIntensity: vi.fn(), uploadBackdrop: vi.fn(), resetBackdrop: vi.fn(),
+  } as const;
+  vi.mocked(useAnimatedThemes).mockReturnValue(state);
+  vi.mocked(useTheme).mockReturnValue({
+    isDarkMode: false, themeMode: 'bellaSunset', skinAppearance: 'light',
+    setThemeMode: vi.fn(), toggleDarkMode: vi.fn(), setSkinAppearance: vi.fn(),
+  });
+  const { container, unmount } = render(<AnimatedThemeBackdrop />);
+  expect(container.querySelector('img')?.src).toContain('bellaSunset.webp');
+  expect(container.querySelector('canvas')).toBeTruthy();
+  expect(container.querySelector('video, source')).toBeNull();
+  unmount();
+  document.documentElement.dataset.reducedMotion = 'true';
+  try {
+    const view = render(<AnimatedThemeBackdrop />);
+    expect(view.container.querySelector('img')).toBeTruthy();
+    expect(view.container.querySelector('canvas, .sunset-petal')).toBeNull();
+    vi.mocked(useAnimatedThemes).mockReturnValue({ ...state, intensity: 'off' });
+    view.rerender(<AnimatedThemeBackdrop />);
+    expect(view.container.firstChild).toBeNull();
+  } finally {
+    delete document.documentElement.dataset.reducedMotion;
+  }
+});
+
+test('Aris keeps explicit playback and interaction accessible in reduced motion', () => {
+  document.documentElement.dataset.reducedMotion = 'true';
+  try {
+    vi.mocked(useTheme).mockReturnValue({
+      isDarkMode: false, themeMode: 'aris', skinAppearance: 'light',
+      setThemeMode: vi.fn(), toggleDarkMode: vi.fn(), setSkinAppearance: vi.fn(),
+    });
+    vi.mocked(useAnimatedThemes).mockReturnValue({
+      activeTheme: 'aris', intensity: 'standard', customBackdrops: {}, ready: true,
+      setIntensity: vi.fn(), uploadBackdrop: vi.fn(), resetBackdrop: vi.fn(),
+    });
+    const view = render(<AnimatedThemeBackdrop />);
+    expect(view.container.querySelector('video,canvas')).toBeNull();
+    expect(document.querySelector('.aris-launch[aria-haspopup="dialog"]')).toBeTruthy();
+    const play = document.querySelector('.aris-launch[aria-pressed]')!;
+    fireEvent.click(play);
+    expect(play.getAttribute('aria-pressed')).toBe('true');
+    view.unmount();
+    expect(document.querySelector('.aris-actions')).toBeNull();
+  } finally {
+    delete document.documentElement.dataset.reducedMotion;
+  }
 });

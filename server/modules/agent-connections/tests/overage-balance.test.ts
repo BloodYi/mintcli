@@ -29,6 +29,11 @@ test('builds unified overage balance snapshots for agy, codex, claude and cursor
   assert.equal(agyOff.canToggleNative, true);
   assert.match(agyOff.balanceLabel, /350/);
 
+  // 0 without a report means the CLI did not say, not that the balance is empty.
+  const agyUnread = buildAntigravityOverageBalance('antigravity:u1', { credits: 0, creditsReported: false, useG1Credits: true });
+  assert.equal(agyUnread.balanceAmount, null);
+  assert.equal(agyUnread.balanceLabel, '已开启 AI Credits');
+
   const agyManaged = buildAntigravityOverageBalance('antigravity:ws', {
     status: 'managed',
     quotaMode: 'managed',
@@ -44,6 +49,14 @@ test('builds unified overage balance snapshots for agy, codex, claude and cursor
   assert.equal(codexDefault.controlMode, 'local_guard');
   assert.equal(codexDefault.balanceAmount, 42.5);
   assert.match(codexDefault.balanceLabel, /42\.5 Credits/);
+
+  const expiring = [{ granted: 1250, remaining: 947.53756, expiresAt: 1800823434 }];
+  const codexWorkspace = buildCodexOverageBalance('codex:c1', {
+    credits: { hasCredits: true, unlimited: false, balance: '2197.53756', expiring },
+  });
+  assert.equal(codexWorkspace.balanceLabel, '剩余 2,197.5 Credits');
+  assert.equal(codexWorkspace.balanceAmount, 2197.53756);
+  assert.deepEqual(codexWorkspace.expiring, expiring);
 
   setOveragePreference('codex:c1', { guardEnabled: false });
   const codexOff = buildCodexOverageBalance('codex:c1', {

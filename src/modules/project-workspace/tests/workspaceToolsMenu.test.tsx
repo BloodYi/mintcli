@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, test, vi } from 'vitest';
 
+import { AnimatedThemeBackdrop, AnimatedThemesProvider } from '@/modules/animated-themes';
+import { ThemeProvider } from '@/shared/context/ThemeContext';
 import type { AppTab, Project } from '@/shared/types';
+import { writeUserPreference } from '@/shared/userSettings';
 
 /**
  * What is opened now and then lives behind one 工具 menu in the desktop header
@@ -106,6 +109,36 @@ test('the menu opens an enabled plugin and marks the one already open', () => {
   assert.equal(within(menu).queryByText('Disabled Plugin'), null);
   fireEvent.click(within(menu).getByRole('menuitem', { name: 'Token Monitor' }));
   assert.deepEqual(props.setActiveTab.mock.calls, [['plugin:token-monitor']]);
+});
+
+test('Aris keeps one interaction button at the end of the toolbar across layout changes', () => {
+  const workspace = (mobile: boolean) => (
+    <ThemeProvider>
+      <AnimatedThemesProvider>
+        <AnimatedThemeBackdrop />
+        <WorkspaceHeader activeTab="chat" setActiveTab={vi.fn()} selectedProject={project} selectedSession={null}
+          shouldShowBrowserTab={false} shouldShowTasksTab={false} isMobile={mobile}
+          onMenuClick={vi.fn()} onOpenMobileControls={vi.fn()} onRenameSession={vi.fn(async () => true)} />
+      </AnimatedThemesProvider>
+    </ThemeProvider>
+  );
+  const view = render(workspace(false));
+  document.documentElement.dataset.reducedMotion = 'true';
+  try {
+    act(() => writeUserPreference('theme', 'aris', false));
+    for (const mobile of [false, true]) {
+      view.rerender(workspace(mobile));
+      const buttons = within(screen.getByRole('banner')).getAllByRole('button');
+      assert.equal(buttons[buttons.length - 2], screen.getByRole('button', { name: 'arisPlay' }));
+      assert.equal(buttons[buttons.length - 1], screen.getByRole('button', { name: 'arisInteract' }));
+      assert.equal(document.querySelector('body > .aris-actions'), null);
+      assert.ok(document.querySelector('body > dialog.aris-dialog'));
+    }
+  } finally {
+    act(() => writeUserPreference('theme', 'system', false));
+    delete document.documentElement.dataset.reducedMotion;
+  }
+  assert.equal(document.querySelector('.aris-actions'), null);
 });
 
 test('the menu leads to the code search and to plugin management', () => {

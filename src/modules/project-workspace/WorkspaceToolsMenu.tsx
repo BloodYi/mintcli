@@ -1,7 +1,8 @@
-import { Activity, AlertTriangle, CircleCheck, LayoutGrid, ListChecks, Puzzle, Radio, Search, Settings2, Sparkles } from 'lucide-react';
+import { GitBranch, Activity, AlertTriangle, CircleCheck, LayoutGrid, ListChecks, Puzzle, Radio, Search, Settings2, Sparkles } from 'lucide-react';
 import type { Dispatch, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { GIT_NAVIGATION } from '@/shared/constants';
 import { usePlugins } from '@/modules/plugins';
 import { useHostResources } from '@/shared/hooks/useHostResources';
 import type { AppTab } from '@/shared/types';
@@ -44,6 +45,9 @@ export default function WorkspaceToolsMenu({
     { key: 'center', label: '任务中心', description: '进行中的任务、待办与通知', icon: ListChecks, onSelect: onOpenCenter },
     { key: 'dot', label: 'Dot 控制助手', description: 'GPT 项目控制助手', icon: Sparkles, onSelect: onOpenDotAssistant },
   ];
+  for (const { event, label } of GIT_NAVIGATION) {
+    items.push({ key: event, label, icon: GitBranch, onSelect: () => window.dispatchEvent(new Event(event)) });
+  }
   if (onOpenContentSearch) {
     items.push({ key: 'search', label: '全文搜索代码', badge: 'Ctrl/⌘ Shift F', icon: Search, onSelect: onOpenContentSearch });
   }

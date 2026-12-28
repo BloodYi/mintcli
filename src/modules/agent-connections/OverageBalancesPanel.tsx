@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Copy, ExternalLink, Loader2, RefreshCw, Terminal, Wallet } from 'lucide-react';
 
+import { BalanceExpiry } from '@/modules/agent-connections/BalanceExpiry';
 import { api, readApiJson } from '@/shared/api';
 import { LLMProviderLogo } from '@/shared/ui';
 import type {
@@ -20,7 +21,7 @@ const PROVIDER_META: Record<OverageProvider, { label: string; subtitle: string; 
   },
   codex: {
     label: 'Codex CLI',
-    subtitle: 'OpenAI 基础配额耗尽后会自动消耗账号/团队 Credits（无官方独立开关）；关闭时 MintCLI 自动拦截超额任务。',
+    subtitle: '显示账号/工作空间的剩余 Credits 与到期时间。OpenAI 基础配额耗尽后会自动消耗 Credits（无官方独立开关）；关闭时 MintCLI 自动拦截超额任务。',
     billingUrl: 'https://chatgpt.com/settings/usage',
   },
   claude: {
@@ -246,6 +247,7 @@ POST ${origin}/api/agent/overage-balances/<id>   # Body: {"enabled": true|false}
                             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
                               {item.email && item.email !== item.name && <span>{item.email}</span>}
                               <span className="font-medium text-foreground/85">{ob.balanceLabel}</span>
+                              <BalanceExpiry balance={ob} />
                               <code className="rounded bg-muted/80 px-1 font-mono text-[10px]">{item.id}</code>
                             </div>
                           </div>

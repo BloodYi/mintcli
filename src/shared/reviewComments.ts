@@ -170,6 +170,16 @@ export function removeReviewComment(projectId: string, id: string): void {
   persistState(next);
 }
 
+/** Chat submission removes only the immutable versions actually sent. Edits replace objects. */
+export function consumeReviewComments(projectId: string, submitted: readonly ReviewCommentItem[]): void {
+  const current = stateByProject[projectId];
+  if (!current || !submitted.length) return;
+  const remaining = current.filter((item) => !submitted.includes(item));
+  if (remaining.length === current.length) return;
+  if (!remaining.length) clearReviewComments(projectId);
+  else persistState({ ...stateByProject, [projectId]: remaining });
+}
+
 export function clearReviewComments(projectId: string): void {
   if (!stateByProject[projectId]) return;
   const next = { ...stateByProject };

@@ -23,6 +23,8 @@ type GitStatusFileGroup = 'modified' | 'added' | 'deleted' | 'untracked';
 /** Installed skins, with upstream appearance modes and their settings translation keys. */
 export const THEME_SKINS = [
   { id: 'bella', appearance: 'system', label: 'bella', animated: true },
+  { id: 'bellaSunset', appearance: 'system', label: 'bellaSunset', animated: true },
+  { id: 'aris', appearance: 'system', label: 'aris', animated: true },
   { id: 'mygo', appearance: 'system', label: 'mygo', animated: true },
   { id: 'gbc', appearance: 'system', label: 'gbc', animated: true },
   { id: 'mujica', appearance: 'system', label: 'mujica', animated: true },
@@ -51,16 +53,13 @@ export const MINTCLI_WORDMARK_FONT_FAMILY =
 //----------------- APPLICATION VERSION ------------
 
 /**
- * Version of the installed package, baked into the client bundle at build time.
- * Compare it with the version reported by `/health` to detect a package that was
- * updated without restarting the server. Empty outside a Vite build (for example
- * under the `tsx` test runner), where no build-time value is injected.
+ * Version of the installed client, baked into the bundle at build time. Compare it with the
+ * published one to find an update. Empty outside a Vite build (for example under the `tsx`
+ * test runner), where no build-time value is injected.
  */
 export const APP_VERSION: string = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
-/** Public release label for the sidebar and About. Health checks compare the full npm version. */
-export const APP_DISPLAY_VERSION = APP_VERSION === '1.0.1' ? '1.01' : APP_VERSION;
-/** The exact client build used to check the MintCLI main branch. */
-export const APP_COMMIT = typeof __APP_COMMIT__ === 'string' ? __APP_COMMIT__ : '';
+/** Oldest server version this client works with. `/health` reporting an older one means it was not restarted. */
+export const APP_SERVER_VERSION: string = typeof __APP_SERVER_VERSION__ === 'string' ? __APP_SERVER_VERSION__ : '';
 
 // ---------------------------
 
@@ -293,3 +292,10 @@ export const ESCAPE_LAYER_SELECTOR = '[data-escape-layer], [aria-modal="true"], 
 
 /** File search and name pickers use this response header to distinguish a complete listing from a limited result. */
 export const FILE_TREE_TRUNCATION_HEADER = 'X-File-Tree-Truncated';
+
+/** WorkspaceMain handles these navigation events from the tools menu, mobile sheet and command palette. */
+export const GIT_NAVIGATION = [
+  { view: 'turns', event: 'mintcli:review-turns', label: '逐轮审查', keywords: 'git diff review turns' },
+  { view: 'worktrees', event: 'mintcli:manage-worktrees', label: '管理工作树', keywords: 'git worktrees' },
+  { view: 'compare', event: 'mintcli:compare-branches', label: '比较分支', keywords: 'git compare branches' },
+] as const;

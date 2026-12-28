@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   ChangeEvent,
   Dispatch,
@@ -29,7 +29,7 @@ import { useReviewCommentActions } from '@/modules/chat/hooks/useReviewCommentAc
 import { getNotificationSessionSummary, useSendOptions } from '@/modules/chat/hooks/useSendOptions';
 import { useSlashCommands } from '@/modules/chat/hooks/useSlashCommands';
 import { stashPromptText } from '@/modules/chat/utils/promptStashStore';
-import { clearReviewComments, formatReviewCommentsForPrompt, useProjectReviewComments } from '@/shared/reviewComments';
+import { consumeReviewComments, formatReviewCommentsForPrompt, useProjectReviewComments } from '@/shared/reviewComments';
 
 function createClientMessageId(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -333,9 +333,25 @@ export function useChatComposerState({
   // Read at send time through a ref: the map changes on every poll, and a
   // submit handler rebuilt that often would re-render the whole composer.
   const processingSessionsRef = useRef(processingSessions);
-  useEffect(() => {
+  // An upload can span turn completion or a session switch. Read committed activity at dispatch.
+  const loadingRef = useRef(isLoading);
+  useLayoutEffect(() => {
     processingSessionsRef.current = processingSessions;
-  }, [processingSessions]);
+    loadingRef.current = isLoading;
+  }, [processingSessions, isLoading]);
+
+  const consumeAttachments = useCallback((submitted: File[]) => {
+    if (!submitted.length) return;
+    if (attachedFilesRef.current === submitted) {
+      clearAttachedFiles();
+      return;
+    }
+    // The attachment hook keys upload records by File, including same-name files.
+    for (const file of submitted) {
+      const index = attachedFilesRef.current.indexOf(file);
+      if (index >= 0) removeAttachment(index);
+    }
+  }, [attachedFilesRef, clearAttachedFiles, removeAttachment]);
 
   const { backgroundSendPrompt, askBeforeSendingOverBackgroundWork, resolveBackgroundSendPrompt } = useBackgroundSendPrompt();
 
@@ -548,7 +564,12 @@ export function useChatComposerState({
       // call, but not one to make for them — and queueing behind the work,
       // which the server holds until it finishes, is the safe alternative.
       const backgroundActivity = processingSessionsRef.current?.get(targetSessionId);
-      if (backgroundActivity?.background && !isLoading) {
+      const stillRunning = () => {
+        if (sessionKeyRef.current === targetSessionId) return loadingRef.current;
+        const activity = targetSessionId && processingSessionsRef.current?.get(targetSessionId);
+        return Boolean(activity && !activity.background);
+      };
+      if (backgroundActivity?.background && !stillRunning()) {
         const work = ownBackgroundTasks(backgroundActivity.tasks ?? [])
           .map((task) => describeBackgroundTask(task, t));
         const choice = await askBeforeSendingOverBackgroundWork(work);
@@ -562,12 +583,16 @@ export function useChatComposerState({
             return;
           }
           // Attachments were uploaded above; queue the same descriptors.
-          await queueMessage({
-            content: currentInput,
+          const persisted = await queueMessage({
+            content: messageContent,
             attachments: currentAttachments,
             uploadedAttachments,
-            options: buildSendOptions(currentInput),
-          }, targetSessionId);
+            options: buildSendOptions(messageContent),
+          }, targetSessionId, currentInput);
+          if (persisted && submittedScope === draftScopeRef.current) consumeAttachments(currentAttachments);
+          if (persisted && activeReviewComments.length) {
+            consumeReviewComments(selectedProject.projectId, activeReviewComments);
+          }
           return;
         }
       }
@@ -629,7 +654,7 @@ export function useChatComposerState({
             summary: createdSessionName,
           });
         }
-        if (attachedFilesRef.current === currentAttachments) clearAttachedFiles();
+        if (!queuedSubmission) consumeAttachments(currentAttachments);
         addMessage(userMessage);
         setIsUserScrolledUp(false);
         setTimeout(() => scrollToBottom(), 100);
@@ -639,7 +664,7 @@ export function useChatComposerState({
       // already in flight, keep its live status text intact while continuing.
       onSessionProcessing?.(
         targetSessionId,
-        isLoading ? undefined : { statusText: null, canInterrupt: true },
+        stillRunning() ? undefined : { statusText: null, canInterrupt: true },
       );
 
       // Recorded under the (possibly just-allocated) session id, so the first
@@ -648,14 +673,13 @@ export function useChatComposerState({
       // consecutive-duplicate check keeps this second call a no-op.
       recordSentMessage(currentInput || messageContent, targetSessionId);
       if (activeReviewComments.length > 0 && selectedProject?.projectId) {
-        clearReviewComments(selectedProject.projectId);
+        consumeReviewComments(selectedProject.projectId, activeReviewComments);
       }
     },
     [
       selectedSession,
       askBeforeSendingOverBackgroundWork,
       attachedFiles,
-      attachedFilesRef,
       buildSendOptions,
       clearAttachedFiles,
       currentSessionId,
@@ -664,7 +688,7 @@ export function useChatComposerState({
       executeCommand,
       fastMode,
       setInput,
-      isLoading,
+      consumeAttachments,
       onSessionProcessing,
       onSessionEstablished,
       onOpenSideChat,

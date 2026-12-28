@@ -98,6 +98,16 @@ export default function QuickSettingsContent({
           </span>
           <DarkModeToggle />
         </div>
+        <div className="space-y-2">
+          <span className="text-sm">阅读模式</span>
+          <div className="grid grid-cols-3 gap-1" role="group" aria-label="阅读模式">
+            {([['custom', '个性化'], ['standard', '标准'], ['minimal', '极简']] as const).map(([key, label]) => (
+              <button type="button" key={key} aria-pressed={uiAppearance.readingMode === key}
+                className="min-h-10 rounded-lg border text-xs aria-pressed:border-primary aria-pressed:bg-primary/10 aria-pressed:text-primary"
+                onClick={() => updateUiAppearance('readingMode', key)}>{label}</button>
+            ))}
+          </div>
+        </div>
         <LanguageSelector compact />
         <div className="space-y-1.5 rounded-lg border border-border/50 bg-muted/30 p-3">
           <div className="flex items-center justify-between text-sm text-foreground">

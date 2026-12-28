@@ -151,6 +151,47 @@ function makeDisjointTokens(fields: {
   };
 }
 
+const reportsClaudeCacheSplit = (usage: Row) => usage.cache_read_input_tokens != null || usage.cache_creation_input_tokens != null;
+
+/**
+ * Used by session-history.service.ts and supplemental-usage.service.ts to combine the usage lines Claude
+ * Code writes for one reply. Earlier lines can hold partial counts, so the largest count wins per field.
+ * An `input_tokens` without cache keys is the whole prompt, so a line that reports the cache split
+ * supersedes it. Mirrors `mergeClaudeUsage` of the pinned upstream parser, which session totals come from.
+ */
+export function mergeClaudeUsage(merged: Row, next: Row): Row {
+  const largest = (key: string) => Math.max(safeCount(merged[key]), safeCount(next[key]));
+  const mergedSplit = reportsClaudeCacheSplit(merged);
+  const nextSplit = reportsClaudeCacheSplit(next);
+  const oneHourWrites = Math.max(safeCount(merged.cache_creation?.ephemeral_1h_input_tokens), safeCount(next.cache_creation?.ephemeral_1h_input_tokens));
+  return {
+    ...merged,
+    ...next,
+    input_tokens: mergedSplit === nextSplit ? largest('input_tokens') : (nextSplit ? next.input_tokens : null) ?? merged.input_tokens,
+    output_tokens: largest('output_tokens'),
+    ...(mergedSplit || nextSplit ? {
+      cache_read_input_tokens: largest('cache_read_input_tokens'),
+      cache_creation_input_tokens: largest('cache_creation_input_tokens'),
+    } : {}),
+    ...(oneHourWrites > 0 ? { cache_creation: { ...next.cache_creation, ephemeral_1h_input_tokens: oneHourWrites } } : {}),
+    ...(merged.speed === 'fast' || next.speed === 'fast' ? { speed: 'fast' } : {}),
+  };
+}
+
+function claudeTokens(usage: Row, reasoning: number | null): MonitorTokens {
+  const tokens = makeDisjointTokens({
+    input: usage.input_tokens,
+    output: usage.output_tokens,
+    cacheRead: usage.cache_read_input_tokens,
+    cacheWrite: usage.cache_creation_input_tokens,
+    reasoning,
+  });
+  // Claude Code writes 1-hour prompt cache entries, billed above the 5-minute rate.
+  const cacheWrite1h = Math.min(tokens.cacheWrite, safeCount(usage.cache_creation?.ephemeral_1h_input_tokens));
+  if (cacheWrite1h > 0) tokens.cacheWrite1h = cacheWrite1h;
+  return tokens;
+}
+
 /** Used by the monitor service to summarize entire indexed transcripts without loading reply/tool bodies. */
 export async function readSessionHistory(sessionId: string, filePath: string, provider = 'codex') {
   const compressed = isCompressedTranscript(filePath);
@@ -194,7 +235,7 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
   const seenClaudeLineUuids = new Set<string>();
   const claudeTurnsById = new Map<
     string,
-    { startMs: number | null; event: MonitorTimedUsageEvent; evidence: ReplyModelEvidence | null }
+    { startMs: number | null; usage: Row; event: MonitorTimedUsageEvent; evidence: ReplyModelEvidence | null }
   >();
   let pendingClaudeStartMs: number | null = null;
 
@@ -381,10 +422,10 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
               : [];
             const existing = msgId ? claudeTurnsById.get(msgId) : undefined;
             if (existing) {
-              if (reasoning !== null) {
-                existing.event.reasoningTokens = reasoning;
-                existing.event.tokens.reasoning = reasoning;
-              }
+              existing.usage = mergeClaudeUsage(existing.usage, u);
+              if (reasoning !== null) existing.event.reasoningTokens = Math.max(existing.event.reasoningTokens ?? 0, reasoning);
+              existing.event.tokens = claudeTokens(existing.usage, existing.event.reasoningTokens ?? null);
+              if (existing.usage.speed === 'fast') existing.event.serviceTier = 'fast';
               existing.event.tools = [...new Set([...(existing.event.tools || []), ...tools])];
               if (at !== null && existing.startMs !== null && at > existing.startMs) {
                 const span = at - existing.startMs;
@@ -409,16 +450,7 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
                   ? at - pendingClaudeStartMs
                   : null;
               pendingClaudeStartMs = null;
-              const tokens = makeDisjointTokens({
-                input: u.input_tokens,
-                output: u.output_tokens,
-                cacheRead: u.cache_read_input_tokens,
-                cacheWrite: u.cache_creation_input_tokens,
-                reasoning,
-              });
-              // Claude Code writes 1-hour prompt cache entries, billed above the 5-minute rate.
-              const cacheWrite1h = Math.min(tokens.cacheWrite, safeCount(u.cache_creation?.ephemeral_1h_input_tokens));
-              if (cacheWrite1h > 0) tokens.cacheWrite1h = cacheWrite1h;
+              const tokens = claudeTokens(u, reasoning);
               const tokensPerSec = computeTokensPerSec(tokens.output, durationMs);
               const turnEvent: MonitorTimedUsageEvent = {
                 kind: 'turn',
@@ -438,7 +470,7 @@ export async function readSessionHistory(sessionId: string, filePath: string, pr
                 latestEvidence.tokensPerSec = tokensPerSec;
               }
               if (msgId) {
-                claudeTurnsById.set(msgId, { startMs, event: turnEvent, evidence: latestEvidence });
+                claudeTurnsById.set(msgId, { startMs, usage: u, event: turnEvent, evidence: latestEvidence });
               }
             }
           }

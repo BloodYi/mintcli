@@ -160,6 +160,7 @@
     "projectsScanned_many": "{{count}} proyectos examinados"
   },
   "recent": {
+    "filters": {"all": "Todo", "working": "En curso", "attention": "Atención", "active": "Activo", "settled": "Finalizado", "snoozed": "Luego"},
     "title": "Conversaciones recientes",
     "emptyTitle": "Aún no hay conversaciones",
     "emptyDescription": "Aquí aparecerán tus conversaciones más recientes.",

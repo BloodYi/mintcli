@@ -117,13 +117,17 @@ export function useQueuedDraft({
   // anything typed since, and the composer says so, rather than showing a card
   // nothing will send.
   const queueMessage = useCallback(
-    async (durableDraft: QueuedDraft, queuedSessionKey: string | null) => {
+    async (durableDraft: QueuedDraft, queuedSessionKey: string | null, originalText: string) => {
       if (composerGeneration.current !== draftGeneration()) return;
       const queuedFromOpenComposer = !queuedSessionKey || sessionKeyRef.current === queuedSessionKey;
-      if (queuedFromOpenComposer) {
+      // A review is serialized into the wire payload only. Restore plain text on rejection.
+      const clearedText = queuedFromOpenComposer && inputValueRef.current === originalText;
+      const clearedFiles = queuedFromOpenComposer && attachedFilesRef.current === durableDraft.attachments;
+      if (clearedFiles) clearAttachedFiles();
+      let removedDraft = clearedText;
+      if (clearedText) {
         setInput('');
         inputValueRef.current = '';
-        clearAttachedFiles();
         resetCommandMenuState();
         setIsTextareaExpanded(false);
         if (textareaRef.current) {
@@ -132,7 +136,8 @@ export function useQueuedDraft({
         if (draftScopeRef.current) {
           writeDraftText(draftScopeRef.current, '');
         }
-      } else if (queuedSessionKey && readDraftText(queuedSessionKey) === durableDraft.content) {
+      } else if (!queuedFromOpenComposer && queuedSessionKey && readDraftText(queuedSessionKey) === originalText) {
+        removedDraft = true;
         // The user changed sessions during the upload. The composer they left
         // still holds the text as its draft: clear it, or going back and
         // pressing Enter would queue the same message a second time.
@@ -170,20 +175,20 @@ export function useQueuedDraft({
             timestamp: new Date(),
           });
           const withTypedSince = (typedSince: string) => (
-            [durableDraft.content, typedSince].filter((part) => part.trim()).join('\n\n')
+            [originalText, typedSince].filter((part) => part.trim()).join('\n\n')
           );
           if (sessionKeyRef.current === queuedSessionKey) {
-            const restored = withTypedSince(inputValueRef.current);
-            setInput(restored);
-            inputValueRef.current = restored;
-            if (queuedFromOpenComposer) {
+            if (removedDraft) {
+              const restored = withTypedSince(inputValueRef.current);
+              setInput(restored);
+              inputValueRef.current = restored;
+              if (draftScopeRef.current) writeDraftText(draftScopeRef.current, restored);
+            }
+            if (clearedFiles) {
               setAttachedFiles((current) => [...durableDraft.attachments, ...current]);
               seedUploadedAttachmentStates(durableDraft.attachments, durableDraft.uploadedAttachments);
             }
-            if (draftScopeRef.current) {
-              writeDraftText(draftScopeRef.current, restored);
-            }
-          } else {
+          } else if (removedDraft) {
             // Browser files cannot follow it into a composer that is not open.
             writeDraftText(queuedSessionKey, withTypedSince(readDraftText(queuedSessionKey)));
           }
@@ -200,7 +205,7 @@ export function useQueuedDraft({
       // sessions meanwhile, the durable record is already enough; do not
       // attach its UI card to the newly opened composer.
       if (queuedSessionKey && sessionKeyRef.current !== queuedSessionKey) {
-        return;
+        return true;
       }
 
       queuedDraftSessionRef.current = queuedSessionKey;
@@ -213,9 +218,10 @@ export function useQueuedDraft({
           ? [...previous.attachments, ...queuedCard.attachments]
           : queuedCard.attachments,
       }));
+      return Boolean(queuedSessionKey);
     },
     [
-      addMessage, clearAttachedFiles, recordSentMessage, resetCommandMenuState, seedUploadedAttachmentStates, setInput, t,
+      attachedFilesRef, addMessage, clearAttachedFiles, recordSentMessage, resetCommandMenuState, seedUploadedAttachmentStates, setInput, t,
       // Refs and setters never change; they are listed because this hook receives them.
       composerGeneration, draftScopeRef, inputValueRef, sessionKeyRef, setAttachedFiles, setIsTextareaExpanded, textareaRef,
     ],

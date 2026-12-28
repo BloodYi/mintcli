@@ -217,8 +217,8 @@ export const agentConnectionsService = {
           subscription_tier: quota.subscription_tier,
           quota_mode: quota.quota_mode,
           dashboard_url: quota.dashboard_url,
-          credits: quota.credits,
-          credits_reported: quota.credits_reported,
+          // Without a balance read the bridge repeats what it last knew, or 0 when it never read one.
+          ...(options?.includeCredits === false && !quota.credits_reported ? {} : { credits: quota.credits, credits_reported: quota.credits_reported }),
           credits_ineligible: quota.credits_ineligible,
           use_g1_credits: quota.use_g1_credits,
           credits_billing_url: quota.credits_billing_url,

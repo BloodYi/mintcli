@@ -144,6 +144,7 @@
     "projectsScanned_other": "{{count}} proyek dipindai"
   },
   "recent": {
+    "filters": {"all": "Semua", "working": "Berjalan", "attention": "Perhatian", "active": "Aktif", "settled": "Selesai", "snoozed": "Nanti"},
     "title": "Percakapan terbaru",
     "emptyTitle": "Belum ada percakapan",
     "emptyDescription": "Percakapan yang paling baru diperbarui akan muncul di sini.",

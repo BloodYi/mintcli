@@ -1,4 +1,7 @@
 {
+  "recent": {
+    "filters": {"all": "Tümü", "working": "Çalışıyor", "attention": "İlgilen", "active": "Etkin", "settled": "Bitti", "snoozed": "Sonra"}
+  },
   "projects": {
     "title": "Projeler",
     "newProject": "Yeni Proje",

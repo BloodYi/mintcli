@@ -19,6 +19,8 @@ const SKIN_APPEARANCES = [
 
 const DYNAMIC_COVERS = {
   bella: { light: 'themes/bella-light-4k-cover.webp', dark: 'themes/bella-dark-4k-cover.webp' },
+  bellaSunset: { light: 'themes/bellaSunset.webp', dark: 'themes/bellaSunset.webp' },
+  aris: { light: 'themes/aris-desktop.webp', dark: 'themes/aris-desktop.webp' },
   mygo: { light: 'themes/mygo-light-4k-cover.webp', dark: 'themes/mygo-dark-4k-cover.webp' },
   gbc: { light: 'themes/gbc-light-4k-cover.webp', dark: 'themes/gbc-dark-4k-cover.webp' },
   oregairu: { light: 'themes/oregairu-v2-light.webp', dark: 'themes/oregairu-v2-dark.webp' },

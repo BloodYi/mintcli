@@ -41,7 +41,7 @@ describe('AppearanceThemePicker dual-mode skins', () => {
     expect(choices[2].getAttribute('aria-pressed')).toBe('true');
     expect(choices[1].getAttribute('aria-pressed')).toBe('false');
 
-    for (const dynamicSkin of ['gbc', 'mujica', 'oregairu'] as const) {
+    for (const dynamicSkin of ['gbc', 'mujica', 'oregairu', 'bellaSunset', 'aris'] as const) {
       const card = screen.getByText(`appearanceSettings.skins.${dynamicSkin}`).closest('button')!.parentElement!;
       if (dynamicSkin === 'oregairu') {
         expect(card.querySelector('img')?.getAttribute('src')).toContain('themes/oregairu-v2-');

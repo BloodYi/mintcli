@@ -14,6 +14,9 @@ import type {
   ScheduledMessage,
 } from '@/shared/types';
 import { summarizeMonitorCost, summarizeMonitorSessionCost } from '@/shared/utils';
+import TaskReply, { DraftRecovery } from '@/modules/project-workspace/TaskReply';
+import ReviewCycle from '@/modules/project-workspace/ReviewCycle';
+import SessionDesk from '@/modules/project-workspace/SessionDesk';
 import { Comparison } from '@/modules/project-workspace/Comparison';
 
 type Run = {
@@ -27,7 +30,7 @@ type Run = {
 type Queue = { scope: string; queuedMessage?: { content?: string } };
 type Checkpoint = { id: string; time: string; hash: string };
 type WindowInfo = { bucket: string; model?: string; type?: string; note?: string; remainingPercent: number | null; resetsAt?: number };
-const TABS = ['任务', '账号', '用量', '并排对比', '模板', '检查点', '诊断'] as const;
+const TABS = ['任务', '分屏', '账号', '用量', '双账号协作', '并排对比', '模板', '检查点', '诊断'] as const;
 const LABELS = { pending: '定时', processing: '执行中', failed: '失败', sent: '已完成', cancelled: '已取消' };
 const BUTTON =
   'rounded-lg border border-border bg-background px-3 py-2 text-xs hover:bg-accent disabled:opacity-50';
@@ -85,6 +88,11 @@ export default function WorkspaceCenter({
   const [queued, setQueued] = useState<Queue[]>([]);
   // Filter runs, waiting messages and historical tasks together.
   const [search, setSearch] = useState('');
+  // Presentation choices stay local to the current user and project.
+  const [board, setBoard] = useState(() => preference(scope + '/board') === 'yes');
+  const [provider, setProvider] = useState('');
+  const [sortQuota, setSortQuota] = useState(false);
+  const [accountQuery, setAccountQuery] = useState('');
   // Quota reads may fail independently of catalog discovery.
   const [catalog, setCatalog] = useState<AgentConnectionsCatalog>();
   const [quotas, setQuotas] = useState<Record<string, WindowInfo[]>>({});
@@ -275,6 +283,16 @@ export default function WorkspaceCenter({
     )
     .sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred) || score(b.id) - score(a.id))[0];
 
+  const titles = new Map((project.sessions ?? []).map(item => [item.id, item.summary || item.name || item.title]));
+  const activeRows = runs.filter(r => matches([r.provider, r.sessionId, r.statusText, titles.get(r.sessionId), '运行'].join(' ')));
+  const waitingRows = queued.filter(q => matches(q.scope + q.queuedMessage?.content + '排队'));
+  const scheduled = filtered.filter(task => task.status === 'pending' || task.status === 'processing');
+  const past = filtered.filter(task => task.status !== 'pending' && task.status !== 'processing');
+  const accounts = catalog?.connections.filter(item => (!provider || provider === item.provider)
+    && [item.name, item.model, item.provider].join(' ').toLowerCase().includes(accountQuery.toLowerCase().trim()));
+  const availableQuota = (id: string) => Number.isFinite(score(id)) ? score(id) : -1;
+  if (sortQuota) accounts?.sort((a, b) => availableQuota(b.id) - availableQuota(a.id));
+
   return createPortal(
     <dialog
       ref={dialog}
@@ -335,20 +353,28 @@ export default function WorkspaceCenter({
                   通知设置
                 </button>
               </div>
+              <DraftRecovery />
+              <button type="button" className={BUTTON} aria-pressed={board}
+                onClick={() => { save('board', board ? 'no' : 'yes'); setBoard(!board); }}>
+                {board ? '列表视图' : '任务看板'}
+              </button>
               <p className="text-xs text-muted-foreground">
                 运行 {runs.length} · 排队 {queued.length} · 定时{' '}
                 {tasks.filter((t) => t.status === 'pending').length} · 失败{' '}
                 {tasks.filter((t) => t.status === 'failed').length}
               </p>
-              {runs
-                .filter((r) => matches(r.provider + r.sessionId + '运行'))
-                .map((run) => (
-                  <div key={run.sessionId} className={CARD}>
+              <div className={board ? 'grid items-start gap-3 md:grid-cols-3' : 'space-y-3'}>
+              <section className="min-w-0 space-y-2">
+              {board && <h3>运行中 · {activeRows.length}</h3>}
+              {activeRows.map((run) => (
+                  <div key={run.sessionId + ':' + run.startedAt} className={CARD}>
                     <strong>
                       {run.provider} · {run.background ? '后台运行' : '运行中'}
                     </strong>{' '}
                     {Math.max(0, Math.floor((checked - run.startedAt) / 60000))} 分钟
-                    <p>{run.statusText || run.sessionId}</p>
+                    <p className="break-all">{titles.get(run.sessionId) || run.sessionId}</p>
+                    {run.statusText && <p className="text-xs text-muted-foreground">{run.statusText}</p>}
+                    <TaskReply run={run} />
                     <button className={BUTTON} onClick={() => open(run.sessionId)}>
                       查看输出
                     </button>
@@ -366,9 +392,10 @@ export default function WorkspaceCenter({
                     )}
                   </div>
                 ))}
-              {queued
-                .filter((q) => matches(q.scope + q.queuedMessage?.content + '排队'))
-                .map((q) => (
+              </section>
+              <section className="min-w-0 space-y-2">
+              {board && <h3>等待中 · {waitingRows.length + scheduled.length}</h3>}
+              {waitingRows.map((q) => (
                   <div className={CARD} key={q.scope}>
                     <p>排队 · {q.queuedMessage?.content || '附件'}</p>
                     <button className={BUTTON} onClick={() => open(q.scope)}>
@@ -385,7 +412,19 @@ export default function WorkspaceCenter({
                     </button>
                   </div>
                 ))}
-              {filtered.map((task) => (
+              {board && scheduled.map(task => (
+                <div key={task.id} className={CARD}>
+                  <span className="text-xs">{LABELS[task.status]} · {new Date(task.scheduledFor).toLocaleString()}</span>
+                  <p className="line-clamp-3">{task.content || '附件'}</p>
+                  <button className={BUTTON} onClick={() => open(task.sessionId)}>打开会话</button>
+                  {task.status === 'pending' && <button className={BUTTON} disabled={busy}
+                    onClick={() => void act(() => json(api.scheduledMessages.cancel(task.id)))}>取消</button>}
+                </div>
+              ))}
+              </section>
+              <section className="min-w-0 space-y-2">
+              {board && <h3>历史与失败 · {past.length}</h3>}
+              {(board ? past : filtered).map((task) => (
                 <div key={task.id} className={CARD}>
                   <div className="text-xs text-muted-foreground">
                     {LABELS[task.status]} · {new Date(task.scheduledFor).toLocaleString()}
@@ -421,16 +460,31 @@ export default function WorkspaceCenter({
                   </div>
                 </div>
               ))}
-              {!loading && !runs.length && !queued.length && !filtered.length && <p>没有匹配的任务</p>}
+              </section>
+              </div>
+              {!loading && !activeRows.length && !waitingRows.length && !filtered.length && <p>没有匹配的任务</p>}
             </>
           )}
+          {tab === '分屏' && <SessionDesk initial={session?.id} open={open} />}
           {tab === '账号' && (
             <>
               <p>建议使用 {recommended?.name ?? '暂无可比较的额度'} · 优先项目偏好，其次比较最低剩余额度</p>
-              {catalog?.connections.map((item) => (
+              <div className="flex flex-wrap gap-2">
+                <input className={FIELD + ' flex-1'} aria-label="搜索账号" placeholder="查找账号、引擎或模型"
+                  value={accountQuery} onChange={(event) => setAccountQuery(event.target.value)} />
+                <select className={FIELD} aria-label="账号引擎" value={provider} onChange={event => setProvider(event.target.value)}>
+                  <option value="">全部引擎</option>
+                  {[...new Set(catalog?.connections.map(item => item.provider))].map(name => <option key={name}>{name}</option>)}
+                </select>
+                <button className={BUTTON} aria-pressed={sortQuota} onClick={() => setSortQuota(!sortQuota)}>
+                  {sortQuota ? '恢复原顺序' : '剩余额度优先'}
+                </button>
+              </div>
+              {accounts?.length === 0 && <p>没有匹配账号</p>}
+              {accounts?.map((item) => (
                 <section key={item.id} className={CARD}>
                   <strong>{item.name}</strong> · {item.provider} {item.model}{' '}
-                  {item.id === catalog.activeId && ' · 当前'} {item.id === preferred && ' · 项目首选'}
+                  {item.id === catalog?.activeId && ' · 当前'} {item.id === preferred && ' · 项目首选'}
                   <p>{!item.authorized ? '未授权' : !quotas[item.id]?.length ? '暂无额度数据' : ''}</p>
                   {quotas[item.id]?.map((w, index) => (
                     <div
@@ -563,6 +617,7 @@ export default function WorkspaceCenter({
               ))}
             </>
           )}
+          {tab === '双账号协作' && <ReviewCycle project={project} open={open} />}
           {tab === '并排对比' && <Comparison project={project} open={open} />}
           {tab === '模板' && (
             <>

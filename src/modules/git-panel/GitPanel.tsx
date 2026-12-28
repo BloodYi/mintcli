@@ -22,6 +22,8 @@ import GitViewTabs from '@/modules/git-panel/GitViewTabs';
 import ConfirmActionModal from '@/modules/git-panel/modals/ConfirmActionModal';
 
 type GitPanelProps = {
+  view?: GitPanelView;
+  onViewChange?: (view: GitPanelView) => void;
   selectedProject: Project | null;
   selectedSession?: ProjectSession | null;
   isMobile?: boolean;
@@ -34,6 +36,8 @@ type GitPanelProps = {
 
 /** Exported through the git-panel barrel; the project-workspace module renders it as the source-control sidebar tab. */
 export default function GitPanel({
+  view,
+  onViewChange,
   selectedProject,
   selectedSession = null,
   isMobile = false,
@@ -42,7 +46,10 @@ export default function GitPanel({
   onProjectsRefresh,
 }: GitPanelProps) {
   const { t } = useTranslation();
-  const [activeView, setActiveView] = useState<GitPanelView>('changes');
+  // Standalone hosts can still manage navigation locally.
+  const [localView, setLocalView] = useState<GitPanelView>('changes');
+  const activeView = view ?? localView;
+  const setActiveView = onViewChange ?? setLocalView;
   const [wrapText, setWrapText] = useState(true);
   const [hasExpandedFiles, setHasExpandedFiles] = useState(false);
   const [confirmAction, setConfirmAction] = useState<ConfirmationRequest | null>(null);
@@ -255,6 +262,7 @@ export default function GitPanel({
 
           {activeView === 'turns' && (
             <TurnDiffsView
+              key={JSON.stringify([selectedProject.projectId, selectedSession?.id])}
               projectId={selectedProject.projectId}
               sessionId={selectedSession?.id ?? null}
               isMobile={isMobile}

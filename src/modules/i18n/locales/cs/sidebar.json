@@ -155,6 +155,7 @@
     "projectsScanned_other": "Prohledáno {{count}} projektů"
   },
   "recent": {
+    "filters": {"all": "Vše", "working": "Běží", "attention": "Pozornost", "active": "Aktivní", "settled": "Hotovo", "snoozed": "Později"},
     "title": "Nedávné konverzace",
     "emptyTitle": "Zatím žádné konverzace",
     "emptyDescription": "Zde se zobrazí vaše naposledy aktualizované konverzace.",

@@ -4,7 +4,7 @@ import {
   storeAuthToken,
 } from '@/shared/authToken';
 import { fetchUnlessSentAhead } from '@/shared/sentAhead';
-import { IS_PLATFORM } from '@/shared/utils';
+import { IS_PLATFORM, isNewerVersion } from '@/shared/utils';
 import { readVoiceConfig, voiceConfigHeaders } from '@/shared/voiceConfig';
 import type { ApiProtocol } from '@/shared/types';
 
@@ -436,41 +436,20 @@ const pluginAssetPath = (pluginName: string, assetFile: string) =>
 // import a named method instead of assembling URLs of their own.
 
 // Public GitHub requests must never inherit MintCLI authentication headers.
-async function readMintRevision(path: string, signal: AbortSignal) {
-  const response = await fetch('https://api.github.com/repos/BloodYi/mintcli/' + path, {
-    signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store',
-  });
-  if (!response.ok) throw new Error('Version check failed');
-  return response.json();
-}
-
 export const api = {
   appVersion: {
     health: (signal: AbortSignal) => fetch('/health', { signal, cache: 'no-store' }),
-    async check(commit: string, signal: AbortSignal) {
-      const head = await readMintRevision('git/ref/heads/main', signal);
-      const latest: unknown = head?.object?.sha;
-      if (typeof latest !== 'string' || !/^[a-f0-9]{40}$/.test(latest)) throw new Error('Invalid revision');
-      if (!commit) return { latest, status: 'unknown' as const };
-      if (latest === commit) return { latest, status: 'current' as const };
-      // A custom build can be ahead of main or on a different branch.
-      // Page one includes changed files. Treat incomplete comparisons conservatively.
-      const comparison = await readMintRevision(`compare/${commit}...${latest}?page=1&per_page=1`, signal);
-      switch (comparison.status) {
-        case 'ahead': {
-          const files = comparison.files;
-          const documentation = (path: unknown) => typeof path === 'string'
-            && /^(?:README(?:[.][a-z-]+)?|docs\/.+)[.]md$/i.test(path);
-          if (Array.isArray(files) && files.length > 0 && files.length < 300
-              && files.every(file => documentation(file?.filename)
-                && (file.status !== 'renamed' || documentation(file.previous_filename)))) {
-            return { latest, status: 'current' as const };
-          }
-          return { latest, status: 'available' as const };
-        }
-        case 'behind': case 'diverged': return { latest, status: 'custom' as const };
-        default: throw new Error('Invalid comparison');
-      }
+    async check(installed: string, signal: AbortSignal) {
+      const response = await fetch('https://api.github.com/repos/BloodYi/mintcli/contents/server/version.json?ref=main', {
+        signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store',
+        headers: { Accept: 'application/vnd.github.raw+json' },
+      });
+      // Main has no numbered version before the first one is published, so there is nothing newer.
+      if (response.status === 404) return { latest: null, status: 'current' as const };
+      if (!response.ok) throw new Error('Version check failed');
+      const { version: latest }: { version?: unknown } = await response.json();
+      if (typeof latest !== 'string' || !/^\d+\.\d+\.\d+$/.test(latest)) throw new Error('Invalid version');
+      return { latest, status: isNewerVersion(latest, installed) ? 'available' as const : 'current' as const };
     },
   },
   github: {

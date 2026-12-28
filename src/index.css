@@ -508,7 +508,7 @@
     --nav-input-focus-ring: var(--ring) / 0.25;
   }
 
-  [data-theme-skin="bella"] ::-webkit-scrollbar-thumb,
+  :is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]) ::-webkit-scrollbar-thumb,
   [data-theme-skin="mygo"] ::-webkit-scrollbar-thumb,
   [data-theme-skin="gbc"] ::-webkit-scrollbar-thumb,
   [data-theme-skin="oregairu"] ::-webkit-scrollbar-thumb,
@@ -517,7 +517,7 @@
     border-radius: 9999px;
   }
 
-  [data-theme-skin="bella"] ::-webkit-scrollbar-thumb:hover,
+  :is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]) ::-webkit-scrollbar-thumb:hover,
   [data-theme-skin="mygo"] ::-webkit-scrollbar-thumb:hover,
   [data-theme-skin="gbc"] ::-webkit-scrollbar-thumb:hover,
   [data-theme-skin="oregairu"] ::-webkit-scrollbar-thumb:hover,
@@ -570,7 +570,7 @@
   }
 
   /* Frosted theme chrome on headers, sidebar, code blocks, and cards so live scenic wallpapers shine without hurting coding readability. */
-  [data-theme-skin="bella"] header:not([data-mobile-floating-header="true"]),
+  :is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]) header:not([data-mobile-floating-header="true"]),
   [data-theme-skin="mygo"] header:not([data-mobile-floating-header="true"]),
   [data-theme-skin="gbc"] header:not([data-mobile-floating-header="true"]),
   [data-theme-skin="oregairu"] header:not([data-mobile-floating-header="true"]),
@@ -582,7 +582,7 @@
   }
 
   /* Mobile floating chat header stays clear with translucent glass pills instead of a heavy blurred top slab. */
-  [data-theme-skin="bella"] header[data-mobile-floating-header="true"],
+  :is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]) header[data-mobile-floating-header="true"],
   [data-theme-skin="mygo"] header[data-mobile-floating-header="true"],
   [data-theme-skin="gbc"] header[data-mobile-floating-header="true"],
   [data-theme-skin="oregairu"] header[data-mobile-floating-header="true"],
@@ -598,12 +598,12 @@
     -webkit-backdrop-filter: none;
   }
 
-  [data-theme-skin="bella"] header[data-mobile-floating-header="true"] button,
+  :is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]) header[data-mobile-floating-header="true"] button:not(.aris-launch),
   [data-theme-skin="mygo"] header[data-mobile-floating-header="true"] button,
   [data-theme-skin="gbc"] header[data-mobile-floating-header="true"] button,
   [data-theme-skin="oregairu"] header[data-mobile-floating-header="true"] button,
   [data-theme-skin="mujica"] header[data-mobile-floating-header="true"] button,
-  [data-theme-skin="bella"] header[data-mobile-floating-header="true"] [role="button"],
+  :is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]) header[data-mobile-floating-header="true"] [role="button"],
   [data-theme-skin="mygo"] header[data-mobile-floating-header="true"] [role="button"],
   [data-theme-skin="gbc"] header[data-mobile-floating-header="true"] [role="button"],
   [data-theme-skin="oregairu"] header[data-mobile-floating-header="true"] [role="button"],
@@ -615,7 +615,7 @@
     box-shadow: 0 4px 16px -6px hsl(var(--background) / 0.45);
   }
 
-  [data-theme-skin="bella"] header[data-mobile-floating-header="true"] button[aria-expanded="true"],
+  :is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]) header[data-mobile-floating-header="true"] button[aria-expanded="true"],
   [data-theme-skin="mygo"] header[data-mobile-floating-header="true"] button[aria-expanded="true"],
   [data-theme-skin="gbc"] header[data-mobile-floating-header="true"] button[aria-expanded="true"],
   [data-theme-skin="oregairu"] header[data-mobile-floating-header="true"] button[aria-expanded="true"],
@@ -623,7 +623,7 @@
     border-color: hsl(var(--primary) / 0.55);
   }
 
-  [data-theme-skin="bella"] aside,
+  :is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]) aside,
   [data-theme-skin="mygo"] aside,
   [data-theme-skin="gbc"] aside,
   [data-theme-skin="oregairu"] aside,
@@ -633,7 +633,7 @@
   }
 
   /* Mobile sidebar drawer & bottom sheets harmonize with live themes via soft frosted glass. */
-  :root[data-theme-skin="bella"]:has([data-dynamic-theme]) [data-mobile-sidebar-drawer="true"],
+  :root:is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]):has([data-dynamic-theme]) [data-mobile-sidebar-drawer="true"],
   :root[data-theme-skin="mygo"]:has([data-dynamic-theme]) [data-mobile-sidebar-drawer="true"],
   :root[data-theme-skin="gbc"]:has([data-dynamic-theme]) [data-mobile-sidebar-drawer="true"],
   :root[data-theme-skin="oregairu"]:has([data-dynamic-theme]) [data-mobile-sidebar-drawer="true"],
@@ -644,7 +644,7 @@
     -webkit-backdrop-filter: blur(20px) saturate(1.22);
   }
 
-  :root[data-theme-skin="bella"]:has([data-dynamic-theme]) [data-mobile-sheet="true"],
+  :root:is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]):has([data-dynamic-theme]) [data-mobile-sheet="true"],
   :root[data-theme-skin="mygo"]:has([data-dynamic-theme]) [data-mobile-sheet="true"],
   :root[data-theme-skin="gbc"]:has([data-dynamic-theme]) [data-mobile-sheet="true"],
   :root[data-theme-skin="oregairu"]:has([data-dynamic-theme]) [data-mobile-sheet="true"],
@@ -655,7 +655,7 @@
     -webkit-backdrop-filter: blur(22px) saturate(1.24);
   }
 
-  [data-theme-skin="bella"] pre,
+  :is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]) pre,
   [data-theme-skin="mygo"] pre,
   [data-theme-skin="gbc"] pre,
   [data-theme-skin="oregairu"] pre,
@@ -667,7 +667,7 @@
     box-shadow: 0 4px 20px -8px hsl(var(--ring) / 0.16);
   }
 
-  [data-theme-skin="bella"] .prose,
+  :is([data-theme-skin="bella"], [data-theme-skin="bellaSunset"], [data-theme-skin="aris"]) .prose,
   [data-theme-skin="mygo"] .prose,
   [data-theme-skin="gbc"] .prose,
   [data-theme-skin="oregairu"] .prose,
@@ -1944,4 +1944,200 @@ html[data-ui-font-weight="bold"] .prose :where(strong, b, th, h1, h2, h3, h4) {
 
 .composer-more button:is(:hover, :focus-visible, [aria-pressed=true]) {
   background: hsl(var(--accent));
+}
+
+[data-theme-skin="bellaSunset"] {
+  --background: 26 48% 97%;
+  --foreground: 328 22% 16%;
+  --primary: 350 50% 42%;
+  --primary-foreground: 0 0% 100%;
+  --accent: 14 55% 90%;
+  --muted: 20 34% 93%;
+  --muted-foreground: 331 13% 37%;
+  --border: 14 28% 83%;
+  --ring: 350 47% 54%;
+}
+.dark[data-theme-skin="bellaSunset"] {
+  --background: 257 21% 10%;
+  --foreground: 28 45% 94%;
+  --card: 260 19% 14%;
+  --popover: 260 18% 13%;
+  --primary: 12 82% 76%;
+  --primary-foreground: 330 25% 12%;
+  --accent: 331 22% 24%;
+  --muted: 259 15% 19%;
+  --muted-foreground: 14 19% 74%;
+  --border: 327 13% 29%;
+  --ring: 12 74% 69%;
+}
+@keyframes sunset-petal {
+  from { transform: translate3d(8vw,-4vh,0) rotate(0deg); }
+  48% { transform: translate3d(-6vw,48vh,0) rotate(165deg) scaleX(.35); }
+  to { transform: translate3d(-14vw,104vh,0) rotate(430deg); }
+}
+.sunset-petal {
+  position: absolute;
+  top: 0;
+  width: 10px;
+  height: 6px;
+  border-radius: 90% 15% 85% 20%;
+  background: linear-gradient(140deg, #fff, #ffc4cf);
+  animation: sunset-petal linear infinite;
+}
+
+[data-theme-skin="aris"] {
+  --background: 209 80% 97%;
+  --foreground: 223 56% 16%;
+  --card: 207 90% 99%;
+  --popover: 211 85% 98%;
+  --primary: 213 82% 40%;
+  --primary-foreground: 0 0% 100%;
+  --accent: 192 82% 89%;
+  --secondary: 210 66% 93%;
+  --muted: 211 48% 93%;
+  --muted-foreground: 219 30% 36%;
+  --border: 207 49% 82%;
+  --input: 209 49% 85%;
+  --ring: 200 88% 43%;
+}
+.dark[data-theme-skin="aris"] {
+  --background: 227 55% 9%;
+  --foreground: 198 88% 95%;
+  --card: 224 47% 13%;
+  --popover: 225 49% 12%;
+  --primary: 186 94% 69%;
+  --primary-foreground: 226 70% 11%;
+  --accent: 210 63% 24%;
+  --secondary: 222 44% 20%;
+  --muted: 225 37% 19%;
+  --muted-foreground: 211 42% 76%;
+  --border: 214 36% 30%;
+  --input: 218 41% 26%;
+  --ring: 188 85% 65%;
+}
+
+.aris-launch, .aris-dialog button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: 24px;
+  border: 1px solid #97eaff85;
+  background: #0b2045dc;
+  box-shadow: 0 4px 20px #02133030;
+  color: #e3faff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aris-actions {
+  display: flex;
+  gap: 6px;
+}
+/* The empty workspace has no toolbar to host the controls. */
+body > .aris-actions {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  z-index: 20;
+}
+.aris-launch {
+  padding: 0 10px;
+  min-height: 36px;
+  min-width: 36px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.mobile-workspace-header:has(.aris-actions) {
+  container: mobile-header / inline-size;
+}
+.mobile-workspace-header .aris-launch[aria-pressed] {
+  padding: 0;
+}
+.mobile-workspace-header .aris-launch[aria-pressed] span { display: none; }
+
+/* Preserve the account switcher on narrow phones, including at larger text sizes. */
+@container mobile-header (max-width: 20rem) {
+  .mobile-workspace-header div:has(.aris-actions) { gap: 4px; }
+  .aris-actions:has([aria-pressed]) .aris-launch { padding: 0; }
+  .aris-actions:has([aria-pressed]) span { display: none; }
+  .mobile-workspace-header button:not(.aris-launch) {
+    max-height: 40px;
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .mobile-workspace-header button:has(> svg:only-child) { max-width: 40px; }
+}
+
+/* With a wide sidebar the tabs need a line of their own below the title and theme controls. */
+@container workspace-header (max-width: 36rem) {
+  .workspace-header-row:has(.aris-actions) { flex-wrap: wrap; row-gap: 6px; }
+  .workspace-header-row:has(.aris-actions) > :first-child { min-width: 0; }
+  .workspace-header-row:has(.aris-actions) .workspace-views { order: 1; flex-basis: 100%; }
+  .aris-launch[aria-pressed] span { display: none; }
+}
+.aris-dialog[open] {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  border: none;
+  padding: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  background: #071536;
+  color: white;
+  overflow: hidden;
+  user-select: none;
+}
+.aris-dialog .aris-close {
+  position: absolute;
+  right: calc(16px + env(safe-area-inset-right));
+  top: calc(16px + env(safe-area-inset-top));
+  width: 42px;
+  padding: 0;
+}
+.aris-controls {
+  position: absolute;
+  inset: auto 0 0;
+  text-align: center;
+  background: linear-gradient(transparent, #021331cf);
+  padding: 40px 10px calc(22px + env(safe-area-inset-bottom));
+  pointer-events: none;
+}
+.aris-controls p {
+  margin-bottom: 12px;
+  font-size: 14px;
+  text-shadow: 0 1px 5px #021331;
+}
+.aris-controls button { pointer-events: auto; }
+.aris-dialog button:hover, .aris-launch:hover { background: #124378; }
+
+/* Reading surfaces leave the selected theme and the editor's syntax colors intact. */
+html[data-reading-mode="standard"] .chat-messages-pane {
+  background-color: hsl(var(--background) / .76);
+}
+html[data-reading-mode="minimal"] .theme-backdrop-stage {
+  visibility: hidden;
+}
+html[data-reading-mode="minimal"] :is(.chat-messages-pane, .chat-composer-shell, .workspace-header, .sidebar-root) {
+  background: hsl(var(--background));
+  backdrop-filter: none;
+}
+html[data-reading-mode="minimal"] [data-slot="prompt-input"] {
+  background: hsl(var(--card));
+  border-radius: var(--radius);
+  backdrop-filter: none;
+  box-shadow: none;
+}
+html[data-reading-mode="minimal"] .composer-key-hint {
+  display: none;
+}
+
+/* Keep the keyboard and the navigation from competing for phone height. */
+.mobile-workspace-nav:has(~ * :is(textarea, input, [contenteditable="true"]):focus) {
+  display: none;
 }

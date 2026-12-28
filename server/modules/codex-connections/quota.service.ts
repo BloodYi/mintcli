@@ -3,9 +3,13 @@ import { createInterface } from 'node:readline';
 
 import { AppError } from '@/shared/index.js';
 
+import { readCreditBalance } from './credit-balance.service.js';
+
 type Window = { bucket: string; minutes: number | null; usedPercent: number | null; remainingPercent: number | null; resetsAt: number | null };
 type ResetCredit = { id: string; title: string | null; description: string | null; expiresAt: number | null };
-export type CodexCreditsSnapshot = { hasCredits: boolean; unlimited: boolean; balance: string | null };
+export type CodexCreditsSnapshot = { hasCredits: boolean; unlimited: boolean; balance: string | null;
+  /** Parts of the balance that expire, soonest first. Only known when the workspace balance could be read. */
+  expiring?: { granted: number | null; remaining: number; expiresAt: number | null }[] };
 /** Used by connectionService to type unified Codex quota snapshots including auth-expired states. */
 export type CodexQuotaSnapshot = { status: string; authExpired?: boolean; planType?: string; windows: Window[]; checkedAt: number; reason?: string;
   ordinaryUsageAllowed?: boolean | null; spendControlReached?: boolean | null; credits?: CodexCreditsSnapshot | null;
@@ -92,7 +96,8 @@ function snapshot(value: Record<string, unknown>, planType: string): Snapshot {
     checkedAt: Date.now(),
     ...(ordinaryUsageAllowed !== null ? { ordinaryUsageAllowed } : {}),
     ...(spendControlReached !== null ? { spendControlReached } : {}),
-    ...(credits ? { credits } : {}),
+    // An explicit null replaces a saved balance, a missing field keeps it (accountQuotasDb).
+    credits,
     resetCredits: resetCredits(value.rateLimitResetCredits),
     ...(windows.length ? {} : { reason: '官方本次没有返回额度窗口。' }),
   };
@@ -150,12 +155,19 @@ function requestQuota(env: Record<string, string>, refreshToken = false, reset?:
   });
 }
 
+/** Codex reports that an account has credits, but for workspaces not how many. */
+async function withCreditBalance(value: Snapshot, env: Record<string, string>): Promise<Snapshot> {
+  if (!value.credits?.hasCredits || value.credits.unlimited) return value;
+  const known = await readCreditBalance(env);
+  return known ? { ...value, credits: { ...value.credits, balance: String(known.balance), expiring: known.expiring } } : value;
+}
+
 /** Used by connectionService for isolated, deduplicated official quota reads without model calls. */
 export function readAccountQuota(env: Record<string, string>, force = false): Promise<Snapshot> {
   const key = env.CODEX_HOME;
   const existing = pending.get(key);
   if (!force && existing && existing.expires > Date.now()) return existing.value;
-  const value = requestQuota(env).catch(unavailable);
+  const value = requestQuota(env).then(result => withCreditBalance(result, env)).catch(unavailable);
   pending.set(key, { expires: Date.now() + 60000, value });
   return value;
 }

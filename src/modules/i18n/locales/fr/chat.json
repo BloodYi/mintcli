@@ -119,6 +119,7 @@
     "technicalDetails": "Détails techniques"
   },
   "input": {
+    "followUpHint": "Envoyer sans interrompre la tâche en cours",
     "mobilePlaceholder": "Écrivez un message…",
     "placeholder": "Tapez / pour les commandes, @ pour les fichiers, ou posez une question à {{provider}}...",
     "placeholderDefault": "Tapez votre message...",

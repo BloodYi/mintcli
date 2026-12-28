@@ -118,6 +118,7 @@
     "technicalDetails": "Technische Details"
   },
   "input": {
+    "followUpHint": "Nachricht senden, ohne die laufende Aufgabe zu stoppen",
     "mobilePlaceholder": "Nachricht schreiben…",
     "placeholder": "/ für Befehle, @ für Dateien eingeben oder {{provider}} etwas fragen...",
     "placeholderDefault": "Nachricht eingeben...",

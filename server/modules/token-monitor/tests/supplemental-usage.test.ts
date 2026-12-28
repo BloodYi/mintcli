@@ -83,10 +83,10 @@ test('usage outside the indexed sessions is found once and never added to what a
   await write(path.join(codex, `rollout-2026-12-01T00-00-02-${uuid(3)}.jsonl`), rollout(uuid(3), 'cli', 7777));
 
   // Claude: a forked subagent repeats one message of its parent, which only the parent reports.
-  const reply = (id: string, input: number) => ({ uuid: id, type: 'assistant', message: { id, model: 'claude-model', content: [], usage: { input_tokens: input, output_tokens: 0 } } });
+  const reply = (id: string, input: number, uuid = id) => ({ uuid, type: 'assistant', message: { id, model: 'claude-model', content: [], usage: { input_tokens: input, output_tokens: 0 } } });
   const project = path.join(home, '.claude/projects/-work');
   await write(path.join(project, `${uuid(4)}.jsonl`), [reply('parent', 500)]);
-  await write(path.join(project, uuid(4), 'subagents/agent-a.jsonl'), [reply('parent', 500), reply('child', 30), reply('child', 30)]);
+  await write(path.join(project, uuid(4), 'subagents/agent-a.jsonl'), [reply('parent', 500), reply('child', 30), reply('child', 12, 'child-2')]);
 
   // AGY: one linked conversation, one without a link, one translation run.
   const { messagesDir, sessionDbDir } = getAgyStoragePaths();

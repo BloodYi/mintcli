@@ -7,7 +7,12 @@ import { useTheme } from '@/shared/context/ThemeContext';
 import type { AnimatedThemeId } from '@/shared/types';
 import { Button } from '@/shared/ui';
 
-const PACKS = ['bella', 'mygo', 'gbc', 'mujica', 'oregairu'] as const satisfies readonly AnimatedThemeId[];
+const PACKS = ['bella', 'bellaSunset', 'aris', 'mygo', 'gbc', 'mujica', 'oregairu'] as const satisfies readonly AnimatedThemeId[];
+const PACK_DESCRIPTIONS: Partial<Record<AnimatedThemeId, string>> = {
+  aris: 'arisReady',
+  bellaSunset: 'bellaSunsetReady',
+  oregairu: 'oregairuReady',
+};
 const INTENSITIES: readonly BackdropIntensity[] = ['standard', 'subtle', 'off'];
 
 /**
@@ -74,7 +79,7 @@ export default function AnimatedThemeSettings() {
               <div className="min-w-0">
                 <h4 className="text-sm font-medium text-foreground">{tSkin(id)}</h4>
                 <p className="max-w-96 truncate text-xs text-muted-foreground">
-                  {custom?.name ?? t(id === 'oregairu' ? 'oregairuReady' : 'builtinReady')}
+                  {custom?.name ?? t(PACK_DESCRIPTIONS[id] ?? 'builtinReady')}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">

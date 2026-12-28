@@ -1,4 +1,7 @@
 {
+  "recent": {
+    "filters": {"all": "Tutti", "working": "In corso", "attention": "Attenzione", "active": "Attivi", "settled": "Conclusi", "snoozed": "Più tardi"}
+  },
   "projects": {
     "title": "Progetti",
     "newProject": "Nuovo progetto",

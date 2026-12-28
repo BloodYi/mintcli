@@ -112,6 +112,7 @@
     "technicalDetails": "技術細節"
   },
   "input": {
+    "followUpHint": "傳送補充訊息，不中斷目前任務",
     "sendNow": "立即傳送",
     "sendNowHint": "中止目前回合，結合這則補充訊息繼續處理",
     "mobilePlaceholder": "輸入訊息…",

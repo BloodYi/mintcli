@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useState } from 'react';
 
+import { GIT_NAVIGATION } from '@/shared/constants';
 import { lazyPanel } from '@/shared/ui/lazyPanel';
 import { useAgyApiConnection, useThinkTranslateConfig } from '@/modules/antigravity';
 import { ChatInterface } from '@/modules/chat';
@@ -7,12 +8,13 @@ import { PluginTabContent } from '@/modules/plugins';
 import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { TaskMasterPanel, useTaskMasterProjectSync, useTasksSettings } from '@/modules/task-master';
-import type { AgentConnectionChoice, AppTab, DirectoryRevealRequest, LLMProvider, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
+import type { AgentConnectionChoice, AppTab, DirectoryRevealRequest, GitPanelView, LLMProvider, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
 import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
 import { readSelectedProvider } from '@/shared/selectedProvider';
 import { subscribeToUserPreferences } from '@/shared/userSettings';
 import { useFileOpenResolver } from '@/modules/project-workspace/hooks/useFileOpenResolver';
 import { EditorSidebar, useEditorSidebar } from '@/modules/code-editor';
+import WorkspaceNavigation from '@/modules/project-workspace/WorkspaceNavigation';
 import WorkspaceHeader from '@/modules/project-workspace/WorkspaceHeader';
 import MobileAccountSheet from '@/modules/project-workspace/MobileAccountSheet';
 import MobileWorkspaceSheet from '@/modules/project-workspace/MobileWorkspaceSheet';
@@ -74,6 +76,23 @@ function WorkspaceMain({
   onRenameSession,
 }: WorkspaceMainProps) {
   const preferences = useUiPreferences();
+  // Keep the requested view across lazy loading, including navigation within an open Git panel.
+  const [gitView, setGitView] = useState<GitPanelView>('changes');
+  useEffect(() => {
+    if (activeTab !== 'git') setGitView('changes');
+  }, [activeTab]);
+  useEffect(() => {
+    const navigate = (event: Event) => {
+      const target = GIT_NAVIGATION.find((entry) => entry.event === event.type);
+      if (!target || !selectedProject) return;
+      setGitView(target.view);
+      setActiveTab('git');
+    };
+    for (const { event } of GIT_NAVIGATION) window.addEventListener(event, navigate);
+    return () => {
+      for (const { event } of GIT_NAVIGATION) window.removeEventListener(event, navigate);
+    };
+  }, [selectedProject, setActiveTab]);
   // Keep the desktop chat's translation cache keyed to the current server configuration.
   useThinkTranslateConfig(!isMobile && activeTab === 'chat' && !isLoading && Boolean(selectedProject));
   const handleStartNewSession = useCallback(() => {
@@ -265,6 +284,9 @@ function WorkspaceMain({
         onExportSlotChange={isMobile ? undefined : setExportSlot}
       />
 
+      <WorkspaceNavigation key={selectedProject.projectId} mobile={isMobile} tab={activeTab}
+        session={selectedSession} showChat={() => setActiveTab('chat')} files={() => setActiveTab('files')}
+        account={handleOpenMobileAccount} menu={onMenuClick} />
       <ProjectContentSearchDialog
         open={contentSearchOpen}
         onClose={() => setContentSearchOpen(false)}
@@ -364,6 +386,8 @@ function WorkspaceMain({
           {activeTab === 'git' && (
             <div className="h-full overflow-hidden">
               <GitPanel
+                view={gitView}
+                onViewChange={setGitView}
                 selectedProject={selectedProject}
                 selectedSession={selectedSession}
                 isMobile={isMobile}

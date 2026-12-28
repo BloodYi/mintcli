@@ -121,6 +121,7 @@
     "loading": "加载中…"
   },
   "input": {
+    "followUpHint": "发送补充消息，不中断当前任务",
     "sendNow": "立即发送",
     "sendNowHint": "中止当前轮，结合这条补充消息继续处理",
     "mobilePlaceholder": "输入消息…",

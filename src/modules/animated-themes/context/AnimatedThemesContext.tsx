@@ -1,4 +1,4 @@
-import { createContext, useCallback, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { useTheme } from '@/shared/context/ThemeContext';
@@ -13,6 +13,7 @@ type StoredDynamicThemes = {
 
 export type AnimatedThemesState = {
   activeTheme: AnimatedThemeId | null;
+  actionsSlot?: { element: HTMLDivElement | null; attach: (node: HTMLDivElement | null) => void };
   intensity: BackdropIntensity;
   customBackdrops: Partial<Record<AnimatedThemeId, File>>;
   ready: boolean;
@@ -23,13 +24,19 @@ export type AnimatedThemesState = {
 
 export const AnimatedThemesContext = createContext<AnimatedThemesState | null>(null);
 
+/** Used by the project-workspace header to place interactive wallpaper controls beside its tools. */
+export function AnimatedThemeActionsSlot() {
+  const attach = useContext(AnimatedThemesContext)?.actionsSlot?.attach;
+  return attach ? <div ref={attach} className="shrink-0 empty:hidden" /> : null;
+}
+
 const EMPTY_STATE: StoredDynamicThemes = { intensity: 'standard', customBackdrops: {} };
 const STORE = 'themes';
 const STORAGE_KEY = 'dynamic-backdrops';
 const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 
 function isAnimatedThemeId(mode: ThemeMode): mode is AnimatedThemeId {
-  return mode === 'bella' || mode === 'mygo' || mode === 'gbc' || mode === 'mujica' || mode === 'oregairu';
+  return mode === 'aris' || mode === 'bellaSunset' || mode === 'bella' || mode === 'mygo' || mode === 'gbc' || mode === 'mujica' || mode === 'oregairu';
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -97,6 +104,8 @@ function isSupportedBackdropFile(file: File): boolean {
 /** Mounted by project-workspace so settings and the dynamic theme backdrop share local media & intensity. */
 export function AnimatedThemesProvider({ children }: { children: ReactNode }) {
   const { themeMode } = useTheme();
+  // The header can mount after the wallpaper or switch between phone and desktop layouts.
+  const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null);
   const [state, setState] = useState<StoredDynamicThemes>(EMPTY_STATE);
   const [ready, setReady] = useState(false);
 
@@ -143,6 +152,7 @@ export function AnimatedThemesProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AnimatedThemesState>(
     () => ({
       activeTheme,
+      actionsSlot: activeTheme === 'aris' ? { element: actionsHost, attach: setActionsHost } : undefined,
       intensity: state.intensity,
       customBackdrops: state.customBackdrops,
       ready,
@@ -150,7 +160,7 @@ export function AnimatedThemesProvider({ children }: { children: ReactNode }) {
       uploadBackdrop,
       resetBackdrop,
     }),
-    [activeTheme, state.intensity, state.customBackdrops, ready, setIntensity, uploadBackdrop, resetBackdrop],
+    [activeTheme, actionsHost, state.intensity, state.customBackdrops, ready, setIntensity, uploadBackdrop, resetBackdrop],
   );
 
   return (

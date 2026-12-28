@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink, Loader2, Wallet } from 'lucide-react';
 
+import { BalanceExpiry } from '@/modules/agent-connections/BalanceExpiry';
 import { api, readApiJson } from '@/shared/api';
 import type { OverageBalanceInfo, OverageControlMode } from '@/shared/types';
 import { cn } from '@/shared/utils';
@@ -26,6 +27,16 @@ type ToggleResult = {
   nativeUpdated: boolean;
   message: string;
 };
+
+/** The readable amount, or null when the provider gave none and only the status text can be shown. */
+function amountText({ balanceAmount, currency, provider, unlimited }: OverageBalanceInfo): string | null {
+  if (unlimited && provider === 'codex') return '无限 Credits';
+  if (typeof balanceAmount !== 'number') return null;
+  if (currency !== 'credits') return `${!currency || currency === 'USD' ? '$' : `${currency} `}${balanceAmount.toFixed(2)}`;
+  // Whole credits do not matter for a balance of thousands; a nearly empty one still shows its decimals.
+  const value = balanceAmount.toLocaleString('en-US', { maximumFractionDigits: Math.abs(balanceAmount) < 10 ? 2 : 1 });
+  return `${value} ${provider === 'antigravity' ? '积分' : 'Credits'}`;
+}
 
 /**
  * Compact per-account own-balance / overage switch shown inside AccountQuota (floating, embedded, and bar).
@@ -71,6 +82,10 @@ export function AccountBalanceToggle({
   const billingUrl = current.dashboardUrl && ALLOWED_BILLING_URLS.has(current.dashboardUrl)
     ? current.dashboardUrl
     : undefined;
+  const amount = amountText(current);
+  const usedText = typeof current.usedAmount === 'number'
+    ? `已用 $${current.usedAmount.toFixed(2)}${typeof current.limitAmount === 'number' ? ` / $${current.limitAmount.toFixed(2)}` : ''}`
+    : '';
 
   return (
     <div
@@ -119,9 +134,16 @@ export function AccountBalanceToggle({
         </button>
       </div>
 
+      {amount && (
+        <div className="flex items-baseline justify-between gap-2" title={current.note}>
+          <span className="shrink-0 text-muted-foreground">剩余余额</span>
+          <span className="min-w-0 truncate text-[15px] font-semibold tabular-nums leading-5 text-foreground">{amount}</span>
+        </div>
+      )}
+
       <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className="min-w-0 truncate" title={current.note || current.balanceLabel}>
-          {current.balanceLabel}
+        <span className="min-w-0 truncate" title={amount ? undefined : current.note || current.balanceLabel}>
+          {!amount ? current.balanceLabel : usedText || <BalanceExpiry balance={current} />}
         </span>
         {billingUrl && (
           <a

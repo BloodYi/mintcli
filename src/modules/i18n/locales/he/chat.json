@@ -118,6 +118,7 @@
     "loading": "טוען…"
   },
   "input": {
+    "followUpHint": "שליחת הודעה בלי לעצור את המשימה הנוכחית",
     "mobilePlaceholder": "כתיבת הודעה…",
     "placeholder": "/ לפקודות, @ לקבצים, או כל שאלה ל-{{provider}}…",
     "placeholderDefault": "הקלדת הודעה…",

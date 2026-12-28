@@ -1,4 +1,7 @@
 {
+  "recent": {
+    "filters": {"all": "Все", "working": "В работе", "attention": "Внимание", "active": "Активные", "settled": "Готово", "snoozed": "Позже"}
+  },
   "projects": {
     "title": "Проекты",
     "newProject": "Новый проект",

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { render } from '@testing-library/react';
+import { fireEvent, render } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, test, vi } from 'vitest';
 
@@ -158,4 +158,17 @@ test('a session needing attention gets the amber dot', () => {
   assert.equal(dots.length, 1);
   const rows = container.querySelectorAll('[data-testid="recent-conversation-row"]');
   assert.equal(rows.length, 2);
+});
+
+test('attention and active work can overlap without losing a session', () => {
+  const page = renderList([conversation('running'), conversation('rest')], makeActions({
+    activeSessions: new Set(['running']),
+    attentionSessionIds: new Set(['running']),
+  }));
+  const filter = page.getByRole('button', { name: /recent.filters.attention 1/ });
+  fireEvent.click(filter);
+  assert.equal(filter.getAttribute('aria-pressed'), 'true');
+  assert.ok(page.getByText('title of running'));
+  assert.equal(page.queryByText('title of rest'), null);
+  fireEvent.click(page.getByRole('button', { name: /recent.filters.all 2/ }));
 });

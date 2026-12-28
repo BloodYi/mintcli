@@ -153,6 +153,7 @@
     "@codemirror/state": "^6.5.2",
     "@codemirror/theme-one-dark": "^6.1.2",
     "@codemirror/view": "^6.38.1",
+    "@esotericsoftware/spine-webgl": "4.2.121",
     "@iarna/toml": "^2.2.5",
     "@octokit/rest": "^22.0.0",
     "@openai/codex": "0.160.1",

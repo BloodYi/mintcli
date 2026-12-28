@@ -112,6 +112,7 @@
     "technicalDetails": "技術的な詳細"
   },
   "input": {
+    "followUpHint": "実行中のタスクを止めずに追送",
     "mobilePlaceholder": "メッセージを入力…",
     "placeholder": "/ でコマンド、@ でファイル指定、または {{provider}} に何でも聞いてください...",
     "placeholderDefault": "メッセージを入力...",

@@ -1,4 +1,7 @@
 {
+  "recent": {
+    "filters": {"all": "全部", "working": "运行中", "attention": "需关注", "active": "待处理", "settled": "已收尾", "snoozed": "稍后"}
+  },
   "projects": {
     "title": "项目",
     "newProject": "新建项目",
@@ -134,8 +137,6 @@
     "checking": "正在检查 GitHub…",
     "current": "已是最新版本。",
     "available": "发现新版本，可在 GitHub 查看更新内容。",
-    "custom": "当前版本包含独立改动，无法直接与主分支同步。",
-    "unknown": "当前构建缺少提交号，请在 GitHub 查看更新记录。",
     "failed": "暂时无法检查更新，请稍后重试。",
     "changes": "查看更新记录",
     "updateAvailable": "有可用更新",

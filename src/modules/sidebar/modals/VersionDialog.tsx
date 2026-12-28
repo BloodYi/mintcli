@@ -2,8 +2,9 @@ import { ArrowUpRight, RefreshCw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import type { useVersionCheck } from '@/modules/sidebar/hooks/useVersionCheck';
-import { APP_COMMIT, APP_DISPLAY_VERSION } from '@/shared/constants';
+import { APP_VERSION } from '@/shared/constants';
 import { Dialog, DialogContent, DialogTitle } from '@/shared/ui';
+import { formatAppVersion } from '@/shared/utils';
 
 type VersionDialogProps = {
   open: boolean;
@@ -15,9 +16,6 @@ type VersionDialogProps = {
 export function VersionDialog({ open, onOpenChange, version }: VersionDialogProps) {
   const { t } = useTranslation(['sidebar', 'common']);
   const checking = version.status === 'checking';
-  const changes = version.updateAvailable
-    ? `compare/${APP_COMMIT}...${version.latest}`
-    : 'commits/main/';
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent aria-labelledby="mint-version" className="max-h-[85dvh] w-[calc(100%-2rem)] max-w-sm overflow-y-auto p-5">
@@ -29,16 +27,16 @@ export function VersionDialog({ open, onOpenChange, version }: VersionDialogProp
         <dl className="my-3 space-y-3 rounded-xl bg-muted/60 p-4 text-sm">
           <div className="flex flex-wrap justify-between gap-2">
             <dt>{t('version.installed')}</dt>
-            <dd className="font-mono">v{APP_DISPLAY_VERSION}{APP_COMMIT && ' · ' + APP_COMMIT.slice(0, 8)}</dd>
+            <dd className="font-mono">v{formatAppVersion(APP_VERSION)}</dd>
           </div>
           <div className="flex justify-between gap-2">
-            <dt>GitHub · main</dt><dd className="font-mono">{version.latest?.slice(0, 8) ?? '—'}</dd>
+            <dt>GitHub · main</dt><dd className="font-mono">{version.latest ? `v${formatAppVersion(version.latest)}` : '—'}</dd>
           </div>
         </dl>
         <p role="status" className="text-sm text-muted-foreground">{t(`version.${version.status}`)}</p>
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
           <a className="inline-flex min-h-11 items-center gap-1 text-sm hover:underline"
-            href={`https://github.com/BloodYi/mintcli/${changes}`} target="_blank" rel="noopener noreferrer">
+            href="https://github.com/BloodYi/mintcli/commits/main/" target="_blank" rel="noopener noreferrer">
             {t('version.changes')}<ArrowUpRight size={16} />
           </a>
           <button type="button" disabled={checking} onClick={() => void version.check()}

@@ -134,6 +134,7 @@
     "loading": "Loading…"
   },
   "input": {
+    "followUpHint": "Send a follow-up without stopping the current task",
     "sendNow": "Send now",
     "sendNowHint": "Interrupt the current turn and continue with this message",
     "mobilePlaceholder": "Type a message…",

@@ -18,7 +18,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { PluginIcon, usePlugins } from '@/modules/plugins';
-import { OPEN_DOT_ASSISTANT_EVENT, OPEN_WORKSPACE_CENTER_EVENT } from '@/shared/constants';
+import { GIT_NAVIGATION, OPEN_DOT_ASSISTANT_EVENT, OPEN_WORKSPACE_CENTER_EVENT } from '@/shared/constants';
 import type { AppTab, Project, ProjectSession, SettingsMainTab } from '@/shared/types';
 import { Dialog, DialogContent, DialogTitle } from '@/shared/ui';
 import { cn, getSessionTitle } from '@/shared/utils';
@@ -250,6 +250,7 @@ export default function MobileWorkspaceSheet({
 
               {/* Both open in the workspace header, which also holds them on the desktop. */}
               {[
+                { ...GIT_NAVIGATION[0], icon: GitBranch },
                 { event: OPEN_WORKSPACE_CENTER_EVENT, label: '任务中心', icon: ListChecks },
                 { event: OPEN_DOT_ASSISTANT_EVENT, label: 'Dot 助手', icon: Sparkles },
               ].map(({ event, label, icon: Icon }) => (

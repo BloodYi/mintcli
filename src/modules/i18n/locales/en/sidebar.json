@@ -135,8 +135,6 @@
     "checking": "Checking GitHub…",
     "current": "You are up to date.",
     "available": "An update is available. Review the changes on GitHub.",
-    "custom": "This build has its own changes and cannot be updated directly from main.",
-    "unknown": "Build revision unavailable. Check the commit history on GitHub.",
     "failed": "Unable to check GitHub. Try again later.",
     "changes": "View changes",
     "updateAvailable": "Update available",
@@ -159,6 +157,7 @@
     "projectsScanned_other": "{{count}} projects scanned"
   },
   "recent": {
+    "filters": {"all": "All", "working": "Running", "attention": "Needs attention", "active": "Active", "settled": "Settled", "snoozed": "Later"},
     "title": "Recent conversations",
     "emptyTitle": "No conversations yet",
     "emptyDescription": "Your most recently updated conversations will appear here.",

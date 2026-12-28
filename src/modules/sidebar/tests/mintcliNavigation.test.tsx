@@ -11,8 +11,8 @@ import { useVersionCheck } from '@/modules/sidebar/hooks/useVersionCheck';
 
 vi.mock('@/shared/constants', async importOriginal => ({
   ...await importOriginal<Record<string, unknown>>(),
-  APP_DISPLAY_VERSION: '1.01',
-  APP_COMMIT: 'a'.repeat(40),
+  APP_VERSION: '1.0.9',
+  APP_SERVER_VERSION: '1.0.8',
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -30,52 +30,62 @@ it('mintcli does not render community, issue or upstream update links even if st
   expect(screen.queryByText('actions.joinCommunity')).toBeNull();
 });
 
-const headUrl = 'https://api.github.com/repos/BloodYi/mintcli/git/ref/heads/main';
-const latest = 'b'.repeat(40);
-it('checks once per login, omits credentials and allows a manual recheck', async () => {
-  const fetcher = vi.fn(async (url: string) => {
-    if (url === '/health') return Response.json({ version: 'older' });
-    if (url === headUrl) return Response.json({ object: { sha: latest } });
-    return Response.json({ status: 'ahead' });
-  });
+const publishedUrl = 'https://api.github.com/repos/BloodYi/mintcli/contents/server/version.json?ref=main';
+const github = (published: () => Response, running = '1.0.8') => {
+  const fetcher = vi.fn(async (url: string) => url === '/health' ? Response.json({ version: running }) : published());
   vi.stubGlobal('fetch', fetcher);
+  return fetcher;
+};
+
+it('checks once per login, omits credentials and allows a manual recheck', async () => {
+  const fetcher = github(() => Response.json({ version: '1.0.10' }), '1.0.7');
   const login = () => renderHook(() => useVersionCheck(), { wrapper: StrictMode });
   const first = login();
   await waitFor(() => expect(first.result.current.updateAvailable).toBe(true));
-  expect(first.result.current.restartRequired).toBe(true);
-  expect(fetcher).toHaveBeenCalledWith(headUrl, expect.objectContaining({ credentials: 'omit', referrerPolicy: 'no-referrer' }));
-  expect(fetcher).toHaveBeenCalledTimes(3);
+  await waitFor(() => expect(first.result.current.restartRequired).toBe(true));
+  expect(fetcher).toHaveBeenCalledWith(publishedUrl, expect.objectContaining({ credentials: 'omit', referrerPolicy: 'no-referrer' }));
+  expect(fetcher).toHaveBeenCalledTimes(2);
   await act(() => first.result.current.check());
-  expect(fetcher).toHaveBeenCalledTimes(5);
+  expect(fetcher).toHaveBeenCalledTimes(3);
   first.unmount();
   const next = login();
   await waitFor(() => expect(next.result.current.updateAvailable).toBe(true));
-  expect(fetcher).toHaveBeenCalledTimes(8);
+  expect(fetcher).toHaveBeenCalledTimes(5);
 });
 
-it('shows a retry on failure, then recognises the current build without comparing files', async () => {
-  const fetcher = vi.fn(async (url: string) => url === '/health'
-    ? Response.json({}) : new Response(null, { status: 403 }));
-  vi.stubGlobal('fetch', fetcher);
+it('shows a retry on failure, then recognises the current build', async () => {
+  const fetcher = github(() => new Response(null, { status: 403 }));
   const close = vi.fn();
   function View() {
     return <VersionDialog version={useVersionCheck()} open onOpenChange={close} />;
   }
   render(<View />);
   await screen.findByText('version.failed');
-  expect(screen.getByText('v1.01 · aaaaaaaa')).toBeTruthy();
-  fetcher.mockResolvedValueOnce(Response.json({ object: { sha: 'a'.repeat(40) } }));
+  expect(screen.getByText('v1.09')).toBeTruthy();
+  fetcher.mockResolvedValueOnce(Response.json({ version: '1.0.9' }));
   fireEvent.click(screen.getByText('version.check'));
   await screen.findByText('version.current');
-  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(screen.getAllByText('v1.09')).toHaveLength(2);
   fireEvent.click(screen.getByLabelText('common:buttons.close'));
   expect(close).toHaveBeenCalledWith(false);
 });
 
-it('does not advertise an upgrade when a revision is missing or has diverged', async () => {
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === headUrl
-    ? Response.json({ object: { sha: latest } }) : Response.json({ status: 'diverged' })));
-  const signal = new AbortController().signal;
-  expect((await api.appVersion.check('', signal)).status).toBe('unknown');
-  expect((await api.appVersion.check('a'.repeat(40), signal)).status).toBe('custom');
+it('advertises only a higher published version', async () => {
+  const status = async (published: () => Response) => {
+    github(published);
+    return (await api.appVersion.check('1.0.9', new AbortController().signal)).status;
+  };
+  expect(await status(() => Response.json({ version: '1.0.8' }))).toBe('current');
+  expect(await status(() => Response.json({ version: '1.0.9' }))).toBe('current');
+  expect(await status(() => Response.json({ version: '1.0.10' }))).toBe('available');
+  // Nothing has been published with a version yet.
+  expect(await status(() => new Response(null, { status: 404 }))).toBe('current');
+});
+
+it('asks for a restart only when the running server is older than the last server change', async () => {
+  github(() => Response.json({ version: '1.0.9' }));
+  const { result } = renderHook(() => useVersionCheck());
+  await waitFor(() => expect(result.current.status).toBe('current'));
+  await act(async () => {});
+  expect(result.current.restartRequired).toBe(false);
 });

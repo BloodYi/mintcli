@@ -52,6 +52,40 @@ it('AccountBalanceToggle displays balance summary and toggles ON/OFF cleanly', a
   expect(screen.getByRole('switch', { name: '关闭余额跑任务' }).getAttribute('aria-checked')).toBe('true');
 });
 
+it('AccountBalanceToggle shows the remaining amount and when it expires', () => {
+  const seconds = (date: Date) => date.getTime() / 1000;
+  const year = new Date().getFullYear() + 1;
+  const balance = {
+    connectionId: 'codex:biz',
+    provider: 'codex' as const,
+    supported: true,
+    enabled: true,
+    nativeEnabled: true,
+    guardEnabled: true,
+    canToggle: true,
+    canToggleNative: false,
+    controlMode: 'local_guard' as const,
+    balanceLabel: '剩余 2,197.5 Credits',
+    balanceAmount: 2197.53756,
+    currency: 'credits',
+    expiring: [
+      { granted: 1250, remaining: 947.53756, expiresAt: seconds(new Date(year, 0, 25, 4, 43)) },
+      { granted: 1250, remaining: 1250, expiresAt: seconds(new Date(year, 0, 25, 4, 45)) },
+    ],
+  };
+  const { rerender } = render(<AccountBalanceToggle balance={balance} />);
+  expect(screen.getByText('2,197.5 Credits')).toBeTruthy();
+  expect(screen.getByText(`${year}年1月25日到期`)).toBeTruthy();
+
+  // Later grants and credits that do not expire: only the first part is named.
+  rerender(<AccountBalanceToggle balance={{ ...balance, expiring: [balance.expiring[0]!, { ...balance.expiring[1]!, expiresAt: seconds(new Date(year, 2, 1)) }] }} />);
+  expect(screen.getByText(`其中 947.5 于 ${year}年1月25日到期`)).toBeTruthy();
+
+  rerender(<AccountBalanceToggle balance={{ ...balance, provider: 'claude', currency: 'USD', balanceAmount: 25, usedAmount: 12.5, limitAmount: 50, expiring: undefined }} />);
+  expect(screen.getByText('$25.00')).toBeTruthy();
+  expect(screen.getByText('已用 $12.50 / $50.00')).toBeTruthy();
+});
+
 it('OverageBalancesPanel renders all four CLI providers (agy, codex, claude, cursor) and toggles an account', async () => {
   vi.mocked(api.agentConnections.overageBalances).mockResolvedValue(Response.json({
     providers: ['antigravity', 'codex', 'claude', 'cursor'],

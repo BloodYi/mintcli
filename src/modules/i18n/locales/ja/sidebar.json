@@ -1,4 +1,7 @@
 {
+  "recent": {
+    "filters": {"all": "すべて", "working": "実行中", "attention": "要確認", "active": "対応中", "settled": "完了", "snoozed": "後で"}
+  },
   "projects": {
     "title": "プロジェクト",
     "newProject": "新規プロジェクト",

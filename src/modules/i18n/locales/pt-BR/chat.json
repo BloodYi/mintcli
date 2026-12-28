@@ -140,6 +140,7 @@
     "loading": "Carregando…"
   },
   "input": {
+    "followUpHint": "Enviar sem interromper a tarefa atual",
     "mobilePlaceholder": "Digite uma mensagem…",
     "placeholder": "Digite / para comandos, @ para arquivos, ou pergunte ao {{provider}} qualquer coisa...",
     "placeholderDefault": "Digite sua mensagem...",

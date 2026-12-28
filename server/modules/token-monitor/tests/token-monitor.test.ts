@@ -46,6 +46,25 @@ test('Claude replay and split blocks count usage once while preserving returned 
   } finally { await dispose(); }
 });
 
+test('Claude replies that report usage in several lines count the largest value of each field once', async () => {
+  const line = (uuid: string, usage: object) => ({ uuid, type: 'assistant', timestamp: '2026-12-01T00:00:01Z', message: { id: 'reply1', model: 'claude-real', usage, content: [] } });
+  const cache = { cache_read_input_tokens: 100, cache_creation_input_tokens: 40, cache_creation: { ephemeral_1h_input_tokens: 40 } };
+  const { service, dispose } = await fixture('claude', [
+    line('a', { input_tokens: 150, output_tokens: 1 }), // no cache keys: the whole prompt
+    line('b', { input_tokens: 10, output_tokens: 3, ...cache }),
+    line('c', { input_tokens: 10, output_tokens: 90, ...cache, speed: 'fast' }),
+    line('d', { input_tokens: 10, output_tokens: 7, ...cache }),
+  ]);
+  try {
+    const result = await service.snapshot('a');
+    assert.deepEqual(result.totals, { input: 10, output: 90, cacheRead: 100, cacheWrite: 40, reasoning: 0, total: 240 });
+    assert.equal(result.usage.length, 1);
+    assert.deepEqual(result.usage[0].tokens, { ...result.totals, cacheWrite1h: 40 });
+    assert.equal(result.usage[0].serviceTier, 'fast');
+    assert.equal(result.modelUsage?.[0].tokens.total, 240);
+  } finally { await dispose(); }
+});
+
 test('a latest unreported model is not replaced by an older reported model and API failures produce an update reminder', async () => {
   const { service, dispose } = await fixture('codex', [
     { type: 'response_item', payload: { role: 'assistant', model: 'old-model', content: [{ type: 'output_text', text: 'old' }] } },

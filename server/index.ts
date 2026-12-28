@@ -97,14 +97,14 @@ const __dirname = getModuleDirectory(import.meta.url);
 const APP_ROOT = findApplicationRoot(__dirname);
 const installMode = fs.existsSync(path.join(APP_ROOT, '.git')) ? 'git' : 'npm';
 // Version of the code that is actually running, captured once at process
-// startup. This intentionally does NOT re-read package.json per request: after
-// an update replaces the files on disk, package.json reflects the NEW version
-// while this long-lived process still runs the OLD code. The frontend bundle is
-// rebuilt on update, so a mismatch between this value and the frontend's
-// build-time version means the server was updated but not restarted.
+// startup. This intentionally does NOT re-read version.json per request: after
+// an update replaces the files on disk, version.json reflects the NEW version
+// while this long-lived process still runs the OLD code. The frontend bundle
+// knows the version that last changed the server, so a lower value here means
+// the server was updated but not restarted.
 const RUNNING_VERSION = (() => {
     try {
-        return JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')).version || null;
+        return JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'server/version.json'), 'utf8')).version || null;
     } catch {
         return null;
     }

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 
+import { ArisLayer } from '@/modules/animated-themes/ArisLayer';
+import { BellaSunset } from '@/modules/animated-themes/BellaSunset';
 import { OregairuV2Layers } from '@/modules/animated-themes/OregairuV2Layers';
 import { useAnimatedThemes } from '@/modules/animated-themes/context/useAnimatedThemes';
 import { useTheme } from '@/shared/context/ThemeContext';
@@ -34,7 +36,40 @@ type ThemeBackdropCssVars = CSSProperties & {
 
 const PORTRAIT_MOBILE_QUERY = '(max-aspect-ratio: 82 / 100), (max-width: 768px) and (orientation: portrait)';
 
+const SUNSET_MEDIA = {
+  ambient: true,
+  poster: 'themes/bellaSunset.webp',
+  desktopObjectPosition: '72% 18%',
+  tabletObjectPosition: '76% 18%',
+  mobileObjectPosition: '80% 22%',
+  auroraGradient: 'none',
+  topAccentGradient: 'linear-gradient(hsl(var(--background) / .55), transparent)',
+  bottomGlowGradient: 'linear-gradient(0deg, hsl(var(--background) / .65), transparent)',
+  veilGradient: 'linear-gradient(105deg, hsl(var(--background) / .78), hsl(var(--background) / .49) 45%, transparent 76%)',
+  mobileVeilGradient: 'linear-gradient(hsl(var(--background) / .38), transparent 23%, hsl(var(--background) / .15) 39%, hsl(var(--background) / .78) 83%)',
+} as const;
+
+// Workshop 3650874083, Tendou Aris (Battle). Both encodes use the full Idle_01 cycle.
+const ARIS_MEDIA: ThemePackMedia = {
+  poster: 'themes/aris-desktop.webp',
+  liveWebm: 'themes/aris-desktop.webm',
+  liveMp4: 'themes/aris-desktop.mp4',
+  mobilePoster: 'themes/aris-mobile.webp',
+  mobileLiveWebm: 'themes/aris-mobile.webm',
+  mobileLiveMp4: 'themes/aris-mobile.mp4',
+  desktopObjectPosition: '50% 24%',
+  tabletObjectPosition: '50% 22%',
+  mobileObjectPosition: '50% 24%',
+  auroraGradient: 'none',
+  topAccentGradient: 'linear-gradient(180deg, hsl(var(--background) / .42), transparent)',
+  bottomGlowGradient: 'linear-gradient(0deg, hsl(var(--background) / .68), transparent)',
+  veilGradient: 'linear-gradient(104deg, hsl(var(--background) / .72), transparent 46%, hsl(var(--background) / .13) 70%, hsl(var(--background) / .34))',
+  mobileVeilGradient: 'linear-gradient(180deg, hsl(var(--background) / .38), transparent 19%, transparent 38%, hsl(var(--background) / .75) 83%)',
+};
+
 const BUILTIN_PACKS: Record<AnimatedThemeId, { light: ThemePackMedia; dark: ThemePackMedia }> = {
+  aris: { light: ARIS_MEDIA, dark: ARIS_MEDIA },
+  bellaSunset: { light: SUNSET_MEDIA, dark: SUNSET_MEDIA },
   oregairu: {
     light: {
       ambient: true,
@@ -316,6 +351,8 @@ export default function AnimatedThemeBackdrop() {
   const [saveData, setSaveData] = useState(readSaveData);
   const [uiReduced, setUiReduced] = useState(() =>
     typeof document !== 'undefined' && document.documentElement.dataset.reducedMotion === 'true');
+  // Load the video only when the live scene cannot render.
+  const [arisFallback, setArisFallback] = useState(false);
   const [videoPlaying, setVideoPlaying] = useState(false);
 
   // Never spin on a missing poster. Restore once after a transient failure, then only on an external wake.
@@ -340,7 +377,7 @@ export default function AnimatedThemeBackdrop() {
   }, []);
 
   useEffect(() => {
-    if (activeTheme !== 'oregairu') return;
+    if (!activeTheme) return;
     const connection = (navigator as Navigator & { connection?: EventTarget }).connection;
     const sync = () => {
       setSaveData(readSaveData());
@@ -374,7 +411,7 @@ export default function AnimatedThemeBackdrop() {
   const variant = isDarkMode ? 'dark' : 'light';
   const layoutMode = isPortraitMobile ? 'portrait' : 'desktop';
   const videoKey = `${activeTheme ?? 'none'}-${variant}-${layoutMode}`;
-  const preferStaticPoster = reducedMotion || saveData || (activeTheme === 'oregairu' && uiReduced);
+  const preferStaticPoster = reducedMotion || saveData || ((activeTheme === 'oregairu' || activeTheme === 'bellaSunset' || activeTheme === 'aris') && uiReduced);
 
   useEffect(() => {
     if (failedPreview !== videoKey || activeTheme !== 'oregairu' || customMedia || intensity === 'off') return;
@@ -447,7 +484,7 @@ export default function AnimatedThemeBackdrop() {
         window.removeEventListener('pointerdown', onFirstGesture);
       }
     };
-  }, [activeTheme, intensity, preferStaticPoster, customMedia, videoKey]);
+  }, [activeTheme, intensity, preferStaticPoster, customMedia, videoKey, arisFallback]);
 
   if (!activeTheme || intensity === 'off') return null;
 
@@ -532,7 +569,7 @@ export default function AnimatedThemeBackdrop() {
         ) : (
           <>
             {/* Crisp high-res poster underlay guarantees zero black flash on slow networks & crisp fallback in Low Power Mode */}
-            {ambient ? (
+            {preview ? (
               <picture className="contents">
                 {/* Let the browser choose one candidate before fetching; the 9:16 mobile art is independently composed. */}
                 <source media={PORTRAIT_MOBILE_QUERY} srcSet={`${sceneBase}-mobile.webp`} />
@@ -545,7 +582,10 @@ export default function AnimatedThemeBackdrop() {
                 {poster}
               </picture>
             ) : poster}
-            {video && !preferStaticPoster && (
+            {activeTheme === 'aris' && (
+              <ArisLayer paused={preferStaticPoster} onFallback={setArisFallback} />
+            )}
+            {video && (activeTheme === 'aris' ? arisFallback : !preferStaticPoster) && (
               <video
                 ref={videoRef}
                 key={videoKey}
@@ -568,6 +608,9 @@ export default function AnimatedThemeBackdrop() {
               </video>
             )}
           </>
+        )}
+        {ambient && activeTheme === 'bellaSunset' && !preferStaticPoster && (
+          <BellaSunset src={base + activePoster} style={mediaPositionVars} subtle={intensity === 'subtle'} />
         )}
         {showV2 && !preferStaticPoster ? <OregairuV2Layers key={videoKey} /> : null}
       </div>

@@ -118,6 +118,7 @@
     "technicalDetails": "Teknik ayrıntılar"
   },
   "input": {
+    "followUpHint": "Geçerli görevi durdurmadan mesaj gönder",
     "mobilePlaceholder": "Mesaj yazın…",
     "placeholder": "Komutlar için /, dosyalar için @ yaz ya da {{provider}}'a her şeyi sor...",
     "placeholderDefault": "Mesajını yaz...",

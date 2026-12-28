@@ -211,3 +211,13 @@ Regenerated the session-detail bundle from tag `v0.114.0` (`cac270ee22f9eb05eaf0
 The reminder dot now follows the parser code this adapter runs instead of every bundled file, and a failed release check no longer lights it. Of the 24 releases from 0.94.0 to 0.114.0, only 0.109.0 would have raised it.
 
 The yearly recap, Cursor browser sign-in, Muse, Volcengine and WorkBuddy quotas, file watchers, Hub sync and window fixes need the upstream desktop app and are not claimed here.
+
+### Adapter 1.33.0 · upstream 0.115.0
+
+Regenerated the session-detail bundle from tag `v0.115.0` (`1544f4b311ba9b39c7d5f9ad854a8037cfa73289`). Six bundled files changed. One change is in code this adapter runs: when Claude Code reports the usage of one reply in several lines, the largest count of each field is kept instead of the first line (upstream #2269).
+
+The adapter reads the same lines in two more places, which now follow the same rule: per-turn details with model, 1-hour cache and speed data, and the scan of subagents and unlisted transcripts. The transcripts indexed on this installation repeat identical counts on every line, so booked usage does not change.
+
+Upstream also stops counting the shared history of a forked Antigravity conversation twice in its archive. The adapter keeps no such archive, and no response on this installation is stored in more than one conversation, so nothing was adapted.
+
+The community leaderboard, WorkBuddy subagents, Codex Work collection, watcher, heatmap and Hub fixes need the upstream desktop app and are not claimed here.

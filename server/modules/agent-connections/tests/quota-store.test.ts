@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import Database from 'better-sqlite3';
+
 import { accountQuotasDb as quotaStore, closeConnection } from '@/modules/database/index.js';
 
 test('quotaStore persists valid snapshots in SQLite and ignores unavailable or empty writes', () => {
@@ -65,6 +67,45 @@ test('quotaStore persists valid snapshots in SQLite and ignores unavailable or e
     assert.equal(loadedManaged.planType, 'Gemini Teams Premium');
     assert.equal(loadedManaged.dashboardUrl, 'https://gemini.admin.google.com');
     assert.equal(loadedManaged.windows.length, 1);
+  } finally {
+    closeConnection();
+    if (previousDbPath === undefined) delete process.env.DATABASE_PATH;
+    else process.env.DATABASE_PATH = previousDbPath;
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('quotaStore keeps the account balance, also in a database from before it was saved', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mintcli-quota-balance-'));
+  const dbPath = path.join(tempDir, 'auth.db');
+  const previousDbPath = process.env.DATABASE_PATH;
+  closeConnection();
+  process.env.DATABASE_PATH = dbPath;
+  const old = new Database(dbPath);
+  old.exec(`CREATE TABLE account_quota_snapshots (connection_id TEXT PRIMARY KEY, provider TEXT NOT NULL, status TEXT NOT NULL, plan_type TEXT,
+    windows_json TEXT NOT NULL, source TEXT, reason TEXT, reset_credits_json TEXT, dashboard_url TEXT, checked_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+    INSERT INTO account_quota_snapshots VALUES ('codex:a', 'codex', 'available', 'team', '[{"bucket":"codex","remainingPercent":5}]', NULL, NULL, NULL, NULL, 1, 1);`);
+  old.close();
+
+  try {
+    const loaded = quotaStore.get('codex:a');
+    assert.equal(loaded?.planType, 'team');
+    assert.equal(loaded && 'credits' in loaded, false);
+
+    const windows = [{ bucket: 'codex', remainingPercent: 0, resetsAt: null }];
+    const credits = { hasCredits: true, unlimited: false, balance: '2197.5', expiring: [{ granted: 1250, remaining: 947.5, expiresAt: 1800823434 }] };
+    quotaStore.save('codex:a', 'codex', { status: 'available', windows, credits, ordinaryUsageAllowed: false });
+    closeConnection();
+    assert.deepEqual(quotaStore.get('codex:a')?.credits, credits);
+    assert.deepEqual(quotaStore.getAll().get('codex:a')?.credits, credits);
+    // Only true at the moment of the read; a saved one would block turns after the window has reset.
+    assert.equal('ordinaryUsageAllowed' in quotaStore.get('codex:a')!, false);
+
+    // A read without the balance keeps it, an explicit null replaces it.
+    quotaStore.save('codex:a', 'codex', { status: 'available', windows });
+    assert.deepEqual(quotaStore.get('codex:a')?.credits, credits);
+    quotaStore.save('codex:a', 'codex', { status: 'available', windows, credits: null });
+    assert.equal(quotaStore.get('codex:a')?.credits, null);
   } finally {
     closeConnection();
     if (previousDbPath === undefined) delete process.env.DATABASE_PATH;

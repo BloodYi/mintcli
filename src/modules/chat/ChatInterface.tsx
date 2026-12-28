@@ -849,6 +849,7 @@ function ChatInterface({
           )}
 
           <ChatComposer
+          compactTools={uiAppearance.compactTools}
           pendingPermissionRequests={pendingPermissionRequests}
           handlePermissionDecision={handlePermissionDecision}
           handleGrantToolPermission={handleGrantToolPermission}

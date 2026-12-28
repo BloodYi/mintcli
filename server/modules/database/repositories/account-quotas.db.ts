@@ -1,9 +1,19 @@
 
+import type Database from 'better-sqlite3';
+
 import { featureDatabase } from '@/modules/database/feature-database.js';
 import { ACCOUNT_QUOTA_SNAPSHOTS_TABLE_SCHEMA_SQL } from '@/modules/database/schema.js';
 import type { AnyRecord } from '@/shared/types.js';
 
-export type PersistedQuotaSnapshot = {
+/**
+ * What the account's own balance (credits, extra usage, on-demand spend) was at the last read. The keys are those of
+ * the provider's quota snapshot. `ordinaryUsageAllowed` is left out on purpose: it is only true for the moment it was
+ * read, and a saved "no" would keep blocking turns after the window it was about has reset.
+ */
+const BALANCE_KEYS = ['credits', 'creditsReported', 'creditsIneligible', 'useG1Credits', 'creditsBillingUrl', 'extraUsage', 'onDemand'] as const;
+type SavedBalance = Partial<Record<typeof BALANCE_KEYS[number], unknown>>;
+
+export type PersistedQuotaSnapshot = SavedBalance & {
   connectionId: string;
   provider: string;
   status: string;
@@ -19,7 +29,15 @@ export type PersistedQuotaSnapshot = {
 
 const memoryFallback = new Map<string, PersistedQuotaSnapshot>();
 
-const openDb = featureDatabase('Account quotas', ACCOUNT_QUOTA_SNAPSHOTS_TABLE_SCHEMA_SQL);
+const openDb = featureDatabase('Account quotas', ACCOUNT_QUOTA_SNAPSHOTS_TABLE_SCHEMA_SQL, (db: Database.Database) => {
+  const columns = db.prepare('PRAGMA table_info(account_quota_snapshots)').all() as { name: string }[];
+  if (!columns.some(column => column.name === 'balance_json')) db.exec('ALTER TABLE account_quota_snapshots ADD COLUMN balance_json TEXT');
+});
+
+/** The balance fields a snapshot has. A read that did not ask for the balance has none, which differs from null. */
+function balanceOf(snapshot: AnyRecord | null | undefined): SavedBalance {
+  return Object.fromEntries(BALANCE_KEYS.flatMap(key => (snapshot?.[key] === undefined ? [] : [[key, snapshot[key]]])));
+}
 
 type SnapshotRow = {
   connection_id: string;
@@ -31,6 +49,7 @@ type SnapshotRow = {
   reason: string | null;
   reset_credits_json: string | null;
   dashboard_url: string | null;
+  balance_json: string | null;
   checked_at: number;
   updated_at: number;
 };
@@ -42,6 +61,7 @@ function parseRow(row: SnapshotRow): PersistedQuotaSnapshot | null {
     if (!Array.isArray(windows) || (!windows.length && !isManaged)) return null;
     const resetCredits = row.reset_credits_json ? JSON.parse(row.reset_credits_json) : undefined;
     return {
+      ...balanceOf(row.balance_json ? JSON.parse(row.balance_json) : null),
       connectionId: row.connection_id,
       provider: row.provider,
       status: row.status,
@@ -106,7 +126,10 @@ export const accountQuotasDb = {
       ? Math.round(snapshot.checkedAt)
       : Date.now();
     const now = Date.now();
+    // Reads that skip the balance keep the last known one.
+    const balance = { ...balanceOf(this.get(connectionId)), ...balanceOf(snapshot) };
     const record: PersistedQuotaSnapshot = {
+      ...balance,
       connectionId,
       provider,
       status: isManaged ? 'managed' : 'available',
@@ -128,8 +151,8 @@ export const accountQuotasDb = {
     try {
       db.prepare(`
         INSERT INTO account_quota_snapshots (
-          connection_id, provider, status, plan_type, windows_json, source, reason, reset_credits_json, dashboard_url, checked_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          connection_id, provider, status, plan_type, windows_json, source, reason, reset_credits_json, dashboard_url, balance_json, checked_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(connection_id) DO UPDATE SET
           provider = excluded.provider,
           status = excluded.status,
@@ -139,6 +162,7 @@ export const accountQuotasDb = {
           reason = excluded.reason,
           reset_credits_json = COALESCE(excluded.reset_credits_json, account_quota_snapshots.reset_credits_json),
           dashboard_url = COALESCE(excluded.dashboard_url, account_quota_snapshots.dashboard_url),
+          balance_json = excluded.balance_json,
           checked_at = excluded.checked_at,
           updated_at = excluded.updated_at
       `).run(
@@ -151,6 +175,7 @@ export const accountQuotasDb = {
         record.reason ?? null,
         record.resetCredits !== undefined ? JSON.stringify(record.resetCredits) : null,
         record.dashboardUrl ?? null,
+        Object.keys(balance).length ? JSON.stringify(balance) : null,
         record.checkedAt,
         record.updatedAt,
       );

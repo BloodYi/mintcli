@@ -160,6 +160,7 @@
     "projectsScanned_other": "נסרקו {{count}} פרויקטים"
   },
   "recent": {
+    "filters": {"all": "הכול", "working": "פעיל כעת", "attention": "לטיפול", "active": "פעיל", "settled": "הסתיים", "snoozed": "מאוחר יותר"},
     "title": "שיחות אחרונות",
     "emptyTitle": "עדיין אין שיחות",
     "emptyDescription": "השיחות שעודכנו לאחרונה יופיעו כאן.",

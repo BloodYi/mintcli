@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, test, vi } from 'vitest';
 
+import { addReviewComment, resetReviewCommentsForTests, updateReviewComment } from '@/shared/reviewComments';
 import { i18n } from '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { readDraftText, resetChatDrafts, writeDraftText } from '@/shared/chatDrafts';
@@ -270,6 +271,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetReviewCommentsForTests();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   resetChatDrafts();
@@ -801,3 +803,106 @@ test('a late queue failure cannot restore private text after sign-out', async ()
   assert.equal(view.result.current.input, '');
   assert.equal(errors.length, 0);
 });
+
+const review = (comment: string) => addReviewComment({
+  projectId: PROJECT.projectId, source: 'diff', filePath: 'file.ts',
+  rangeLabel: 'L1', startLine: 1, endLine: 1, excerpt: '+ hello', fenceLanguage: 'diff', comment,
+});
+
+test('a review by itself steers an active session immediately', async () => {
+  const { view, sent } = render({ isLoading: true, processingSessions: new Map() });
+  act(() => { review('first review'); });
+  await act(async () => { await startRawSubmit(view); });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, 'chat.send');
+  assert.match(String(sent[0].content), /first review/);
+  assert.equal(view.result.current.reviewComments.length, 0);
+  assert.equal(queuedOnServer(), null);
+});
+
+test('upload settlement preserves new text, new reviews and edits made after submit', async () => {
+  const { view, sent } = render({ isLoading: true, processingSessions: new Map() });
+  const upload = hold();
+  uploadGate = upload.gate;
+  await act(async () => {
+    review('original');
+    review('sent only');
+    view.result.current.setInput('first instruction');
+    view.result.current.setAttachedFiles([new File(['b'], 'b.txt', { type: 'text/plain' })]);
+  });
+  const pending = startRawSubmit(view);
+  act(() => {
+    updateReviewComment(PROJECT.projectId, view.result.current.reviewComments[0].id, 'edited');
+    review('later');
+    view.result.current.setInput('second instruction');
+  });
+  await act(async () => { upload.release(); await pending; });
+  assert.deepEqual(sent.map((item) => item.type), ['chat.send']);
+  assert.match(String(sent[0].content), /first instruction[\s\S]*original[\s\S]*sent only/);
+  assert.doesNotMatch(String(sent[0].content), /edited|later/);
+  assert.equal(view.result.current.input, 'second instruction');
+  assert.deepEqual(view.result.current.reviewComments.map((item) => item.comment), ['edited', 'later']);
+});
+
+test('queueing persists a review once and restores plain draft on rejection', async () => {
+  const { view } = render();
+  act(() => { review('review note'); });
+  refuseQueueing = true;
+  await submit(view, 'check this');
+  assert.equal(view.result.current.input, 'check this');
+  assert.equal(view.result.current.reviewComments.length, 1);
+  refuseQueueing = false;
+  await submit(view, 'check this');
+  assert.equal(queuedOnServer()?.content.match(/review note/g)?.length, 1);
+  assert.equal(view.result.current.reviewComments.length, 0);
+});
+
+test('finishing a turn during upload rechecks background work before dispatch', async () => {
+  const { view, sent } = render({ isLoading: true, processingSessions: new Map() });
+  const upload = hold();
+  uploadGate = upload.gate;
+  await act(async () => {
+    view.result.current.setInput('background check');
+    view.result.current.setAttachedFiles([new File(['a'], 'a.txt')]);
+  });
+  const pending = startRawSubmit(view);
+  view.rerender({ session: SESSION_1, isLoading: false, model: 'model-1', processingSessions: BACKGROUND_SESSIONS });
+  await finishQueuedUpload(view, upload.release, pending);
+  assert.equal(sent.length, 0);
+  assert.equal(queuedOnServer()?.content, 'background check');
+});
+
+test('queue refusal preserves edits made before the upload finished without prepending the old text', async () => {
+  const { view } = render();
+  refuseQueueing = true;
+  const upload = hold();
+  uploadGate = upload.gate;
+  await act(async () => {
+    view.result.current.setInput('A');
+    view.result.current.setAttachedFiles([new File(['a'], 'a.txt')]);
+  });
+  const pending = startRawSubmit(view);
+  act(() => { view.result.current.setInput('AB'); });
+  await finishQueuedUpload(view, upload.release, pending);
+  assert.equal(view.result.current.input, 'AB');
+  assert.equal(view.result.current.attachedFiles.length, 1);
+});
+
+for (const running of [true, false]) {
+  test('an attachment added during upload survives without resending the first file, running=' + running, async () => {
+    const { view, sent } = render({ isLoading: running, processingSessions: running ? new Map() : BACKGROUND_SESSIONS });
+    const upload = hold();
+    uploadGate = upload.gate;
+    const a = new File(['first'], 'same.txt');
+    const b = new File(['second'], 'same.txt');
+    await act(async () => { view.result.current.setAttachedFiles([a]); });
+    const pending = startRawSubmit(view);
+    act(() => { view.result.current.setAttachedFiles([a, b]); });
+    if (running) await act(async () => { upload.release(); await pending; });
+    else await finishQueuedUpload(view, upload.release, pending);
+    assert.equal(view.result.current.attachedFiles.length, 1);
+    assert.equal(view.result.current.attachedFiles[0], b);
+    assert.equal(sent.length, running ? 1 : 0);
+    if (!running) assert.equal(queuedOnServer()?.attachments.length, 1);
+  });
+}

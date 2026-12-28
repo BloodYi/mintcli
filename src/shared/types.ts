@@ -1660,6 +1660,8 @@ export type ThemeSkin =
   | 'mygo'
   | 'gbc'
   | 'mujica'
+  | 'bellaSunset'
+  | 'aris'
   | 'oregairu'
   | 'agy-google'
   | 'agy-claude'
@@ -1669,7 +1671,7 @@ export type ThemeSkin =
   | 'agy-bauhaus';
 
 /** Locally installed animated character packs that can be shown over the workspace. */
-export type AnimatedThemeId = 'bella' | 'mygo' | 'gbc' | 'mujica' | 'oregairu';
+export type AnimatedThemeId = 'bella' | 'mygo' | 'gbc' | 'mujica' | 'bellaSunset' | 'aris' | 'oregairu';
 
 /** The ordering applied to the project list, either alphabetically by name or by most recent activity, persisted alongside the user's appearance settings. */
 export type ProjectSortOrder = 'name' | 'date';
@@ -2291,6 +2293,8 @@ export type OverageBalanceInfo = {
   balanceAmount?: number | null;
   usedAmount?: number | null;
   limitAmount?: number | null;
+  /** Parts of the balance that expire, soonest first; `expiresAt` in seconds. */
+  expiring?: { granted: number | null; remaining: number; expiresAt: number | null }[];
   currency?: string | null;
   unlimited?: boolean;
   hasCredits?: boolean | null;

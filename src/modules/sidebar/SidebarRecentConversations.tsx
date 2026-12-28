@@ -102,21 +102,26 @@ export default function SidebarRecentConversations({
     const parentRel = parentByChild.get(conv.sessionId);
     return !parentRel || !conversationIds.has(parentRel.parentSessionId);
   });
+  // Counts refer only to loaded parent conversations, just like these filters.
+  const counts = { working: 0, attention: 0, active: 0, settled: 0, snoozed: 0 };
   const topLevelConversations = topLevelAll.filter((conv) => {
     const isWorking = sessionActions.activeSessions.has(conv.sessionId);
     const isSettled = lifecycle.isSettled(conv.sessionId);
     const isSnoozed = lifecycle.isSnoozed(conv.sessionId);
+    const needsAttention = sessionActions.attentionSessionIds.has(conv.sessionId);
+    const isActive = !isWorking && !isSettled && !isSnoozed;
+    if (isWorking) counts.working++;
+    if (needsAttention) counts.attention++;
+    if (isActive) counts.active++;
+    if (isSettled) counts.settled++;
+    if (isSnoozed) counts.snoozed++;
     switch (lifecycle.bucketFilter) {
-      case 'working':
-        return isWorking;
-      case 'active':
-        return !isWorking && !isSettled && !isSnoozed;
-      case 'settled':
-        return isSettled;
-      case 'snoozed':
-        return isSnoozed;
-      default:
-        return true;
+      case 'working': return isWorking;
+      case 'attention': return needsAttention;
+      case 'active': return isActive;
+      case 'settled': return isSettled;
+      case 'snoozed': return isSnoozed;
+      default: return true;
     }
   });
   if (isLoading && conversations.length === 0) {
@@ -162,14 +167,16 @@ export default function SidebarRecentConversations({
 
       <div className="mb-1.5 flex flex-wrap items-center gap-1 px-1.5">
         {([
-          { id: 'all', label: '全部' },
-          { id: 'working', label: 'Working' },
-          { id: 'active', label: 'Active' },
-          { id: 'settled', label: 'Settled' },
-          { id: 'snoozed', label: 'Snoozed' },
+          { id: 'all', label: t('recent.filters.all', '全部') },
+          { id: 'working', label: t('recent.filters.working', '运行中') },
+          { id: 'attention', label: t('recent.filters.attention', '需关注') },
+          { id: 'active', label: t('recent.filters.active', '待处理') },
+          { id: 'settled', label: t('recent.filters.settled', '已收尾') },
+          { id: 'snoozed', label: t('recent.filters.snoozed', '稍后') },
         ] as Array<{ id: SessionLifecycleBucket; label: string }>).map((bucket) => (
           <button
             key={bucket.id}
+            aria-pressed={lifecycle.bucketFilter === bucket.id}
             type="button"
             onClick={() => lifecycle.setBucketFilter(bucket.id)}
             className={cn(
@@ -179,7 +186,7 @@ export default function SidebarRecentConversations({
                 : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
             )}
           >
-            {bucket.label}
+            {bucket.label} <span className="tabular-nums">{bucket.id === 'all' ? topLevelAll.length : counts[bucket.id]}</span>
           </button>
         ))}
       </div>

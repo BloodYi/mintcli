@@ -118,6 +118,7 @@
     "technicalDetails": "Dettagli tecnici"
   },
   "input": {
+    "followUpHint": "Invia senza interrompere il lavoro in corso",
     "mobilePlaceholder": "Scrivi un messaggio…",
     "placeholder": "Digita / per i comandi, @ per i file, o chiedi qualcosa a {{provider}}...",
     "placeholderDefault": "Scrivi il tuo messaggio...",

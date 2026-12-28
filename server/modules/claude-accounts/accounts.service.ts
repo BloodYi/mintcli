@@ -646,7 +646,10 @@ export const claudeAccounts = {
     const previous = quotas.get(id);
     const kept = (previous?.windows || []).filter((value: AnyRecord) => !updates.some(update => update.bucket === value.bucket));
     // Keep the official snapshot's age so the next poll still refreshes the windows an event did not report.
-    const nextSnapshot = { status: 'available', checkedAt: previous?.checkedAt || Date.now(), source: previous?.source || 'Claude 原生运行事件', windows: [...kept, ...updates] };
+    // These events carry no balance, so the last known one stays.
+    const extraUsage = (previous ?? quotaStore.get('claude:' + id))?.extraUsage;
+    const nextSnapshot = { status: 'available', checkedAt: previous?.checkedAt || Date.now(), source: previous?.source || 'Claude 原生运行事件', windows: [...kept, ...updates],
+      ...(extraUsage === undefined ? {} : { extraUsage }) };
     quotas.set(id, nextSnapshot);
     quotaStore.save('claude:' + id, 'claude', nextSnapshot);
   },
@@ -676,7 +679,7 @@ export const claudeAccounts = {
         return {
           status: 'available',
           windows,
-          ...(extraUsage ? { extraUsage } : {}),
+          extraUsage,
           checkedAt: Date.now(),
           source: 'Claude 官方用量',
         };

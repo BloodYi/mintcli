@@ -24,6 +24,8 @@ export type OverageBalanceInfo = {
   balanceAmount?: number | null;
   usedAmount?: number | null;
   limitAmount?: number | null;
+  /** Parts of the balance that expire, soonest first; `expiresAt` in seconds. */
+  expiring?: { granted: number | null; remaining: number; expiresAt: number | null }[];
   currency?: string | null;
   unlimited?: boolean;
   hasCredits?: boolean | null;
@@ -110,6 +112,11 @@ function formatCredits(value: number): string {
   return `${Math.round(value).toLocaleString('en-US')} 积分`;
 }
 
+/** Whole credits do not matter for a balance of thousands; a nearly empty one still shows its decimals. */
+function formatCodexCredits(value: number): string {
+  return `${value.toLocaleString('en-US', { maximumFractionDigits: Math.abs(value) < 10 ? 2 : 1 })} Credits`;
+}
+
 export function isOverageProvider(provider: string): provider is OverageProvider {
   return provider === 'antigravity' || provider === 'codex' || provider === 'claude' || provider === 'cursor';
 }
@@ -123,6 +130,8 @@ export function buildAntigravityOverageBalance(
   const nativeEnabled = typeof quota?.useG1Credits === 'boolean' ? quota.useG1Credits : false;
   const creditsRaw = typeof quota?.credits === 'number' && Number.isFinite(quota.credits) ? quota.credits : null;
   const creditsReported = Boolean(quota?.creditsReported);
+  // The bridge gives 0 both for an empty balance and for one it could not read.
+  const creditsKnown = creditsReported || (creditsRaw ?? 0) > 0;
   const guardEnabled = pref ? pref.guardEnabled : (managed ? true : nativeEnabled);
 
   if (managed) {
@@ -148,7 +157,7 @@ export function buildAntigravityOverageBalance(
   const balanceLabel = creditsReported && creditsRaw !== null
     ? `${effectiveEnabled ? '已开启' : '已关闭'} · 剩余 ${formatCredits(creditsRaw)}`
     : effectiveEnabled
-      ? (creditsRaw !== null ? `已开启 · 剩余 ${formatCredits(creditsRaw)}` : '已开启 AI Credits')
+      ? (creditsKnown && creditsRaw !== null ? `已开启 · 剩余 ${formatCredits(creditsRaw)}` : '已开启 AI Credits')
       : (creditsRaw !== null && creditsRaw > 0 ? `未开启 · 剩余 ${formatCredits(creditsRaw)}` : '未开启 AI Credits');
 
   return {
@@ -162,9 +171,9 @@ export function buildAntigravityOverageBalance(
     canToggleNative: true,
     controlMode: 'native_local',
     balanceLabel,
-    balanceAmount: creditsRaw,
+    balanceAmount: creditsKnown ? creditsRaw : null,
     currency: 'credits',
-    hasCredits: creditsRaw !== null ? creditsRaw > 0 : null,
+    hasCredits: creditsKnown && creditsRaw !== null ? creditsRaw > 0 : null,
     note: '同步写入该账号专属 agy settings.json 的 useG1Credits 开关；基础 5 小时/周配额用尽后是否自动消耗 Google One AI 积分。',
     dashboardUrl: typeof quota?.creditsBillingUrl === 'string' && quota.creditsBillingUrl ? quota.creditsBillingUrl : AGY_CREDITS_URL,
     updatedAt: pref?.updatedAt ?? (typeof quota?.checkedAt === 'number' ? quota.checkedAt : undefined),
@@ -193,7 +202,7 @@ export function buildCodexOverageBalance(
   if (unlimited) {
     balanceLabel = '无限 Credits';
   } else if (balanceAmount !== null) {
-    balanceLabel = `余额 ${balanceAmount} Credits`;
+    balanceLabel = `剩余 ${formatCodexCredits(balanceAmount)}`;
   } else if (hasCredits === true) {
     balanceLabel = 'Credits 可用（账号/团队池）';
   } else if (hasCredits === false) {
@@ -214,6 +223,7 @@ export function buildCodexOverageBalance(
     controlMode: 'local_guard',
     balanceLabel,
     balanceAmount,
+    expiring: Array.isArray(credits?.expiring) ? credits.expiring as OverageBalanceInfo['expiring'] : [],
     currency: 'credits',
     unlimited,
     hasCredits,
@@ -246,7 +256,7 @@ export function buildClaudeOverageBalance(
   let balanceLabel: string;
   if (nativeEnabled === true) {
     if (limitDollars !== null && usedDollars !== null) {
-      balanceLabel = `已开启 · 已用 ${formatUsd(usedDollars)} / ${formatUsd(limitDollars)}`;
+      balanceLabel = `已开启 · 已用 ${formatUsd(usedDollars)} / ${formatUsd(limitDollars)}${prepaidBalanceDollars !== null ? ` · 预付余额 ${formatUsd(prepaidBalanceDollars)}` : ''}`;
     } else if (prepaidBalanceDollars !== null) {
       balanceLabel = `已开启 · 预付余额 ${formatUsd(prepaidBalanceDollars)}`;
     } else if (usedDollars !== null) {

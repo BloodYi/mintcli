@@ -154,6 +154,7 @@
     "loading": "Načítání…"
   },
   "input": {
+    "followUpHint": "Odeslat zprávu bez přerušení úlohy",
     "mobilePlaceholder": "Napište zprávu…",
     "placeholder": "Napište / pro příkazy, @ pro soubory nebo dotaz, na který odpoví {{provider}}...",
     "placeholderDefault": "Napište zprávu...",

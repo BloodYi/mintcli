@@ -13,6 +13,13 @@ Across **every** agent chat provider (Claude, Codex, Antigravity, OpenCode, Curs
   - **Cursor** (or any CLI that currently offers no non-aborting steer protocol): preserve non-interrupting ordered continuation in `chat-websocket.service.ts`; never use abort-and-restart (`pendingPromptCancel`) as a fake steer.
 - Remember this rule permanently for all future refactors, provider upgrades, and new agent integrations.
 
+## Version number
+
+`server/version.json` holds the MintCLI version. The production build raises it by itself whenever the sources changed (`MINTCLI_AUTO_VERSION=1` in the live `.env.production.local`), and the sidebar compares it with the same file on GitHub `main`.
+
+- Never edit the number by hand, and never pin a version or commit for the build.
+- Build after the last source change, then deploy `server/version.json` together with `dist/`, and include it when publishing to GitHub.
+
 ## Backend code
 
 For every task that creates, modifies, refactors, or reviews backend code under `server/`, load and follow `$backend-module-standards` from `.agents/skills/backend-module-standards/SKILL.md`. Apply it only to backend code; do not impose those architecture rules on the frontend.

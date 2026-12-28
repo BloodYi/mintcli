@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { APP_DISPLAY_VERSION } from '@/shared/constants';
+import { APP_VERSION } from '@/shared/constants';
+import { formatAppVersion } from '@/shared/utils';
 import { VersionDialog } from '@/modules/sidebar/modals/VersionDialog';
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
 import { useVersionCheck } from '@/modules/sidebar/hooks/useVersionCheck';
@@ -339,7 +340,7 @@ function Sidebar({
             onCollapseSidebar={handleCollapseSidebar}
             updateAvailable={updateAvailable}
             restartRequired={restartRequired}
-            currentVersion={APP_DISPLAY_VERSION}
+            currentVersion={formatAppVersion(APP_VERSION)}
             onShowVersionModal={() => setShowVersionModal(true)}
             onShowSettings={onShowSettings}
             projectListProps={projectListProps}

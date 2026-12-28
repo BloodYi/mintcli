@@ -27,9 +27,10 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/shared/ui';
+import { readUiAppearance, writeUiAppearance } from '@/shared/hooks/useUiAppearance';
 import { useTheme } from '@/shared/context/ThemeContext';
 import { usePaletteOps } from '@/modules/command-palette/context/PaletteOpsContext';
-import { SETTINGS_MAIN_TABS } from '@/shared/constants';
+import { GIT_NAVIGATION, SETTINGS_MAIN_TABS } from '@/shared/constants';
 import type { AppTab, Project } from '@/shared/types';
 import { useSessionsSource } from '@/modules/command-palette/hooks/useSessionsSource';
 import { useProjectFileNames } from '@/shared/hooks/useProjectFileNames';
@@ -209,6 +210,13 @@ function CommandPalette({
                   <Settings className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
                   <span className="flex-1">{t('commandPalette.openSettings')}</span>
                 </CommandItem>
+                {([['minimal', '极简'], ['standard', '标准'], ['custom', '个性化']] as const).map(([readingMode, label]) => (
+                  <CommandItem key={readingMode} value={`阅读模式 ${label} reading ${readingMode}`}
+                    onSelect={() => run(() => writeUiAppearance({ ...readUiAppearance(), readingMode }))}>
+                    <FileText className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="flex-1">阅读模式 · {label}</span>
+                  </CommandItem>
+                ))}
                 <CommandItem value={`${t('commandPalette.toggleTheme')} dark light mode`} onSelect={() => run(toggleDarkMode)}>
                   <SunMoon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
                   <span className="flex-1">{t('commandPalette.toggleTheme')}</span>
@@ -232,6 +240,13 @@ function CommandPalette({
 
             {showActions && projectId && (
               <CommandGroup heading={t('commandPalette.groupGit')}>
+                {GIT_NAVIGATION.map(({ event, label, keywords }) => (
+                  <CommandItem key={event} value={`${label} ${keywords}`}
+                    onSelect={() => run(() => window.dispatchEvent(new Event(event)))}>
+                    <GitCommit className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="flex-1">{label}</span>
+                  </CommandItem>
+                ))}
                 <CommandItem
                   value={`${t('commandPalette.gitFetch')} fetch remote`}
                   onSelect={() => run(() => { void git.fetch(); onShowTab?.('git'); })}

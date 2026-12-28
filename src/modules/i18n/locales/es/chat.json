@@ -145,6 +145,7 @@
     "loading": "Cargando…"
   },
   "input": {
+    "followUpHint": "Enviar sin detener la tarea actual",
     "mobilePlaceholder": "Escribe un mensaje…",
     "placeholder": "Escribe / para comandos, @ para archivos, o pregúntale lo que quieras a {{provider}}...",
     "placeholderDefault": "Escribe tu mensaje...",

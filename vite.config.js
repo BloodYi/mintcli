@@ -1,17 +1,11 @@
-import { execFileSync } from 'node:child_process'
-import { createRequire } from 'node:module'
 import { fileURLToPath, URL } from 'node:url'
 import express from 'express'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
+import { appVersion } from './scripts/app-version.mjs'
 import { languageFiles } from './scripts/vite-language-files.mjs'
 import { precompressedAssets } from './scripts/vite-precompressed-assets.mjs'
 import { getConnectableHost, normalizeLoopbackHost } from './shared/networkHosts.js'
-
-// The client shows the installed package version so it can be compared against the
-// version the server process is actually running. Reading package.json here and
-// injecting it keeps the frontend free of imports that reach outside src/.
-const pkg = createRequire(import.meta.url)('./package.json')
 
 const vendorPackages = {
   'react-vendor': ['react', 'react-dom', 'react-router', 'react-router-dom'],
@@ -44,17 +38,6 @@ const explicitVendorChunks = {
   },
 }
 
-function buildCommit(override) {
-  if (/^[a-f0-9]{40}$/i.test(override)) return override.toLowerCase()
-  try {
-    return execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {
-      cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim()
-  } catch {
-    return ''
-  }
-}
-
 /** `npm run preview` serves dist/ only, and the icons, the manifest and the themes are in public/. */
 const previewPublicFiles = {
   name: 'mintcli:preview-public-files',
@@ -63,7 +46,7 @@ const previewPublicFiles = {
   },
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   // Load env file based on `mode` in the current working directory.
   const env = loadEnv(mode, process.cwd(), '')
 
@@ -78,11 +61,18 @@ export default defineConfig(({ mode }) => {
   // TODO: Remove support for legacy PORT variables in all locations in a future major release, leaving only SERVER_PORT.
   const serverPort = env.SERVER_PORT || env.PORT || 3001
 
+  // The client shows its version and compares it with the server process and with GitHub.
+  // Only the installation that releases MintCLI sets MINTCLI_AUTO_VERSION: a build anywhere
+  // else keeps the published version, or it would hide the next update.
+  const release = appVersion(fileURLToPath(new URL('.', import.meta.url)), {
+    advance: command === 'build' && env.MINTCLI_AUTO_VERSION === '1',
+  })
+
   return {
     plugins: [react(), languageFiles(), precompressedAssets(), explicitVendorChunks, previewPublicFiles],
     define: {
-      __APP_VERSION__: JSON.stringify(pkg.version),
-      __APP_COMMIT__: JSON.stringify(buildCommit(env.MINTCLI_BUILD_COMMIT))
+      __APP_VERSION__: JSON.stringify(release.version),
+      __APP_SERVER_VERSION__: JSON.stringify(release.server)
     },
     resolve: {
       alias: {

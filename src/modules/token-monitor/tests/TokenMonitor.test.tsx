@@ -159,7 +159,7 @@ it('shows prompt cache-hit ratio for Codex and Claude sessions only when cache a
   render(<TokenMonitorProvider sessionId="cached"><MonitorButton /></TokenMonitorProvider>);
   fireEvent.click(screen.getByRole('button', { name: '开关监控窗口' }));
   expect(await screen.findByText(/输入中缓存读取占比：75%/)).toBeTruthy();
-  expect(screen.getByText(/mintcli 适配版 v1\.32\.0/)).toBeTruthy();
+  expect(screen.getByText(/mintcli 适配版 v1\.33\.0/)).toBeTruthy();
   cleanup();
 
   render(<TokenMonitorProvider sessionId="uncached"><MonitorButton /></TokenMonitorProvider>);

@@ -293,6 +293,7 @@ CREATE TABLE IF NOT EXISTS account_quota_snapshots (
     reason TEXT,
     reset_credits_json TEXT,
     dashboard_url TEXT,
+    balance_json TEXT,
     checked_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );

@@ -516,6 +516,20 @@ export function getDesktopNotificationsBridge(): unknown {
 
 // ---------------------------
 
+//----------------- APPLICATION VERSION ------------
+
+/** True when `candidate` is a later major.minor.patch version than `version`. Used for the update and restart notices. */
+export function isNewerVersion(candidate: string, version: string): boolean {
+  return candidate.localeCompare(version, 'en', { numeric: true }) > 0;
+}
+
+/** The release label shown to people: 1.0.2 is v1.02 and 1.0.12 is v1.12. Versions with a minor number stay as they are. */
+export function formatAppVersion(version: string): string {
+  return version.replace(/^(\d+)\.0\.(\d+)$/, (_, major: string, patch: string) => `${major}.${patch.padStart(2, '0')}`);
+}
+
+// ---------------------------
+
 //----------------- PROJECT FILE LISTS ------------
 
 /** Used by file pickers and editor links to flatten matching branches, retaining both forms of the path in tree order. */

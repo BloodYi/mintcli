@@ -14,7 +14,7 @@ import { getAgyStoragePaths } from './antigravity-monitor.service.js';
 import { getCursorCaptureDirectory, readCursorCaptureFileUsage } from './cursor-monitor.service.js';
 import { addBilledTokens, emptyMonitorTokens, promptTokens, UNATTRIBUTED_MODEL } from './model-usage.service.js';
 import type { BillingTierResolver } from './model-usage.service.js';
-import { readSessionHistory } from './session-history.service.js';
+import { mergeClaudeUsage, readSessionHistory } from './session-history.service.js';
 
 /**
  * Finds usage that no indexed session reports: AGY native conversations, Codex and Claude subagents,
@@ -261,7 +261,7 @@ async function scanCodex(stamps: Map<string, string>, booked: Set<string>, now: 
 
 /** Reads the usage of each Claude response once, skipping responses that belong to another transcript. */
 async function readClaudeUsage(file: string, skip: Set<string>, billingTier?: BillingTierResolver) {
-  const byId = new Map<string, { model: string; tokens: MonitorTokens; tier: string | null }>();
+  const byId = new Map<string, { model: string; usage: Row }>();
   const stream = createReadStream(file, { encoding: 'utf8' });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   try {
@@ -274,19 +274,22 @@ async function readClaudeUsage(file: string, skip: Set<string>, billingTier?: Bi
       if (!usage || typeof message.model !== 'string' || message.model.startsWith('<')) continue;
       const id = String(message.id || row.uuid || byId.size);
       if (skip.has(id)) continue;
-      const count = (value: unknown) => (typeof value === 'number' && value > 0 ? value : 0);
-      const [input, output, cacheRead, cacheWrite] = [usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens].map(count);
-      byId.set(id, { model: message.model, tier: usage.speed === 'fast' ? 'fast' : null, tokens: {
-        input, output, cacheRead, cacheWrite, reasoning: count(usage.output_tokens_details?.reasoning_tokens), total: input + output + cacheRead + cacheWrite,
-        cacheWrite1h: Math.min(cacheWrite, count(usage.cache_creation?.ephemeral_1h_input_tokens)),
-      } });
+      const known = byId.get(id);
+      byId.set(id, { model: message.model, usage: known ? mergeClaudeUsage(known.usage, usage) : usage });
     }
   } finally {
     lines.close();
     stream.destroy();
   }
   const models: ModelTokens = new Map();
-  for (const { model, tokens, tier } of byId.values()) addRequest(models, model, tokens, billingTier, tier);
+  const count = (value: unknown) => (typeof value === 'number' && value > 0 ? value : 0);
+  for (const { model, usage } of byId.values()) {
+    const [input, output, cacheRead, cacheWrite] = [usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens].map(count);
+    addRequest(models, model, {
+      input, output, cacheRead, cacheWrite, reasoning: count(usage.output_tokens_details?.reasoning_tokens), total: input + output + cacheRead + cacheWrite,
+      cacheWrite1h: Math.min(cacheWrite, count(usage.cache_creation?.ephemeral_1h_input_tokens)),
+    }, billingTier, usage.speed === 'fast' ? 'fast' : null);
+  }
   return { models, ids: new Set(byId.keys()) };
 }
 

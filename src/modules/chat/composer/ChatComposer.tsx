@@ -53,6 +53,7 @@ import { copyTextToClipboard } from '@/shared/utils';
 import type { ReviewCommentItem } from '@/shared/reviewComments';
 
 type ChatComposerProps = {
+  compactTools?: boolean;
   pendingPermissionRequests: PendingPermissionRequest[];
   handlePermissionDecision: (
     requestIds: string | string[],
@@ -176,6 +177,7 @@ const readPhone = () => window.innerWidth < 640;
  * model/permission popovers that drive the next turn.
  */
 export default function ChatComposer({
+  compactTools = false,
   pendingPermissionRequests,
   handlePermissionDecision,
   handleGrantToolPermission,
@@ -350,7 +352,9 @@ export default function ChatComposer({
   const hasPendingPermissions = pendingPermissionRequests.length > 0;
   const hasActivityIndicator = Boolean(activity && !hasPendingPermissions);
 
-  const canSendWhileLoading = isLoading && Boolean(input.trim() || attachedFiles.length > 0);
+  // A review alone is a valid follow-up. Never route it to the stop handler.
+  const hasPayload = Boolean(input.trim() || attachedFiles.length || reviewComments.length);
+  const canSendWhileLoading = isLoading && hasPayload;
   const attachmentUploadSummary = useMemo(() => {
     if (!attachmentUploads || attachedFiles.length === 0) {
       return null;
@@ -405,9 +409,10 @@ export default function ChatComposer({
   }, [attachedFiles, attachmentUploads]);
   const isTouchMobileOrTablet = useIsTouchMobileOrTablet();
   const phone = useSyncExternalStore(subscribePhone, readPhone, () => false);
+  const foldTools = phone || compactTools;
   const status = [
-    phone && permissionMode !== 'default' && t(`codex.modes.${permissionMode}`, { defaultValue: permissionMode }),
-    phone && supportsFastMode && (fastModeError ? 'Fast !' : fastModePending ? 'Fast …' : fastMode && 'Fast'),
+    foldTools && permissionMode !== 'default' && t(`codex.modes.${permissionMode}`, { defaultValue: permissionMode }),
+    foldTools && supportsFastMode && (fastModeError ? 'Fast !' : fastModePending ? 'Fast …' : fastMode && 'Fast'),
     isSideChatOpen && t('composer.sideChat'),
     (delegatedRunningCount > 0 || isSubagentsDrawerOpen) && `${t('composer.subagents')} ${delegatedRunningCount}`,
     copiedDeepLink && '✓',
@@ -884,19 +889,19 @@ export default function ChatComposer({
               )}
 
               <DeskCompanion isLoading={isLoading} activity={activity} providerLabel={providerLabel} />
-              {phone && usage}
-              {phone && permissions}
-              {phone && fast}
+              {foldTools && usage}
+              {foldTools && permissions}
+              {foldTools && fast}
               {phone && suggestion}
             </ComposerMoreMenu>
-            {!phone && usage}
+            {!foldTools && usage}
           </PromptInputTools>
 
           <div
             ref={controlsRef}
             className={`ml-auto flex items-center justify-end gap-1.5 sm:gap-2 ${footerLayout === 'wrap' ? 'max-w-full flex-wrap' : 'min-w-0 max-w-full flex-nowrap'}`}
           >
-            {!phone && fast}
+            {!foldTools && fast}
 
             {/* One segmented control: what was asked for (model · effort) | what actually answered (real model · speed).
                 The child selectors only strip the two triggers' own frames; their menus render in portals. */}
@@ -918,7 +923,7 @@ export default function ChatComposer({
               </span>
             </div>
 
-            {!phone && permissions}
+            {!foldTools && permissions}
             <BackgroundCompactionBadge sessionId={sessionId} />
 
             {onTriggerIdleCompaction && (
@@ -954,11 +959,12 @@ export default function ChatComposer({
                     ? false
                     : isTranscribing
                       ? true
-                      : !input.trim() && attachedFiles.length === 0 && reviewComments.length === 0
+                      : !hasPayload
               }
               aria-label={submitAriaLabel}
-              title={submitTitle}
-              className="h-9 w-9 rounded-full sm:h-10 sm:w-10 sm:rounded-lg"
+              title={canSendWhileLoading ? t('input.followUpHint') : submitTitle}
+              aria-description={canSendWhileLoading ? t('input.followUpHint') : undefined}
+              className={`h-9 w-9 rounded-full sm:h-10 sm:w-10 sm:rounded-lg${canSendWhileLoading ? ' ring-2 ring-primary/25 ring-offset-1' : ''}`}
             >
               {isTranscribing || isSubmittingUpload ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -972,11 +978,11 @@ export default function ChatComposer({
         {/* Below the footer, not inside it, so the footer's row never has to wrap for it.
             -mt-1 and px-5 put it where it sat as the footer's last row. */}
         <div
-          className={`-mt-1 hidden px-5 pb-2 text-center text-xs leading-4 text-muted-foreground/50 transition-opacity duration-200 lg:block ${
+          className={`composer-key-hint -mt-1 hidden px-5 pb-2 text-center text-xs leading-4 text-muted-foreground/50 transition-opacity duration-200 lg:block ${
             input.trim() && !canSendWhileLoading ? 'opacity-0' : 'opacity-100'
           }`}
         >
-          {submitHint}
+          {canSendWhileLoading ? t('input.followUpHint') : submitHint}
         </div>
       </PromptInput>
       </div>}

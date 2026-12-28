@@ -94,6 +94,20 @@ export default function UiAdjustmentSettingsTab() {
 
       <SettingsSection title="聊天外观">
         <SettingsCard>
+          <SettingsRow wideControl label="阅读模式" description="标准模式加深聊天底色，极简模式使用纯色并收起快捷键提示。切回个性化即可还原壁纸效果。">
+            <SegmentedChoice
+              ariaLabel="阅读模式"
+              value={settings.readingMode}
+              options={[
+                { value: 'custom', label: '个性化' },
+                { value: 'standard', label: '标准' },
+                { value: 'minimal', label: '极简' },
+              ] as const}
+              onChange={(value) => update('readingMode', value)}
+            />
+          </SettingsRow>
+        </SettingsCard>
+        <SettingsCard>
           <SettingsRow
             label="显示消息气泡"
             description="关闭后，你和助手的消息背景完全透明，可以直接看到壁纸。"
@@ -104,6 +118,21 @@ export default function UiAdjustmentSettingsTab() {
               ariaLabel="显示消息气泡"
             />
           </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title="快捷操作">
+        <SettingsCard divided>
+          {([
+            ['compactTools', '精简输入工具栏', '桌面端将用量、权限和快速模式收进更多菜单。手机原本已收纳。'],
+            ['sessionTabs', '桌面会话标签', '保留最近打开的八个会话入口。关闭标签不会停止任务。'],
+            ['mobileNav', '手机底部导航', '快速进入会话、任务、文件和账号。输入时自动隐藏。'],
+            ['taskHome', '手机任务首页', '每次打开工作区首页时优先显示任务中心。直接打开会话不受影响。'],
+          ] as const).map(([key, label, description]) => (
+            <SettingsRow key={key} label={label} description={description}>
+              <SettingsToggle ariaLabel={label} checked={settings[key]} onChange={(value) => update(key, value)} />
+            </SettingsRow>
+          ))}
         </SettingsCard>
       </SettingsSection>
 

@@ -15,6 +15,11 @@ export type UiQuotaWidgetMode = 'auto' | 'compact' | 'expanded' | 'hidden';
 export type UiRightDrawerWidth = 'narrow' | 'medium' | 'wide';
 
 export type UiAppearanceSettings = {
+  readingMode: 'custom' | 'standard' | 'minimal';
+  mobileNav: boolean;
+  sessionTabs: boolean;
+  compactTools: boolean;
+  taskHome: boolean;
   density: UiDensity;
   fontScale: UiFontScale;
   fontWeight: UiFontWeight;
@@ -30,6 +35,11 @@ export type UiAppearanceSettings = {
 };
 
 export const DEFAULT_UI_APPEARANCE: UiAppearanceSettings = {
+  readingMode: 'custom',
+  mobileNav: false,
+  sessionTabs: false,
+  compactTools: false,
+  taskHome: false,
   density: 'comfortable',
   fontScale: 'md',
   fontWeight: 'normal',
@@ -113,6 +123,12 @@ export function normalizeUiAppearance(raw: unknown): UiAppearanceSettings {
   }
   const record = raw as Record<string, unknown>;
   return {
+    readingMode: record.readingMode === 'minimal' || record.readingMode === 'standard'
+      ? record.readingMode : 'custom',
+    mobileNav: record.mobileNav === true,
+    sessionTabs: record.sessionTabs === true,
+    compactTools: record.compactTools === true,
+    taskHome: record.taskHome === true,
     density: VALID_DENSITY.has(record.density as UiDensity)
       ? (record.density as UiDensity)
       : DEFAULT_UI_APPEARANCE.density,
@@ -172,6 +188,7 @@ export function applyUiAppearanceToDocument(settings: UiAppearanceSettings): voi
   root.style.setProperty('--mint-chat-max-width', CHAT_WIDTH_MAP[settings.chatWidth]);
   root.style.setProperty('--mint-right-drawer-width', RIGHT_DRAWER_WIDTH_MAP[settings.rightDrawerWidth]);
   root.style.setProperty('--radius', CORNER_RADIUS_MAP[settings.cornerRadius]);
+  root.dataset.readingMode = settings.readingMode;
   root.dataset.uiDensity = settings.density;
   root.dataset.uiFontScale = settings.fontScale;
   root.dataset.uiFontWeight = settings.fontWeight;

@@ -92,7 +92,11 @@ function ToolGroupContainer({
   // Collapsed on screen, always open in an export: the whole point of the
   // group row is to hide detail the reader can ask for, and an exported file
   // has no way to ask.
-  const [isExpanded, setIsExpanded] = useState(false);
+  // Show the first failure without mounting a potentially long history of successful calls.
+  const [expanded, setIsExpanded] = useState<boolean | null>(null);
+  const failureIndex = group.messages.findIndex((message) => message.toolStatus === 'failed' || message.toolResult?.isError);
+  const isExpanded = expanded ?? false;
+  const previewFailure = expanded === null && failureIndex >= 0 && !isExporting;
   const showChildren = isExpanded || isExporting;
   const config = getToolConfig(group.toolName).input;
   const label = config.label || group.toolName;
@@ -145,18 +149,19 @@ function ToolGroupContainer({
             <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{preview}</span>
           </>
         )}
-        {(hasRunningTool || groupDiffStats) && (
+        {(hasRunningTool || groupDiffStats || failureIndex >= 0) && (
           <span className="ml-auto flex flex-shrink-0 items-center gap-1.5 pl-2">
+            {failureIndex >= 0 && <ToolStatusBadge status="error" />}
             {hasRunningTool && <ToolStatusBadge status="running" />}
             {groupDiffStats && <DiffStatsBadge stats={groupDiffStats} />}
           </span>
         )}
       </button>
 
-      {showChildren && (
+      {(showChildren || previewFailure) && (
         <ToolGroupExpandedContext.Provider value={isExpanded}>
           <div className="mt-2 space-y-3 sm:space-y-4">
-            {group.messages.map((message, index) => (
+            {group.messages.map((message, index) => !showChildren && index !== failureIndex ? null : (
               <MessageComponent
                 key={messageKeys[index]}
                 message={message}

@@ -1,7 +1,8 @@
 import { Suspense, useState } from 'react';
-import { ArrowRightLeft, Ellipsis, Pencil, Share2, Sparkles } from 'lucide-react';
+import { GitCommit, ArrowRightLeft, Ellipsis, Pencil, Share2, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { GIT_NAVIGATION } from '@/shared/constants';
 import { api } from '@/shared/api';
 import { ActionMenu, LLMProviderLogo } from '@/shared/ui';
 import { lazyPanel } from '@/shared/ui/lazyPanel';
@@ -165,6 +166,12 @@ export default function WorkspaceTitle({
                     size="icon"
                     triggerClassName="h-6 w-6 shrink-0 rounded-md text-muted-foreground hover:text-foreground"
                     items={[
+                      {
+                        key: 'review-turns',
+                        label: GIT_NAVIGATION[0].label,
+                        icon: GitCommit,
+                        onSelect: () => window.dispatchEvent(new Event(GIT_NAVIGATION[0].event)),
+                      },
                       { key: 'rename', label: '重命名', badge: '双击标题', icon: Pencil, onSelect: startRenaming },
                       {
                         key: 'generate-title',

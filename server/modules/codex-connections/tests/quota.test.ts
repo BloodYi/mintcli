@@ -51,3 +51,56 @@ test('real RPC transport isolates accounts, deduplicates probes, and preserves u
     assert.ok(!JSON.stringify(stderrRevoked).includes('secret-stderr'));
   } finally { fs.rmSync(directory,{recursive:true,force:true}); }
 });
+
+test('adds the workspace balance that Codex leaves out, and does without it when it cannot be read', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mintcli-credits-'));
+  const executable = path.join(directory, 'fake-codex'); fs.writeFileSync(executable, fake, { mode: 0o700 });
+  const originalFetch = globalThis.fetch;
+  const asked: { url: string; headers: Headers }[] = [];
+  let reply = () => Response.json({
+    balance: '2197.5375600000',
+    expiring_balance_details: [
+      { amount_granted: '1250', amount_remaining: '1250.0000000000', expiry_date: '2027-01-24T20:45:32.768474Z', grant_type: 'promotional_credit' },
+      { amount_granted: '1250', amount_remaining: '947.5375600000', expiry_date: '2027-01-24T20:43:54.767148Z', grant_type: 'promotional_credit' },
+      { amount_granted: '500', amount_remaining: '0', expiry_date: '2026-12-30T00:00:00Z' },
+    ],
+  });
+  globalThis.fetch = (async (input, init) => {
+    asked.push({ url: String(input), headers: new Headers(init?.headers) });
+    return reply();
+  }) as typeof fetch;
+  try {
+    const read = (name: string, credits: unknown, auth = true) => {
+      const home = path.join(directory, name); fs.mkdirSync(home);
+      if (auth) fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify({ tokens: { access_token: 'fixture-token', account_id: 'acc-1' } }));
+      const fixture = { rateLimits: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1800000000 }, credits } };
+      return readAccountQuota({ PATH: process.env.PATH!, CODEX_HOME: home, CODEX_QUOTA_BIN: executable, FAKE_QUOTA: JSON.stringify(fixture) });
+    };
+    const workspace = { hasCredits: true, unlimited: false, balance: null };
+    const known = await read('workspace', workspace);
+    assert.equal(known.credits?.balance, '2197.53756');
+    assert.deepEqual(known.credits?.expiring, [
+      { granted: 1250, remaining: 947.53756, expiresAt: 1800823434 },
+      { granted: 1250, remaining: 1250, expiresAt: 1800823532 },
+    ]);
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0]?.url, 'https://chatgpt.com/backend-api/accounts/acc-1/remaining_balance');
+    assert.equal(asked[0]?.headers.get('authorization'), 'Bearer fixture-token');
+
+    // A member who may not see the workspace balance still gets the quota.
+    reply = () => Response.json({ detail: 'Forbidden' }, { status: 403 });
+    const hidden = await read('member', workspace);
+    assert.equal(hidden.status, 'available');
+    assert.deepEqual(hidden.credits, workspace);
+
+    // Nothing to ask for: no credits, no limit to them, or no login to ask with.
+    asked.length = 0;
+    await read('empty', { hasCredits: false, unlimited: false, balance: '0' });
+    await read('unlimited', { hasCredits: true, unlimited: true, balance: null });
+    assert.deepEqual((await read('no-login', workspace, false)).credits, workspace);
+    assert.equal(asked.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});

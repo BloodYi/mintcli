@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ChevronRight, EyeOff, FolderTree, History, RefreshCw, RotateCcw, Search, ShieldCheck, Sparkles } from 'lucide-react';
 
 import { api } from '@/shared/api';
@@ -45,6 +45,10 @@ export default function TurnDiffsView({
   onOpenFile,
 }: TurnDiffsViewProps) {
   const { subscribe } = useWebSocket();
+  // Refreshes from the socket can overlap manual reloads. Only apply the latest list.
+  const listRequest = useRef(0);
+  // A later click or a different turn invalidates a pending rollback preview.
+  const previewRequest = useRef(0);
   const [turns, setTurns] = useState<TurnCheckpointSummary[]>([]);
   const [selectedTurnId, setSelectedTurnId] = useState<string | null>(null);
   const [turnDiffs, setTurnDiffs] = useState<Record<string, string>>({});
@@ -62,7 +66,7 @@ export default function TurnDiffsView({
   } | null>(null);
   const [rollingBack, setRollingBack] = useState(false);
   const [rollbackNotice, setRollbackNotice] = useState<string | null>(null);
-  const [rollbackConfirm, setRollbackConfirm] = useState<{ files?: string[] } | null>(null);
+  const [rollbackConfirm, setRollbackConfirm] = useState<{ turnId: string; files?: string[] } | null>(null);
 
   const loadTurns = useCallback(async () => {
     if (!projectId || !sessionId) {
@@ -70,23 +74,26 @@ export default function TurnDiffsView({
       setSelectedTurnId(null);
       return;
     }
+    const request = ++listRequest.current;
     setLoadingTurns(true);
     try {
       const res = await api.git.turnDiffs(projectId, sessionId);
       if (!res.ok) return;
       const data = (await res.json()) as { turns?: TurnCheckpointSummary[] };
+      if (request !== listRequest.current) return;
       const list = Array.isArray(data.turns) ? data.turns : [];
       setTurns(list);
       setSelectedTurnId((prev) => (prev && list.some((t) => t.id === prev) ? prev : list[0]?.id ?? null));
     } catch {
       // Non-critical lookup.
     } finally {
-      setLoadingTurns(false);
+      if (request === listRequest.current) setLoadingTurns(false);
     }
   }, [projectId, sessionId]);
 
   useEffect(() => {
     void loadTurns();
+    return () => { listRequest.current++; };
   }, [loadTurns]);
 
   useEffect(() => {
@@ -99,14 +106,19 @@ export default function TurnDiffsView({
   }, [loadTurns, sessionId, subscribe]);
 
   useEffect(() => {
+    previewRequest.current++;
+    setRollbackConfirm(null);
+    setRollbackSafety(null);
+    setTurnDiffs({});
     if (!projectId || !selectedTurnId) {
-      setTurnDiffs({});
+      setLoadingDiff(false);
       return;
     }
+    const controller = new AbortController();
     let cancelled = false;
     setLoadingDiff(true);
     void api.git
-      .turnDiff(projectId, selectedTurnId)
+      .turnDiff(projectId, selectedTurnId, undefined, { signal: controller.signal })
       .then(async (res) => {
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as { diffs?: Record<string, string> };
@@ -124,6 +136,7 @@ export default function TurnDiffsView({
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [projectId, selectedTurnId]);
 
@@ -131,6 +144,18 @@ export default function TurnDiffsView({
     () => turns.find((item) => item.id === selectedTurnId) ?? null,
     [selectedTurnId, turns],
   );
+
+  const summary = useMemo(() => {
+    const paths = new Set<string>();
+    let added = 0;
+    let removed = 0;
+    for (const turn of turns) {
+      for (const file of turn.files) paths.add(file.path);
+      added += turn.totalAdditions;
+      removed += turn.totalDeletions;
+    }
+    return { files: paths.size, added, removed };
+  }, [turns]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const hiddenTestCount = useMemo(
@@ -150,6 +175,9 @@ export default function TurnDiffsView({
 
   const requestRollback = useCallback(async (files?: string[]) => {
     if (!projectId || !selectedTurnId) return;
+    const request = ++previewRequest.current;
+    setRollbackConfirm(null);
+    setRollbackSafety(null);
     setRollbackNotice(null);
     try {
       const res = await api.git.turnRollbackSafety(projectId, selectedTurnId);
@@ -157,16 +185,19 @@ export default function TurnDiffsView({
         const json = (await res.json()) as {
           safety?: { safe: boolean; level: 'isolated' | 'caution' | 'blocked'; isLinkedWorktree: boolean; reasons: string[] };
         };
-        setRollbackSafety(json.safety ?? null);
+        if (request !== previewRequest.current || !json.safety) throw new Error('Unavailable');
+        setRollbackSafety(json.safety);
+        setRollbackConfirm({ turnId: selectedTurnId, files });
+        return;
       }
     } catch {
-      setRollbackSafety(null);
+      // A stale or missing safety result must never authorize a different snapshot.
     }
-    setRollbackConfirm({ files });
+    if (request === previewRequest.current) setRollbackNotice('未能确认回滚范围，请重试。');
   }, [projectId, selectedTurnId]);
 
   const executeRollback = useCallback(async (force = false) => {
-    if (!projectId || !selectedTurnId || !rollbackConfirm || rollingBack) return;
+    if (!projectId || !selectedTurnId || rollbackConfirm?.turnId !== selectedTurnId || rollingBack) return;
     setRollingBack(true);
     try {
       const res = await api.git.turnRollback(projectId, selectedTurnId, {
@@ -280,7 +311,7 @@ export default function TurnDiffsView({
         </div>
       )}
 
-      {rollbackConfirm && activeTurn && (
+      {rollbackConfirm && activeTurn && rollbackConfirm.turnId === activeTurn.id && (
         <div className="space-y-2 border-b border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs">
           <div className="flex items-center gap-1.5 font-semibold text-foreground">
             {rollbackSafety?.safe ? (
@@ -330,6 +361,13 @@ export default function TurnDiffsView({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex flex-wrap items-center gap-x-3 border-b border-border/60 px-3 py-1.5 text-xs text-muted-foreground">
+            <span>已记录 {turns.length} 轮 · {summary.files} 个文件</span>
+            <span title="每轮行数相加，重复修改也会计入">
+              逐轮累计 <span className="font-mono text-emerald-600 dark:text-emerald-400">+{summary.added}</span>
+              {' '}<span className="font-mono text-red-600 dark:text-red-400">-{summary.removed}</span>
+            </span>
+          </div>
           {/* Turn selector strip */}
           <div className="flex shrink-0 gap-1.5 overflow-x-auto border-b border-border/60 bg-muted/15 px-3 py-2">
             {turns.map((turn) => {
@@ -338,6 +376,8 @@ export default function TurnDiffsView({
                 <button
                   key={turn.id}
                   type="button"
+                  aria-pressed={active}
+                  disabled={rollingBack}
                   onClick={() => setSelectedTurnId(turn.id)}
                   className={`flex shrink-0 items-center gap-2 rounded-lg border px-2.5 py-1 text-xs transition-colors ${
                     active

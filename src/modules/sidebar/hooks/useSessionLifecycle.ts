@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-export type SessionLifecycleBucket = 'all' | 'working' | 'active' | 'settled' | 'snoozed';
+export type SessionLifecycleBucket = 'all' | 'attention' | 'working' | 'active' | 'settled' | 'snoozed';
 
 type LifecycleState = {
   settledIds: string[];

@@ -3,11 +3,13 @@ import { Suspense, useCallback, useEffect, useRef, useState, type Dispatch, type
 import { useTranslation } from 'react-i18next';
 
 import type { AgentConnectionChoice, AppTab, LLMProvider, Project, ProjectSession } from '@/shared/types';
+import { AnimatedThemeActionsSlot } from '@/modules/animated-themes';
 import { DotAssistantDrawer } from '@/modules/chatgpt-dots';
 import { OPEN_DOT_ASSISTANT_EVENT, OPEN_HOST_RESOURCES_EVENT, OPEN_WORKSPACE_CENTER_EVENT } from '@/shared/constants';
 import { LLMProviderLogo } from '@/shared/ui';
 import { lazyPanel } from '@/shared/ui/lazyPanel';
-import { cn, formatCompactAccountLabel } from '@/shared/utils';
+import { cn, formatCompactAccountLabel, getSessionTitle } from '@/shared/utils';
+import { createReplyDraftStore, ReplyDrafts } from '@/modules/project-workspace/replyDraftStore';
 import MobileMenuButton from '@/modules/project-workspace/MobileMenuButton';
 import WorkspaceConnectionStatus from '@/modules/project-workspace/WorkspaceConnectionStatus';
 import WorkspaceTabs from '@/modules/project-workspace/WorkspaceTabs';
@@ -98,6 +100,8 @@ export default function WorkspaceHeader({
     };
   }, []);
 
+  // Keep unsent replies in this signed-in workspace only.
+  const [replyDrafts] = useState(createReplyDraftStore);
   const openPanels = (
     <>
       {dotOpen && (
@@ -113,8 +117,10 @@ export default function WorkspaceHeader({
       )}
       {centerOpen && (
         <Suspense fallback={<span role="status">…</span>}>
+          <ReplyDrafts.Provider value={replyDrafts}>
           <WorkspaceCenter key={selectedProject.projectId} project={selectedProject} session={selectedSession}
             onClose={() => setCenterOpen(false)} chat={() => setActiveTab('chat')} notifications={onNotifications} />
+          </ReplyDrafts.Provider>
         </Suspense>
       )}
       {hostResourcesOpen && (
@@ -192,7 +198,7 @@ export default function WorkspaceHeader({
       <header
         data-mobile-floating-header={isFloatingChatHeader ? 'true' : undefined}
         className={cn(
-          'z-20 flex-shrink-0 px-3 transition-colors',
+          'mobile-workspace-header z-20 flex-shrink-0 px-3 transition-colors',
           isFloatingChatHeader
             ? 'pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-background/95 via-background/75 to-transparent pb-3 pt-[max(0.625rem,env(safe-area-inset-top))]'
             : 'pwa-header-safe border-b border-border/50 bg-background/95 py-2 backdrop-blur-md',
@@ -224,7 +230,12 @@ export default function WorkspaceHeader({
                 <LLMProviderLogo provider={pillProvider} className="h-3.5 w-3.5 shrink-0" />
               )}
               <span className="truncate text-[13px] font-semibold leading-tight">
-                {accountLabel}
+                {selectedSession && (
+                  <span className="block truncate text-xs">{getSessionTitle(selectedSession)}</span>
+                )}
+                <span className={selectedSession ? 'block truncate text-[10px] text-muted-foreground' : undefined}>
+                  {accountLabel}
+                </span>
               </span>
               <WorkspaceConnectionStatus />
               <ChevronDown
@@ -311,6 +322,7 @@ export default function WorkspaceHeader({
                 <SlidersHorizontal className="h-4 w-4" />
               </button>
             )}
+            <AnimatedThemeActionsSlot />
           </div>
         </div>
         {openPanels}
@@ -320,7 +332,7 @@ export default function WorkspaceHeader({
 
   return (
     <header className="workspace-header pwa-header-safe relative z-30 flex-shrink-0 border-b border-border/60 bg-background/95 px-3 py-1.5 backdrop-blur-sm sm:px-4 sm:py-2">
-      <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+      <div className="workspace-header-row flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         {/* The tabs take the width they need; the title, account and quota share the rest. */}
         <div className="flex min-w-0 items-center gap-2 sm:min-w-[16rem] sm:flex-[1_1_0%]">
           <WorkspaceTitle
@@ -340,7 +352,7 @@ export default function WorkspaceHeader({
           )}
         </div>
 
-        <div className="-mx-3 flex min-w-0 items-center justify-end gap-2 sm:ml-auto sm:mr-0 sm:flex-initial">
+        <div className="workspace-views -mx-3 flex min-w-0 items-center justify-end gap-2 sm:ml-auto sm:mr-0 sm:flex-initial">
           <div className="relative ml-auto w-fit max-w-full min-w-0">
             {canScrollLeft && (
               <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-12 bg-gradient-to-r from-background via-background/90 to-transparent" />
@@ -400,6 +412,7 @@ export default function WorkspaceHeader({
             />
           </div>
         </div>
+        <AnimatedThemeActionsSlot />
       </div>
       {openPanels}
     </header>
