@@ -3,6 +3,7 @@ import { getConnection, sessionsDb, scheduledMessagesDb, sessionDraftsDb } from 
 import type { QueuedSessionMessageRecord, ScheduledMessageRow } from '@/modules/database/index.js';
 import { announceScheduledMessagesChanged } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { idleCompactionService } from '@/modules/scheduled-messages/services/idle-compaction.service.js';
+import { quotaAutoContinueService } from '@/modules/scheduled-messages/services/quota-auto-continue.service.js';
 import { restartContinuationService } from '@/modules/scheduled-messages/services/restart-continuation.service.js';
 import { chatRunRegistry, runDetachedChatTurn } from '@/modules/websocket/index.js';
 import type { ProviderRuntimeGateway } from '@/modules/websocket/index.js';
@@ -261,11 +262,13 @@ export function initializeScheduledMessageDispatcher(runtime: ProviderRuntimeGat
   }
 
   scheduledMessagesDb.recoverInterrupted();
+  quotaAutoContinueService.initialize(runtime);
   const poll = () => {
     for (const dispatch of [
       dispatchDueScheduledMessages,
       dispatchQueuedMessages,
       (rt: ProviderRuntimeGateway) => idleCompactionService.dispatchDueIdleCompactions(rt),
+      (rt: ProviderRuntimeGateway) => quotaAutoContinueService.sweepDue(rt),
       async () => restartContinuationService.noteActiveRuns(),
     ]) {
       void dispatch(runtime).catch((error: unknown) => console.error('[ScheduledMessages]', error));
@@ -282,6 +285,7 @@ export function initializeScheduledMessageDispatcher(runtime: ProviderRuntimeGat
 }
 
 export function closeScheduledMessageDispatcher(): void {
+  quotaAutoContinueService.close();
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;

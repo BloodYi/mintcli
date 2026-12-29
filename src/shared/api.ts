@@ -721,6 +721,21 @@ export const api = {
       runKey?: string;
       failedAtMs?: number;
     }) => post('/api/scheduled-messages/usage-limit-recovery', body),
+    getQuotaAutoContinue: (sessionId: string, options?: { refresh?: boolean; connectionId?: string | null }) =>
+      get(`/api/scheduled-messages/quota-auto-continue/${encodeURIComponent(sessionId)}${query({
+        ...(options?.refresh ? { refresh: '1' } : {}),
+        ...(options?.connectionId ? { connectionId: options.connectionId } : {}),
+      })}`),
+    updateQuotaAutoContinue: (
+      sessionId: string,
+      body: {
+        action: 'enable' | 'disable' | 'check_now' | 'dismiss';
+        connectionId?: string | null;
+        resetAt?: string;
+        customPrompt?: string;
+        waitForNextReset?: boolean;
+      },
+    ) => post(`/api/scheduled-messages/quota-auto-continue/${encodeURIComponent(sessionId)}`, body),
     idleCompactionConfig: () => get('/api/scheduled-messages/idle-compaction/config'),
     updateIdleCompactionConfig: (patch: Record<string, unknown>) =>
       put('/api/scheduled-messages/idle-compaction/config', patch),

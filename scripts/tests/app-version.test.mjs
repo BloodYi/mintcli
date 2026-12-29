@@ -38,4 +38,12 @@ test('every changed build gets the next version, and an unchanged one keeps it',
   // Without `advance`, a changed checkout keeps the published version.
   write('src/main.tsx', 'three');
   assert.equal(appVersion(root).version, '1.0.11');
+
+  // v1.99 is followed by v2.00.
+  write('server/version.json', '{"version":"1.0.98","server":"1.0.98"}');
+  assert.deepEqual(build(), ['1.0.99', '1.0.99']);
+  write('src/main.tsx', 'four');
+  assert.deepEqual(build(), ['2.0.0', '1.0.99']);
+  write('server/index.ts', 'three');
+  assert.deepEqual(build(), ['2.0.1', '2.0.1']);
 });

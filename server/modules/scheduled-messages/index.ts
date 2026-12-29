@@ -19,6 +19,20 @@ export {
   validateRecoveryResetTime,
 } from './services/usage-limit-recovery.service.js';
 
+// Used by server/index.ts lifecycle hooks, scheduled-message-dispatcher, and tests for cross-window quota auto-continue.
+export {
+  quotaAutoContinueService,
+  inspectQuotaSnapshotForAutoContinue,
+  buildAutoContinuePrompt,
+  evaluateTurnOutcomeForAutoContinue,
+  computeQuotaRetryDelayMs,
+  type QuotaAutoContinueState,
+  type QuotaAutoContinueStatus,
+  type QuotaAutoContinueBlockingWindow,
+  type QuotaAutoContinueWindowSummary,
+  type QuotaAutoContinueSnapshotSummary,
+} from './services/quota-auto-continue.service.js';
+
 export {
   goalLoopService,
   parseGoalSlashCommand,

@@ -7,6 +7,7 @@ import { providerRuntimeService } from '@/modules/providers/index.js';
 import { scheduledMessagesService } from '@/modules/scheduled-messages/services/scheduled-messages.service.js';
 import { idleCompactionService } from '@/modules/scheduled-messages/services/idle-compaction.service.js';
 import { goalLoopService } from '@/modules/scheduled-messages/services/goal-loop.service.js';
+import { quotaAutoContinueService } from '@/modules/scheduled-messages/services/quota-auto-continue.service.js';
 import { usageLimitRecoveryService } from '@/modules/scheduled-messages/services/usage-limit-recovery.service.js';
 import { restartContinuationService } from '@/modules/scheduled-messages/services/restart-continuation.service.js';
 import { backgroundCompactionService } from '@/modules/scheduled-messages/services/background-compaction.service.js';
@@ -235,6 +236,63 @@ router.post('/goals/:sessionId', asyncHandler(async (req: Request, res: Response
     userId: readUserId(req),
   });
   res.status(201).json(createApiSuccessResponse({ goal }));
+}));
+
+router.get('/quota-auto-continue/:sessionId', asyncHandler(async (req: Request, res: Response) => {
+  const sessionId = readString(req.params.sessionId, 'sessionId');
+  const refreshQuota = req.query.refresh === '1' || req.query.refresh === 'true';
+  const connectionId = typeof req.query.connectionId === 'string' && req.query.connectionId.trim()
+    ? req.query.connectionId.trim()
+    : undefined;
+  const view = await quotaAutoContinueService.getSessionView(sessionId, {
+    refreshQuota,
+    connectionId,
+    userId: readUserId(req),
+  });
+  res.json(createApiSuccessResponse(view));
+}));
+
+router.post('/quota-auto-continue/:sessionId', asyncHandler(async (req: Request, res: Response) => {
+  const sessionId = readString(req.params.sessionId, 'sessionId');
+  const userId = readUserId(req);
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : 'enable';
+
+  if (action === 'enable') {
+    const state = await quotaAutoContinueService.enable({
+      sessionId,
+      userId,
+      connectionId: typeof body.connectionId === 'string' ? body.connectionId : undefined,
+      resetAt: typeof body.resetAt === 'string' ? body.resetAt : undefined,
+      customPrompt: typeof body.customPrompt === 'string' ? body.customPrompt : undefined,
+      waitForNextReset: body.waitForNextReset === true,
+    });
+    res.json(createApiSuccessResponse({ state }));
+    return;
+  }
+
+  if (action === 'disable') {
+    const state = quotaAutoContinueService.disable(sessionId);
+    res.json(createApiSuccessResponse({ state }));
+    return;
+  }
+
+  if (action === 'check_now') {
+    const state = await quotaAutoContinueService.handleScheduledWakeup(sessionId, { manual: true });
+    res.json(createApiSuccessResponse({ state }));
+    return;
+  }
+
+  if (action === 'dismiss') {
+    quotaAutoContinueService.dismiss(sessionId);
+    res.json(createApiSuccessResponse({ state: null }));
+    return;
+  }
+
+  throw new AppError('action must be "enable", "disable", "check_now", or "dismiss".', {
+    code: 'INVALID_AUTO_CONTINUE_ACTION',
+    statusCode: 400,
+  });
 }));
 
 router.post('/:id/retry', asyncHandler(async (req: Request, res: Response) => {

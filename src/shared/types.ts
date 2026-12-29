@@ -2322,4 +2322,60 @@ export type OverageBalancesCatalog = {
   warning?: string;
   checkedAt: number;
 };
+
+// ---------------------------
+
+//----------------- QUOTA AUTO-CONTINUE ------------
+
+/** Lifecycle status of a session's persistent quota auto-continue watcher. */
+export type QuotaAutoContinueStatus =
+  | 'armed'
+  | 'waiting_reset'
+  | 'resuming'
+  | 'completed'
+  | 'paused'
+  | 'disabled';
+
+/** Quota window currently blocking a session from continuing on its locked account. */
+export type QuotaAutoContinueBlockingWindow = '5h' | 'weekly' | 'cycle' | 'unknown';
+
+/** Compact summary of one quota window (5h, weekly, or billing cycle) shown in the auto-continue UI. */
+export type QuotaAutoContinueWindowSummary = {
+  kind: '5h' | 'weekly' | 'cycle' | 'other';
+  label: string;
+  remainingPercent: number | null;
+  resetsAt: string | null;
+  exhausted: boolean;
+};
+
+/** Compact snapshot of the locked account's quota state attached to auto-continue views. */
+export type QuotaAutoContinueSnapshotSummary = {
+  checkedAt: string | null;
+  fiveHour: QuotaAutoContinueWindowSummary | null;
+  weekly: QuotaAutoContinueWindowSummary | null;
+  exhausted: boolean;
+  blockingWindow: QuotaAutoContinueBlockingWindow | null;
+  nextResetAt: string | null;
+};
+
+/** Persisted per-session quota auto-continue state returned by REST and WebSocket updates. */
+export type QuotaAutoContinueState = {
+  sessionId: string;
+  userId: number | null;
+  provider: string;
+  connectionId: string | null;
+  enabled: boolean;
+  status: QuotaAutoContinueStatus;
+  blockingWindow: QuotaAutoContinueBlockingWindow | null;
+  nextResumeAt: string | null;
+  resumeCount: number;
+  consecutiveNormalContinues: number;
+  consecutiveCheckRetries: number;
+  customPrompt: string | null;
+  lastQuota: QuotaAutoContinueSnapshotSummary | null;
+  lastNote: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
 // ---------------------------

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 
-import { closeConnection, initializeDatabase, monitorSupplementDb } from '@/modules/database/index.js';
+import { closeConnection, initializeDatabase, monitorSupplementDb, sessionsDb } from '@/modules/database/index.js';
 
 import { suggestFollowup } from '../followup-suggestions.service.js';
 import {
@@ -71,6 +71,45 @@ describe('textGenerationService', () => {
     assert.equal(result.message, 'feat(chat): add prompt stash and [REDACTED] guard');
   });
 
+  it('names new sessions only on opt-in and respects concurrent manual edits', async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'text-gen-usage-'));
+    const previous = process.env.DATABASE_PATH;
+    closeConnection();
+    process.env.DATABASE_PATH = path.join(dir, 'test.db');
+    t.after(async () => {
+      closeConnection();
+      if (previous === undefined) delete process.env.DATABASE_PATH;
+      else process.env.DATABASE_PATH = previous;
+      await rm(dir, { recursive: true, force: true });
+    });
+    await initializeDatabase();
+    textGenerationService.updateConfig({
+      enabled: true, protocol: 'openai_compatible', baseUrl: 'http://127.0.0.1:11434/v1', model: 'alias', allowLocalhost: true,
+      tasks: { commitMessage: true, sessionTitle: true, voicePolish: true, sideChat: true },
+    });
+    sessionsDb.createAppSession('new', 'codex', dir, 'initial');
+    let calls = 0;
+    const fetchTitle: typeof fetch = async () => {
+      calls++;
+      return Response.json({ choices: [{ message: { content: '修复登录' } }] });
+    };
+    const name = (message = 'initial message') => textGenerationService.nameNewSession('new', 'initial', message, fetchTitle);
+    assert.equal(await name(), false);
+    textGenerationService.updateConfig({ autoSessionTitle: true });
+    assert.equal(await name('  '), false);
+    textGenerationService.updateConfig({ tasks: { sessionTitle: false } });
+    assert.equal(await name(), false);
+    assert.equal(calls, 0);
+    textGenerationService.updateConfig({ tasks: { sessionTitle: true } });
+    assert.equal(await name(), true);
+    assert.equal(sessionsDb.getSessionById('new')?.custom_name, '修复登录');
+    sessionsDb.updateSessionCustomName('new', 'initial');
+    const pending = name();
+    sessionsDb.updateSessionCustomName('new', 'manual');
+    assert.equal(await pending, false);
+    assert.equal(sessionsDb.getSessionById('new')?.custom_name, 'manual');
+  });
+
   it('books the reported tokens of each call and keeps the result when booking fails', async t => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'text-gen-usage-'));
     const previous = process.env.DATABASE_PATH;
@@ -132,5 +171,53 @@ describe('textGenerationService', () => {
 
     await suggestFollowup('All 13 tests PASS.', 'run the tests', mockFetch);
     assert.equal(calls, 3, 'another reply is another question');
+  });
+
+  it('says why the model refused, without the key and with a status Cloudflare leaves alone', async () => {
+    const patch = {
+      protocol: 'openai_compatible',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      apiKey: 'sk-super-secret-123',
+      model: 'qwen2.5-coder:7b',
+      allowLocalhost: true,
+    };
+    const refusal = (status: number, body: string) => textGenerationService.testConnection(
+      patch,
+      async () => new Response(body, { status }),
+    );
+    const expected = (message: string) => ({ code: 'TEXT_GEN_HTTP_ERROR', statusCode: 424, message });
+
+    await assert.rejects(
+      refusal(429, JSON.stringify({ error: { message: '请求过于频繁，\n请稍后重试 sk-super-secret-123' } })),
+      expected('轻量文本模型返回 HTTP 429：请求过于频繁， 请稍后重试 [REDACTED]'),
+    );
+    await assert.rejects(refusal(401, '{"error":"invalid key"}'), expected('轻量文本模型返回 HTTP 401：invalid key'));
+    await assert.rejects(refusal(400, '{"message":"bad model"}'), expected('轻量文本模型返回 HTTP 400：bad model'));
+    for (const body of ['<html>Bad gateway</html>', 'null', '{"error":{"code":1}}']) {
+      await assert.rejects(refusal(503, body), expected('轻量文本模型返回 HTTP 503'));
+    }
+    await assert.rejects(
+      textGenerationService.testConnection(patch, async () => { throw new Error('connect timeout'); }),
+      { code: 'TEXT_GEN_REQUEST_FAILED', statusCode: 424, message: '轻量文本模型请求失败：connect timeout' },
+    );
+  });
+
+  it('leaves room for thinking on top of each answer limit, up to the overall limit', async () => {
+    textGenerationService.updateConfig({
+      enabled: true,
+      protocol: 'openai_compatible',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      model: 'gemini-3.8-flash',
+      allowLocalhost: true,
+    });
+    const limits: number[] = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      limits.push((JSON.parse(String(init?.body)) as { max_tokens: number }).max_tokens);
+      return new Response(JSON.stringify({ choices: [{ message: { content: '排查节点延迟' } }] }), { status: 200 });
+    };
+
+    await textGenerationService.generateSessionTitle({ transcriptExcerpt: '杭州节点延迟高' }, mockFetch);
+    await textGenerationService.generate({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 4000 }, mockFetch);
+    assert.deepEqual(limits, [64 + 2048, 4096]);
   });
 });

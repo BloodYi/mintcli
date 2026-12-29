@@ -9,6 +9,7 @@ export type LightTextTaskKey = 'commitMessage' | 'sessionTitle' | 'voicePolish' 
 
 export type LightTextGenerationConfig = {
   enabled: boolean;
+  autoSessionTitle: boolean;
   /** Optional id of an existing API connection from codex-connections (with or without `api:` prefix). */
   connectionId: string;
   protocol: LightTextProtocol;
@@ -32,10 +33,16 @@ export type LightTextGenerationResult = {
 const CONFIG_KEY = 'light_text_generation_config';
 const DEFAULT_TIMEOUT_MS = 25_000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
+/** Cloudflare swaps the body of a 502 or 504 for its own page, which would hide why the model call failed. */
+const MODEL_FAILURE_STATUS = 424;
+const MAX_REASON_CHARS = 200;
+/** Added to every answer limit: a thinking model's thoughts count towards it and would cut a short answer off. */
+const THINKING_TOKENS = 2048;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 const DEFAULT_CONFIG: LightTextGenerationConfig = {
   enabled: false,
+  autoSessionTitle: false,
   connectionId: '',
   protocol: 'openai_compatible',
   baseUrl: '',
@@ -69,6 +76,7 @@ function normalizeConfig(raw: unknown): LightTextGenerationConfig {
 
   return {
     enabled: Boolean(input.enabled),
+    autoSessionTitle: input.autoSessionTitle === true,
     connectionId: typeof input.connectionId === 'string' ? input.connectionId.trim() : '',
     protocol: normalizeProtocol(input.protocol),
     baseUrl: typeof input.baseUrl === 'string' ? input.baseUrl.trim() : '',
@@ -244,6 +252,19 @@ function sanitizeSecret(text: string, apiKey: string): string {
   return text.replaceAll(apiKey, '[REDACTED]');
 }
 
+/** The reason an API gives for refusing a call, on one line and without the key; empty when it gives none. */
+function readRefusalReason(rawText: string, apiKey: string): string {
+  try {
+    const { error, message } = JSON.parse(rawText) as { error?: unknown; message?: unknown };
+    const reason = error && typeof error === 'object' ? (error as { message?: unknown }).message : error ?? message;
+    return typeof reason === 'string'
+      ? sanitizeSecret(reason, apiKey).replace(/\s+/g, ' ').trim().slice(0, MAX_REASON_CHARS)
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 function extractOpenAiContent(payload: Record<string, unknown>): string {
   const choices = Array.isArray(payload.choices) ? payload.choices : [];
   const first = choices[0] as Record<string, unknown> | undefined;
@@ -304,7 +325,7 @@ async function callEndpoint(
 
   const doFetch = fetchImpl ?? (endpoint.isLocalhost ? fetch : egressFetch(endpoint.egressTarget));
   const startedAt = Date.now();
-  const maxTokens = Math.min(4096, Math.max(32, input.maxTokens ?? 512));
+  const maxTokens = Math.min(4096, Math.max(32, input.maxTokens ?? 512) + THINKING_TOKENS);
   const temperature = input.temperature ?? 0.2;
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -373,19 +394,20 @@ async function callEndpoint(
     const rawMsg = error instanceof Error ? error.message : '请求失败';
     throw new AppError(`轻量文本模型请求失败：${sanitizeSecret(rawMsg, endpoint.apiKey)}`, {
       code: 'TEXT_GEN_REQUEST_FAILED',
-      statusCode: 502,
+      statusCode: MODEL_FAILURE_STATUS,
     });
   }
 
   const rawText = await response.text();
   if (rawText.length > MAX_RESPONSE_BYTES) {
-    throw new AppError('轻量文本模型返回内容过大', { code: 'TEXT_GEN_RESPONSE_TOO_LARGE', statusCode: 502 });
+    throw new AppError('轻量文本模型返回内容过大', { code: 'TEXT_GEN_RESPONSE_TOO_LARGE', statusCode: MODEL_FAILURE_STATUS });
   }
 
   if (!response.ok) {
-    throw new AppError(`轻量文本模型返回 HTTP ${response.status}`, {
+    const reason = readRefusalReason(rawText, endpoint.apiKey);
+    throw new AppError(`轻量文本模型返回 HTTP ${response.status}${reason ? `：${reason}` : ''}`, {
       code: 'TEXT_GEN_HTTP_ERROR',
-      statusCode: 502,
+      statusCode: MODEL_FAILURE_STATUS,
     });
   }
 
@@ -393,7 +415,7 @@ async function callEndpoint(
   try {
     parsed = JSON.parse(rawText) as Record<string, unknown>;
   } catch {
-    throw new AppError('轻量文本模型未返回有效 JSON', { code: 'TEXT_GEN_INVALID_JSON', statusCode: 502 });
+    throw new AppError('轻量文本模型未返回有效 JSON', { code: 'TEXT_GEN_INVALID_JSON', statusCode: MODEL_FAILURE_STATUS });
   }
 
   recordCallUsage(endpoint.protocol, endpoint.model, parsed);
@@ -407,7 +429,7 @@ async function callEndpoint(
 
   const cleaned = sanitizeSecret(extracted.trim(), endpoint.apiKey);
   if (!cleaned) {
-    throw new AppError('轻量文本模型未返回文本内容', { code: 'TEXT_GEN_EMPTY_RESPONSE', statusCode: 502 });
+    throw new AppError('轻量文本模型未返回文本内容', { code: 'TEXT_GEN_EMPTY_RESPONSE', statusCode: MODEL_FAILURE_STATUS });
   }
 
   return {
@@ -559,7 +581,7 @@ export const textGenerationService = {
         messages: [{ role: 'user', content: 'ping' }],
         maxTokens: 32,
         temperature: 0,
-        timeoutMs: 15_000,
+        timeoutMs: 30_000,
       },
       fetchImpl,
     );
@@ -603,6 +625,15 @@ export const textGenerationService = {
     return message ? { message, model: result.model } : null;
   },
 
+  /** Called once by the provider gateway for new interactive chats only. */
+  async nameNewSession(sessionId: string, initialName: string, message: string, fetchImpl?: typeof fetch): Promise<boolean> {
+    const config = readStoredConfig();
+    if (!config.enabled || !config.autoSessionTitle || !config.tasks.sessionTitle || !message.trim()) return false;
+    const generated = await this.generateSessionTitle({ transcriptExcerpt: message, apply: false }, fetchImpl);
+    if (!generated || generated.title === initialName) return false;
+    return sessionsDb.renameIfUnchanged(sessionId, initialName, generated.title);
+  },
+
   async generateSessionTitle(
     input: { sessionId?: string; transcriptExcerpt: string; apply?: boolean },
     fetchImpl?: typeof fetch,
@@ -619,6 +650,8 @@ export const textGenerationService = {
         messages: [{ role: 'user', content: excerpt }],
         maxTokens: 64,
         temperature: 0.2,
+        // Titles are written in the background, so a slow model may take its time.
+        timeoutMs: 60_000,
         ignoreEnabledFlag: false,
       },
       fetchImpl,

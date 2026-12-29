@@ -1,3 +1,5 @@
+import { textGenerationService } from '@/modules/text-generation/index.js';
+import { broadcastSessionUpserted } from '@/modules/websocket/index.js';
 import express, { type Request, type Response } from 'express';
 
 import { providerAuthService } from '@/modules/providers/services/provider-auth.service.js';
@@ -910,6 +912,9 @@ router.post(
     }
     const result = sessionsService.createAppSession(provider, projectPath, initialMessage, body.fastMode as boolean | undefined);
     res.status(201).json(createApiSuccessResponse(result));
+    void textGenerationService.nameNewSession(result.sessionId, result.sessionName, initialMessage)
+      .then((changed) => changed ? broadcastSessionUpserted(result.sessionId) : undefined)
+      .catch(() => console.warn('[session-title] Could not update new session title'));
   }),
 );
 

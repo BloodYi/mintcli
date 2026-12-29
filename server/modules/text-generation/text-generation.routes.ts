@@ -119,7 +119,8 @@ async function runFallbackProviderSideChat(
   if (!trimmed) {
     throw new AppError('侧聊未收到回复，请配置轻量文本模型或稍后重试', {
       code: 'SIDE_CHAT_EMPTY',
-      statusCode: 502,
+      // Not 502: Cloudflare would replace the message with its own page.
+      statusCode: 424,
     });
   }
 

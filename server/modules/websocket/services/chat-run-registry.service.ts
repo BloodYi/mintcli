@@ -122,6 +122,7 @@ export type ChatTurnLifecycleHooks = {
     command: string;
     projectPath?: string;
     isApiConnection?: boolean;
+    connectionId?: string;
   }) => Promise<unknown> | unknown;
   onTokenBudget?: (input: {
     sessionId: string;

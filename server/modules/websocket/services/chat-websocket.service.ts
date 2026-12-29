@@ -691,6 +691,7 @@ async function dispatchRun(
               ? runtimeOptions.cwd
               : (typeof runtimeOptions.projectPath === 'string' ? runtimeOptions.projectPath : undefined),
             isApiConnection: connectionIdStr.startsWith('api:'),
+            connectionId: connectionIdStr || undefined,
           })),
           new Promise<undefined>((resolve) => {
             startTimer = setTimeout(() => resolve(undefined), 1800);

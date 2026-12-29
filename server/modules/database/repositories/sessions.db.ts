@@ -632,6 +632,13 @@ export const sessionsDb = {
     return readJsonRecord(row?.run_settings) ?? {};
   },
 
+  /** Text generation must never replace a title edited while the model was running. */
+  renameIfUnchanged(sessionId: string, expected: string, title: string): boolean {
+    return getConnection().prepare(
+      'UPDATE sessions SET custom_name = ? WHERE session_id = ? AND custom_name = ?',
+    ).run(title, sessionId, expected).changes === 1;
+  },
+
   updateSessionCustomName(sessionId: string, customName: string): void {
     const db = getConnection();
     db.prepare(

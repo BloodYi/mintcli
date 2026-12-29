@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BellOff, CheckCircle2, Clock, Loader2, Play, X } from 'lucide-react';
+import { BellOff, CheckCircle2, Clock, Loader2, Play, Power, RefreshCw, X } from 'lucide-react';
 
 import { api } from '@/shared/api';
+import { useQuotaAutoContinue } from '@/modules/chat/hooks/useQuotaAutoContinue';
 import { formatCountdownUntil } from '@/modules/chat/utils/usageLimitRecovery';
 
 type UsageLimitRecoveryBarProps = {
@@ -44,6 +45,7 @@ export default function UsageLimitRecoveryBar({
   const [busyMode, setBusyMode] = useState<'auto_resume' | 'snooze' | 'clear' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const autoContinue = useQuotaAutoContinue(sessionId);
 
   const loadState = useCallback(async () => {
     if (!sessionId) return;
@@ -148,6 +150,14 @@ export default function UsageLimitRecoveryBar({
     }
   };
 
+  const autoContinueEnabled = Boolean(autoContinue.state?.enabled);
+  const autoContinueResumeIso = autoContinue.state?.nextResumeAt ?? null;
+  const autoContinueBlockingLabel = autoContinue.state?.blockingWindow === 'weekly'
+    ? '周额度'
+    : autoContinue.state?.blockingWindow === 'cycle'
+      ? '周期额度'
+      : '5h 额度';
+
   return (
     <div className="mt-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -160,7 +170,7 @@ export default function UsageLimitRecoveryBar({
           </span>
         </div>
 
-        {!status.pendingResumeId && !status.snoozedUntil && !hasFutureReset && (
+        {!autoContinueEnabled && !status.pendingResumeId && !status.snoozedUntil && !hasFutureReset && (
           <div className="flex items-center gap-1">
             {QUICK_PRESETS.map((preset) => (
               <button
@@ -176,7 +186,26 @@ export default function UsageLimitRecoveryBar({
         )}
       </div>
 
-      {status.pendingResumeId ? (
+      {autoContinueEnabled ? (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-500/10 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300">
+          <span className="inline-flex items-center gap-1.5">
+            <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+            已开启持续自动进行（不换号）
+            {autoContinueResumeIso
+              ? ` · 等待${autoContinueBlockingLabel}于 ${new Date(autoContinueResumeIso).toLocaleString()} 刷新后立刻继续`
+              : ' · 将在额度恢复后持续自动推进直到任务完成'}
+          </span>
+          <button
+            type="button"
+            disabled={autoContinue.busy}
+            onClick={() => void autoContinue.disable()}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] hover:bg-emerald-500/20 disabled:opacity-50"
+          >
+            <Power className="h-3 w-3" />
+            关闭自动进行
+          </button>
+        </div>
+      ) : status.pendingResumeId ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-500/10 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300">
           <span className="inline-flex items-center gap-1.5">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -212,12 +241,21 @@ export default function UsageLimitRecoveryBar({
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={autoContinue.busy || busyMode !== null}
+            onClick={() => void autoContinue.enable({ resetAt: hasFutureReset ? new Date(effectiveResetMs).toISOString() : undefined })}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+          >
+            {autoContinue.busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+            开启自动进行（不换号·跨周期）
+          </button>
+          <button
+            type="button"
             disabled={busyMode !== null}
             onClick={() => void handleAction('auto_resume')}
             className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
           >
             {busyMode === 'auto_resume' ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-            重置后自动继续
+            仅本次重置后继续
           </button>
           <button
             type="button"
@@ -231,7 +269,7 @@ export default function UsageLimitRecoveryBar({
         </div>
       )}
 
-      {error && <p className="mt-1.5 text-[11px] text-destructive">{error}</p>}
+      {(error || autoContinue.error) && <p className="mt-1.5 text-[11px] text-destructive">{error || autoContinue.error}</p>}
     </div>
   );
 }

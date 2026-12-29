@@ -32,14 +32,22 @@ let memorySnoozes: Record<string, SessionSnoozeRecord> | null = null;
 const USAGE_LIMIT_PATTERNS = [
   /claude ai usage limit reached/i,
   /usage limit reached/i,
-  /hit your (?:usage |rate |message )?limit/i,
+  /usage_limit_reached/i,
+  /hit your (?:usage |rate |message |plan |5-?hour |weekly )?limit/i,
   /rate[- ]?limit(?:ed| exceeded| reached)?/i,
-  /quota exceeded/i,
+  /rate_limit_exceeded/i,
+  /quota[- ]?(?:exceeded|exhausted|depleted|reached|limit)/i,
+  /insufficient_quota/i,
+  /resource_exhausted/i,
   /out of extra usage/i,
   /too many requests/i,
+  /http\s*429\b|\bstatus(?:code)?["':\s]+429\b/i,
   /limit resets?\b/i,
   /you(?:'ve| have) reached your .*limit/i,
-  /额度已用完|达到(?:使用|速率)?上限|触发限流/i,
+  /overage_disabled_by_user/i,
+  /基础配额已用尽/i,
+  /(?:5\s*小时|5h|周|每周|每日|模型)?(?:额度|配额)(?:已用完|已用尽|已耗尽|已达上限|为\s*0)/i,
+  /达到(?:使用|速率)?上限|触发限流/i,
 ];
 
 function parseResetTimestampFromText(text: string, nowMs: number): number | null {
@@ -53,9 +61,9 @@ function parseResetTimestampFromText(text: string, nowMs: number): number | null
     }
   }
 
-  // 2. Explicit ISO-8601 timestamp near reset/retry wording
+  // 2. Explicit ISO-8601 timestamp near reset/retry wording (English or Chinese)
   const isoMatch = text.match(
-    /(?:reset(?:s|ting)?(?:\s+at)?|try again(?:\s+at|\s+after)?|available(?:\s+at)?|until)[:\s]*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/i,
+    /(?:reset(?:s|ting)?(?:\s+at)?|try again(?:\s+at|\s+after)?|available(?:\s+at)?|until|重置时间|刷新时间|恢复时间)[:：\s]*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/i,
   );
   if (isoMatch) {
     const parsed = Date.parse(isoMatch[1]);
@@ -71,6 +79,21 @@ function parseResetTimestampFromText(text: string, nowMs: number): number | null
     const hours = Number(relativeMatch[2] || 0);
     const mins = Number(relativeMatch[3] || 0);
     const secs = Number(relativeMatch[4] || 0);
+    const deltaMs = (((days * 24 + hours) * 60 + mins) * 60 + secs) * 1000;
+    if (deltaMs > 0 && deltaMs <= MAX_FUTURE_RESET_MS) {
+      return nowMs + deltaMs;
+    }
+  }
+
+  // 4. Chinese leading relative duration: "约 2 小时 15 分钟后重置", "45 分钟后恢复"
+  const zhRelativeMatch = text.match(
+    /(?:约\s*)?(?:(\d+)\s*天\s*)?(?:(\d+)\s*(?:小时|h)\s*)?(?:(\d+)\s*(?:分钟|分|m)\s*)?(?:(\d+)\s*(?:秒|s)\s*)?后(?:重置|刷新|恢复|再试)/i,
+  );
+  if (zhRelativeMatch && (zhRelativeMatch[1] || zhRelativeMatch[2] || zhRelativeMatch[3] || zhRelativeMatch[4])) {
+    const days = Number(zhRelativeMatch[1] || 0);
+    const hours = Number(zhRelativeMatch[2] || 0);
+    const mins = Number(zhRelativeMatch[3] || 0);
+    const secs = Number(zhRelativeMatch[4] || 0);
     const deltaMs = (((days * 24 + hours) * 60 + mins) * 60 + secs) * 1000;
     if (deltaMs > 0 && deltaMs <= MAX_FUTURE_RESET_MS) {
       return nowMs + deltaMs;

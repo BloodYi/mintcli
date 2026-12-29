@@ -57,6 +57,7 @@ test.each([
   ['guest_proposal_updated', { proposal: { id: 'proposal-1' } }],
   ['background_compaction_updated', { compaction: { status: 'running' } }],
   ['restart_continuation_updated', { record: { status: 'resumed' } }],
+  ['quota_auto_continue_updated', { state: { status: 'waiting_reset', enabled: true } }],
 ])('replies keep appearing after a %s notice', (kind, fields) => {
   const { receive, shown } = renderChat();
   receive(reply('reply-1', 'before'));

@@ -7,13 +7,22 @@ const USAGE_LIMIT_PATTERNS = [
   /claude ai usage limit reached/i,
   /claude usage limit reached/i,
   /usage limit reached/i,
-  /hit your (?:usage |rate |message )?limit/i,
+  /usage_limit_reached/i,
+  /hit your (?:usage |rate |message |plan |5-?hour |weekly )?limit/i,
   /rate[- ]?limit(?:ed| exceeded| reached)?/i,
-  /quota exceeded/i,
+  /rate_limit_exceeded/i,
+  /quota[- ]?(?:exceeded|exhausted|depleted|reached|limit)/i,
+  /insufficient_quota/i,
+  /resource_exhausted/i,
   /out of extra usage/i,
   /too many requests/i,
+  /http\s*429\b|\bstatus(?:code)?["':\s]+429\b/i,
   /limit will reset at/i,
-  /额度已用完|达到(?:使用|速率)?上限|触发限流/i,
+  /limit resets?\b/i,
+  /overage_disabled_by_user/i,
+  /基础配额已用尽/i,
+  /(?:5\s*小时|5h|周|每周|每日|模型)?(?:额度|配额)(?:已用完|已用尽|已耗尽|已达上限|为\s*0)/i,
+  /达到(?:使用|速率)?上限|触发限流/i,
 ];
 
 export function detectUsageLimitError(rawText: string, nowMs = Date.now()): DetectedUsageLimit {
@@ -35,7 +44,7 @@ export function detectUsageLimitError(rawText: string, nowMs = Date.now()): Dete
   }
 
   const isoMatch = rawText.match(
-    /(?:reset(?:s|ting)?(?:\s+at)?|try again(?:\s+at|\s+after)?|available(?:\s+at)?|until)[:\s]*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/i,
+    /(?:reset(?:s|ting)?(?:\s+at)?|try again(?:\s+at|\s+after)?|available(?:\s+at)?|until|重置时间|刷新时间|恢复时间)[:：\s]*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/i,
   );
   if (isoMatch) {
     const parsed = Date.parse(isoMatch[1]);
@@ -52,6 +61,20 @@ export function detectUsageLimitError(rawText: string, nowMs = Date.now()): Dete
     const hours = Number(relMatch[2] || 0);
     const mins = Number(relMatch[3] || 0);
     const secs = Number(relMatch[4] || 0);
+    const deltaMs = (((days * 24 + hours) * 60 + mins) * 60 + secs) * 1000;
+    if (deltaMs > 0) {
+      return { isUsageLimit: true, resetAt: new Date(nowMs + deltaMs) };
+    }
+  }
+
+  const zhRelMatch = rawText.match(
+    /(?:约\s*)?(?:(\d+)\s*天\s*)?(?:(\d+)\s*(?:小时|h)\s*)?(?:(\d+)\s*(?:分钟|分|m)\s*)?(?:(\d+)\s*(?:秒|s)\s*)?后(?:重置|刷新|恢复|再试)/i,
+  );
+  if (zhRelMatch && (zhRelMatch[1] || zhRelMatch[2] || zhRelMatch[3] || zhRelMatch[4])) {
+    const days = Number(zhRelMatch[1] || 0);
+    const hours = Number(zhRelMatch[2] || 0);
+    const mins = Number(zhRelMatch[3] || 0);
+    const secs = Number(zhRelMatch[4] || 0);
     const deltaMs = (((days * 24 + hours) * 60 + mins) * 60 + secs) * 1000;
     if (deltaMs > 0) {
       return { isUsageLimit: true, resetAt: new Date(nowMs + deltaMs) };

@@ -48,10 +48,12 @@ import DelegatedSubagentsDrawer from '@/modules/chat/orchestrator/DelegatedSubag
 import ParentSessionBanner from '@/modules/chat/orchestrator/ParentSessionBanner';
 import ChildApprovalsBanner from '@/modules/chat/orchestrator/ChildApprovalsBanner';
 import GoalLoopBanner from '@/modules/chat/composer/GoalLoopBanner';
+import QuotaAutoContinueBanner from '@/modules/chat/composer/QuotaAutoContinueBanner';
 import SecretRequestCard from '@/modules/chat/secrets/SecretRequestCard';
 import GuestProposalBanner from '@/modules/chat/guest/GuestProposalBanner';
 import { useDelegatedTasks } from '@/modules/chat/orchestrator/useDelegatedTasks';
 import { usePromptSuggestion } from '@/modules/chat/hooks/usePromptSuggestion';
+import { useQuotaAutoContinue } from '@/modules/chat/hooks/useQuotaAutoContinue';
 import { consumePromptDeepLinkFromWindow } from '@/modules/chat/utils/promptDeepLink';
 import { useUiAppearance } from '@/shared/hooks/useUiAppearance';
 import CommandResultModal from '@/modules/chat/modals/CommandResultModal';
@@ -431,6 +433,7 @@ function ChatInterface({
   const [isRecallingMessage, setIsRecallingMessage] = useState(false);
   const [recallError, setRecallError] = useState<string | null>(null);
   const activeSessionId = currentSessionId || selectedSession?.id || null;
+  const quotaAutoContinue = useQuotaAutoContinue(activeSessionId, activeConnection?.id ?? null);
   const activeRecallTarget = recallTarget && recallTarget.sessionId === activeSessionId
     ? recallTarget
     : null;
@@ -832,6 +835,7 @@ function ChatInterface({
 
           {activeSessionId && (
             <div className="px-3 pt-1 sm:px-4">
+              <QuotaAutoContinueBanner controller={quotaAutoContinue} />
               <GoalLoopBanner key={activeSessionId} sessionId={activeSessionId} />
               <SecretRequestCard sessionId={activeSessionId} />
               <GuestProposalBanner sessionId={activeSessionId} />
@@ -945,6 +949,7 @@ function ChatInterface({
           pasteNotice={pasteNotice}
           onReplaceInputFromStash={replaceInputFromStash}
           onTriggerIdleCompaction={triggerIdleCompaction}
+          quotaAutoContinue={quotaAutoContinue}
           isSideChatOpen={sideChat.isOpen}
           onToggleSideChat={() => {
             sideChat.setIsOpen((prev) => {

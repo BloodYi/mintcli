@@ -57,6 +57,7 @@ import {
     goalLoopService,
     idleCompactionService,
     initializeScheduledMessageDispatcher,
+    quotaAutoContinueService,
     restartContinuationService,
     scheduledMessagesRoutes,
 } from './modules/scheduled-messages/index.js';
@@ -173,13 +174,19 @@ chatRunRegistry.setTurnHooks({
             ...(browser?.browserUseAutoAllow ? { browserUseAutoAllow: true } : {}),
         };
     },
-    onTurnStart: async ({ sessionId, provider, userId, command, projectPath, isApiConnection }) => {
+    onTurnStart: async ({ sessionId, provider, userId, command, projectPath, isApiConnection, connectionId }) => {
         restartContinuationService.recordRunStart({
             sessionId,
             provider,
             userId,
             projectPath,
             command,
+        });
+        quotaAutoContinueService.onTurnStart({
+            sessionId,
+            provider,
+            userId,
+            connectionId,
         });
         if (provider === 'claude') {
             idleCompactionService.recordTurnStart(sessionId, {
@@ -209,12 +216,26 @@ chatRunRegistry.setTurnHooks({
         }
         await turnCheckpointsService.captureTurnEnd(startToken as Parameters<typeof turnCheckpointsService.captureTurnEnd>[0]);
         if (!aborted && finishedRun && chatRunRegistry.getRun(sessionId) === finishedRun) {
-            await goalLoopService.onTurnCompleted(sessionId);
+            const handledQuotaExhaustion = await quotaAutoContinueService.handleQuotaExhaustionOnTurnEnd({
+                sessionId,
+                provider,
+                finishedRun,
+            });
+            if (!handledQuotaExhaustion) {
+                const goalResult = await goalLoopService.onTurnCompleted(sessionId);
+                await quotaAutoContinueService.handleNormalTurnEnd({
+                    sessionId,
+                    provider,
+                    finishedRun,
+                    goalContinued: goalResult.action === 'continued',
+                });
+            }
         }
         externalMcpService.emitWebhookEvent('turn_completed', { sessionId, provider });
     },
     onAbortSession: async (sessionId) => {
         restartContinuationService.recordUserStop(sessionId);
+        quotaAutoContinueService.onUserAbort(sessionId);
         await orchestratorService.cancelChildrenForParent(sessionId, 'Parent session stopped.');
     },
     onPermissionEvent: (event) => {

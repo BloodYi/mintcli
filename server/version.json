@@ -1,8 +1,8 @@
 {
-  "version": "1.0.95",
-  "server": "1.0.1",
+  "version": "2.0.0",
+  "server": "1.0.99",
   "sources": {
-    "server": "c98ae4e90620da2008d5962026f2ed5239000220a383747d79d4098e695afa06",
-    "app": "16eb019e8d2789834f386f2eadf3e260e7346813e5cb371b8924eda87174258e"
+    "server": "5569747905064c4b269a591860c29d0c7801d135f1b373cc54f8753988a9f7de",
+    "app": "f8ec63fb06e8a9071e898e49d1bc7536694f4855b5668ffe74d263f059496075"
   }
 }

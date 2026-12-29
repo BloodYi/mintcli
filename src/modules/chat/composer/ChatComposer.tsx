@@ -45,6 +45,8 @@ import { MonitorButton } from '@/modules/token-monitor';
 import ComposerPermissionMenu from '@/modules/chat/composer/ComposerPermissionMenu';
 import IdleCompactionChip from '@/modules/chat/composer/IdleCompactionChip';
 import BackgroundCompactionBadge from '@/modules/chat/composer/BackgroundCompactionBadge';
+import QuotaAutoContinueControl from '@/modules/chat/composer/QuotaAutoContinueControl';
+import type { QuotaAutoContinueController } from '@/modules/chat/hooks/useQuotaAutoContinue';
 import MultiModelLaunchPopover from '@/modules/chat/composer/MultiModelLaunchPopover';
 import PromptStashControl from '@/modules/chat/composer/PromptStashControl';
 import ReviewCommentsBar from '@/modules/chat/composer/ReviewCommentsBar';
@@ -152,6 +154,7 @@ type ChatComposerProps = {
   pasteNotice?: string | null;
   onReplaceInputFromStash?: (nextText: string) => void;
   onTriggerIdleCompaction?: () => void;
+  quotaAutoContinue?: QuotaAutoContinueController;
   isSideChatOpen?: boolean;
   onToggleSideChat?: () => void;
   isSubagentsDrawerOpen?: boolean;
@@ -269,6 +272,7 @@ export default function ChatComposer({
   pasteNotice = null,
   onReplaceInputFromStash,
   onTriggerIdleCompaction,
+  quotaAutoContinue,
   isSideChatOpen = false,
   onToggleSideChat,
   isSubagentsDrawerOpen = false,
@@ -933,6 +937,15 @@ export default function ChatComposer({
                 isLoading={isLoading}
                 tokenBudget={tokenBudget}
                 onTriggerCompact={onTriggerIdleCompaction}
+              />
+            )}
+
+            {sessionId && (
+              <QuotaAutoContinueControl
+                sessionId={sessionId}
+                activeConnectionId={activeConnectionId}
+                isLoading={isLoading}
+                controller={quotaAutoContinue}
               />
             )}
 

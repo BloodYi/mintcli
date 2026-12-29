@@ -237,6 +237,8 @@ export function useChatRealtimeHandlers({
         // Owned by useScheduledMessages, which reads the composer banner's
         // list again. Not a transcript row.
         case 'scheduled_messages_changed':
+        // Owned by useQuotaAutoContinue for the composer toggle and waiting banner. Not a transcript row.
+        case 'quota_auto_continue_updated':
         // Owned by TurnDiffsView in GitPanel. Not a transcript row.
         case 'turn_diff_ready':
         // Owned by useChatBrowserSession for live browser viewport updates.

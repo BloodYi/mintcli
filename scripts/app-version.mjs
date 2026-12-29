@@ -45,7 +45,8 @@ export function appVersion(root, { advance = false } = {}) {
   if (!serverChanged && sources.app === recorded.sources?.app) return recorded;
 
   const [major, minor, patch] = recorded.version.split('.').map(Number);
-  const version = `${major}.${minor}.${patch + 1}`;
+  // People read 1.0.99 as v1.99, so the release after it is 2.0.0, v2.00.
+  const version = minor === 0 && patch >= 99 ? `${major + 1}.0.0` : `${major}.${minor}.${patch + 1}`;
   const next = { version, server: serverChanged ? version : recorded.server, sources };
   fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(next, null, 2)}\n`);
   fs.renameSync(`${file}.tmp`, file);

@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 
-import { api } from '@/shared/api';
+import { api, readApiErrorMessage } from '@/shared/api';
 
 export type SideChatEntry = {
   id: string;
@@ -56,11 +56,9 @@ export function useSideChat({ sessionId, provider }: UseSideChatArgs) {
         const payload = (await res.json().catch(() => null)) as {
           reply?: string;
           model?: string;
-          error?: string;
-          message?: string;
         } | null;
         if (!res.ok) {
-          throw new Error(payload?.error || payload?.message || `HTTP ${res.status}`);
+          throw new Error(readApiErrorMessage(payload) ?? `HTTP ${res.status}`);
         }
         const reply = (payload?.reply ?? '').trim();
         if (!reply) {

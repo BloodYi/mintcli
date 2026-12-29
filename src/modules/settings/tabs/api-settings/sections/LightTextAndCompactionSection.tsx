@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Check, Loader2, Minimize2, Sparkles, Zap } from 'lucide-react';
 
-import { api } from '@/shared/api';
-import { extractApiErrorMessage, type ApiErrorPayload } from '@/shared/apiError';
+import { api, readApiErrorMessage } from '@/shared/api';
 
 type LightTextProtocol = 'openai_compatible' | 'anthropic' | 'gemini';
 
 type LightTextConfigState = {
   enabled: boolean;
+  autoSessionTitle: boolean;
   connectionId: string;
   protocol: LightTextProtocol;
   baseUrl: string;
@@ -41,6 +41,7 @@ type IdleCompactionConfigState = {
 export default function LightTextAndCompactionSection() {
   const [textConfig, setTextConfig] = useState<LightTextConfigState>({
     enabled: false,
+    autoSessionTitle: false,
     connectionId: '',
     protocol: 'openai_compatible',
     baseUrl: '',
@@ -117,6 +118,7 @@ export default function LightTextAndCompactionSection() {
     try {
       const res = await api.textGeneration.updateConfig({
         enabled: textConfig.enabled,
+        autoSessionTitle: textConfig.autoSessionTitle,
         connectionId: textConfig.connectionId,
         protocol: textConfig.protocol,
         baseUrl: textConfig.baseUrl,
@@ -125,11 +127,11 @@ export default function LightTextAndCompactionSection() {
         allowLocalhost: textConfig.allowLocalhost,
         tasks: textConfig.tasks,
       });
-      const json = (await res.json().catch(() => null)) as (ApiErrorPayload & {
+      const json = (await res.json().catch(() => null)) as {
         config?: Partial<LightTextConfigState>;
-      }) | null;
+      } | null;
       if (!res.ok) {
-        throw new Error(extractApiErrorMessage(json, `HTTP ${res.status}`));
+        throw new Error(readApiErrorMessage(json) ?? `HTTP ${res.status}`);
       }
       if (json?.config) {
         setTextConfig((prev) => ({
@@ -159,12 +161,12 @@ export default function LightTextAndCompactionSection() {
         model: textConfig.model,
         allowLocalhost: textConfig.allowLocalhost,
       });
-      const json = (await res.json().catch(() => null)) as (ApiErrorPayload & {
+      const json = (await res.json().catch(() => null)) as {
         model?: string;
         latencyMs?: number;
-      }) | null;
+      } | null;
       if (!res.ok) {
-        throw new Error(extractApiErrorMessage(json, `HTTP ${res.status}`));
+        throw new Error(readApiErrorMessage(json) ?? `HTTP ${res.status}`);
       }
       setTextMessage({
         kind: 'ok',
@@ -182,11 +184,11 @@ export default function LightTextAndCompactionSection() {
     setCompactionMessage(null);
     try {
       const res = await api.scheduledMessages.updateIdleCompactionConfig(compactionConfig);
-      const json = (await res.json().catch(() => null)) as (ApiErrorPayload & {
+      const json = (await res.json().catch(() => null)) as {
         data?: Partial<IdleCompactionConfigState>;
-      }) | null;
+      } | null;
       if (!res.ok) {
-        throw new Error(extractApiErrorMessage(json, `HTTP ${res.status}`));
+        throw new Error(readApiErrorMessage(json) ?? `HTTP ${res.status}`);
       }
       if (json?.data) {
         setCompactionConfig((prev) => ({ ...prev, ...json.data }));
@@ -234,15 +236,11 @@ export default function LightTextAndCompactionSection() {
               onChange={(e) => {
                 const nextId = e.target.value;
                 const matched = connections.find((item) => item.id === nextId);
-                setTextConfig((prev) => {
-                  const prevConn = connections.find((item) => item.id === prev.connectionId);
-                  const shouldAutoFillModel = !prev.model || (Boolean(prevConn?.model) && prev.model === prevConn?.model);
-                  return {
-                    ...prev,
-                    connectionId: nextId,
-                    ...(shouldAutoFillModel ? { model: matched?.model ?? '' } : {}),
-                  };
-                });
+                setTextConfig((prev) => ({
+                  ...prev,
+                  connectionId: nextId,
+                  ...(matched?.model && !prev.model ? { model: matched.model } : {}),
+                }));
               }}
               className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
             >
@@ -343,6 +341,25 @@ export default function LightTextAndCompactionSection() {
             </label>
           ))}
         </div>
+
+        <label className="flex items-start gap-2 text-xs">
+          <input
+            type="checkbox"
+            className="mt-0.5 accent-primary"
+            disabled={!textConfig.enabled || !textConfig.tasks.sessionTitle}
+            checked={textConfig.autoSessionTitle}
+            onChange={(event) => {
+              const autoSessionTitle = event.currentTarget.checked;
+              setTextConfig((prev) => ({ ...prev, autoSessionTitle }));
+            }}
+          />
+          <span>
+            新会话自动命名
+            <span className="mt-1 block text-muted-foreground">
+              需开启轻量文本模型和「会话标题生成」。将新会话的首条消息发送给所选模型生成侧栏标题，保留手动改名。
+            </span>
+          </span>
+        </label>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button
