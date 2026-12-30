@@ -174,7 +174,7 @@ chatRunRegistry.setTurnHooks({
             ...(browser?.browserUseAutoAllow ? { browserUseAutoAllow: true } : {}),
         };
     },
-    onTurnStart: async ({ sessionId, provider, userId, command, projectPath, isApiConnection, connectionId }) => {
+    onTurnStart: async ({ sessionId, provider, userId, command, projectPath, isApiConnection, connectionId, enableQuotaAutoContinue }) => {
         restartContinuationService.recordRunStart({
             sessionId,
             provider,
@@ -187,6 +187,7 @@ chatRunRegistry.setTurnHooks({
             provider,
             userId,
             connectionId,
+            enableQuotaAutoContinue,
         });
         if (provider === 'claude') {
             idleCompactionService.recordTurnStart(sessionId, {
@@ -204,7 +205,7 @@ chatRunRegistry.setTurnHooks({
         }
         backgroundCompactionService.observeTokenBudget(sessionId, provider, tokenBudget);
     },
-    onTurnEnd: async ({ sessionId, provider, startToken, aborted }) => {
+    onTurnEnd: async ({ sessionId, provider, startToken, aborted, undeliveredPrompt }) => {
         const finishedRun = chatRunRegistry.getRun(sessionId);
         restartContinuationService.recordRunEnd(sessionId, Boolean(aborted));
         if (provider === 'claude') {
@@ -220,15 +221,18 @@ chatRunRegistry.setTurnHooks({
                 sessionId,
                 provider,
                 finishedRun,
+                undeliveredPrompt,
             });
-            if (!handledQuotaExhaustion) {
+            if (!handledQuotaExhaustion && chatRunRegistry.getRun(sessionId) === finishedRun) {
                 const goalResult = await goalLoopService.onTurnCompleted(sessionId);
-                await quotaAutoContinueService.handleNormalTurnEnd({
-                    sessionId,
-                    provider,
-                    finishedRun,
-                    goalContinued: goalResult.action === 'continued',
-                });
+                if (chatRunRegistry.getRun(sessionId) === finishedRun) {
+                    await quotaAutoContinueService.handleNormalTurnEnd({
+                        sessionId,
+                        provider,
+                        finishedRun,
+                        goalContinued: goalResult.action === 'continued',
+                    });
+                }
             }
         }
         externalMcpService.emitWebhookEvent('turn_completed', { sessionId, provider });

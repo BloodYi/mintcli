@@ -279,8 +279,14 @@ function ChatInterface({
     onNavigateToSession?.(sessionId);
   }, [setCurrentSessionId, onSessionEstablished, onNavigateToSession]);
 
+  const activeSessionId = selectedSession?.id || currentSessionId || null;
+  const quotaAutoContinue = useQuotaAutoContinue(
+    activeSessionId,
+    activeConnection?.id ?? null,
+    activeSessionId ? undefined : JSON.stringify([selectedProject?.projectId, provider, newSessionTrigger]),
+  );
   const sideChat = useSideChat({
-    sessionId: selectedSession?.id || currentSessionId || null,
+    sessionId: activeSessionId,
     provider,
   });
 
@@ -353,6 +359,7 @@ function ChatInterface({
     selectedProject,
     selectedSession,
     currentSessionId,
+    enableQuotaAutoContinue: quotaAutoContinue.draftEnabled,
     connectionId: activeConnection?.accountId,
     provider,
     permissionMode,
@@ -432,8 +439,6 @@ function ChatInterface({
   const [recallTarget, setRecallTarget] = useState<(RecallMessageTarget & { sessionId: string }) | null>(null);
   const [isRecallingMessage, setIsRecallingMessage] = useState(false);
   const [recallError, setRecallError] = useState<string | null>(null);
-  const activeSessionId = currentSessionId || selectedSession?.id || null;
-  const quotaAutoContinue = useQuotaAutoContinue(activeSessionId, activeConnection?.id ?? null);
   const activeRecallTarget = recallTarget && recallTarget.sessionId === activeSessionId
     ? recallTarget
     : null;

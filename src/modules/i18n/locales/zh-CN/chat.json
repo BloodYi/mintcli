@@ -98,7 +98,7 @@
     "permissionMode": "权限模式",
     "modes": {
       "default": "默认模式",
-      "auto": "自动模式",
+      "auto": "自动审批",
       "acceptEdits": "编辑模式",
       "bypassPermissions": "无限制模式",
       "plan": "计划模式"

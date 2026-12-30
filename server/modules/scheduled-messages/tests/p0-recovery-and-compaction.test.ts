@@ -28,6 +28,18 @@ describe('parseUsageLimitReset & validateRecoveryResetTime', () => {
     assert.equal(res.resetAtIso, '2026-12-13T11:30:00.000Z');
   });
 
+  it('keeps every unit in a reset duration and skips unrelated wait instructions', () => {
+    const nowMs = Date.parse('2026-12-13T10:00:00.000Z');
+    for (const [retry, expected] of [
+      ['Try again in 2 hours 15 minutes', '2026-12-13T12:15:00.000Z'],
+      ['Retry after 1 day 2 hrs 3 mins 4 secs', '2026-12-14T12:03:04.000Z'],
+      ['Please wait until later. Retry in 1 minute 45 seconds', '2026-12-13T10:01:45.000Z'],
+      ['Resets in 1h30m', '2026-12-13T11:30:00.000Z'],
+    ]) {
+      assert.equal(parseUsageLimitReset(`Rate limit exceeded. ${retry}`, nowMs).resetAtIso, expected, retry);
+    }
+  });
+
   it('returns isUsageLimit=false for unrelated errors', () => {
     const res = parseUsageLimitReset('SyntaxError: Unexpected token } in JSON');
     assert.equal(res.isUsageLimit, false);

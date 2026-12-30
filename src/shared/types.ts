@@ -2378,4 +2378,20 @@ export type QuotaAutoContinueState = {
   createdAt: string;
   updatedAt: string;
 };
+
+/** The composer and recovery banner share one controller for the active chat or unsent draft. */
+export type QuotaAutoContinueController = {
+  draftEnabled: boolean;
+  state: QuotaAutoContinueState | null;
+  quota: QuotaAutoContinueSnapshotSummary | null;
+  busy: boolean;
+  refreshingQuota: boolean;
+  error: string | null;
+  enable: (options?: { resetAt?: string; customPrompt?: string; waitForNextReset?: boolean }) => Promise<void>;
+  disable: () => Promise<void>;
+  checkNow: () => Promise<void>;
+  dismiss: () => Promise<void>;
+  refreshQuota: () => Promise<void>;
+};
+
 // ---------------------------

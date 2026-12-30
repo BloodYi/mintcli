@@ -1,24 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
-import { api } from '@/shared/api';
+import { api, readApiJson } from '@/shared/api';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import type {
+  QuotaAutoContinueController,
   QuotaAutoContinueSnapshotSummary,
   QuotaAutoContinueState,
 } from '@/shared/types';
-
-export type QuotaAutoContinueController = {
-  state: QuotaAutoContinueState | null;
-  quota: QuotaAutoContinueSnapshotSummary | null;
-  busy: boolean;
-  refreshingQuota: boolean;
-  error: string | null;
-  enable: (options?: { resetAt?: string; customPrompt?: string; waitForNextReset?: boolean }) => Promise<void>;
-  disable: () => Promise<void>;
-  checkNow: () => Promise<void>;
-  dismiss: () => Promise<void>;
-  refreshQuota: () => Promise<void>;
-};
 
 /**
  * Used by ChatInterface, QuotaAutoContinueControl, and QuotaAutoContinueBanner to load,
@@ -27,66 +15,77 @@ export type QuotaAutoContinueController = {
 export function useQuotaAutoContinue(
   sessionId: string | null,
   activeConnectionId?: string | null,
+  draftKey?: string,
 ): QuotaAutoContinueController {
   const { subscribe } = useWebSocket();
+  // Keep the choice local until the server admits this draft's first message.
+  const [draftEnabled, setDraftEnabled] = useState(false);
   // Holds the persisted server state for the current session so the toggle, banner, and popover stay in sync.
   const [state, setState] = useState<QuotaAutoContinueState | null>(null);
   // Holds the latest 5h/weekly quota snapshot for the locked/active account to display countdowns and remaining %.
   const [quota, setQuota] = useState<QuotaAutoContinueSnapshotSummary | null>(null);
-  // Prevents duplicate enable/disable/check requests while an action mutation is in flight.
-  const [busy, setBusy] = useState(false);
-  // Tracks explicit live quota refreshes inside the popover without disabling unrelated controls.
-  const [refreshingQuota, setRefreshingQuota] = useState(false);
+  // The request owns its spinner even when a WebSocket update supersedes its HTTP payload.
+  const [pendingAction, setPendingAction] = useState<{ request: number; checking: boolean } | null>(null);
+  // Keep the quota spinner separate so a refresh and an action can finish in either order.
+  const [pendingRefresh, setPendingRefresh] = useState<number | null>(null);
   // Captures the last API error message so the user gets immediate inline feedback on failure.
   const [error, setError] = useState<string | null>(null);
 
+  // Never show the previous conversation's controls while waiting for the new account or session.
+  const [scope, setScope] = useState({ sessionId, activeConnectionId, draftKey });
+  if (scope.sessionId !== sessionId || scope.activeConnectionId !== activeConnectionId || scope.draftKey !== draftKey) {
+    setScope({ sessionId, activeConnectionId, draftKey });
+    setDraftEnabled(false);
+    setState(null);
+    setQuota(null);
+    setPendingAction(null);
+    setPendingRefresh(null);
+    setError(null);
+  }
+
+  // New reads can supersede other reads, but cannot invalidate an action still being saved.
+  const readRef = useRef(0);
   const revisionRef = useRef(0);
 
   const load = useCallback(async (refresh = false) => {
-    const request = ++revisionRef.current;
-    if (!sessionId) {
-      await Promise.resolve();
-      if (request === revisionRef.current) {
-        setState(null);
-        setQuota(null);
-        setError(null);
-      }
-      return;
-    }
+    if (!sessionId) return;
     const getQuotaAutoContinue = api.scheduledMessages?.getQuotaAutoContinue;
     if (typeof getQuotaAutoContinue !== 'function') return;
-    if (refresh) setRefreshingQuota(true);
+    const request = ++readRef.current;
+    const revision = revisionRef.current;
+    if (refresh) setPendingRefresh(request);
     try {
       const res = await getQuotaAutoContinue(sessionId, {
         refresh,
         connectionId: activeConnectionId ?? undefined,
       });
-      if (!res.ok) return;
-      const json = (await res.json()) as {
+      const json = await readApiJson<{
         data?: {
           state?: QuotaAutoContinueState | null;
           quota?: QuotaAutoContinueSnapshotSummary | null;
         };
-      };
-      if (request !== revisionRef.current) return;
+      }>(res);
+      if (request !== readRef.current || revision !== revisionRef.current) return;
       const nextState = json.data?.state ?? null;
       setState(nextState);
       setQuota(json.data?.quota ?? nextState?.lastQuota ?? null);
       setError(null);
-    } catch {
-      // Non-critical lookup in offline/test environments.
-    } finally {
-      if (refresh && request === revisionRef.current) {
-        setRefreshingQuota(false);
+    } catch (err) {
+      if (refresh && request === readRef.current && revision === revisionRef.current) {
+        setError(err instanceof Error ? err.message : '额度刷新失败');
       }
+    } finally {
+      if (refresh) setPendingRefresh(current => current === request ? null : current);
     }
   }, [activeConnectionId, sessionId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Invalidate any outstanding mutation before its response can paint in the new scope.
+    revisionRef.current += 1;
     void load(false);
   }, [load]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!sessionId) return undefined;
     return subscribe((raw: unknown) => {
       if (!raw || typeof raw !== 'object') return;
@@ -103,9 +102,8 @@ export function useQuotaAutoContinue(
         revisionRef.current += 1;
         const nextState = frame.state ?? null;
         setState(nextState);
-        if (nextState?.lastQuota) {
-          setQuota(nextState.lastQuota);
-        }
+        setQuota(nextState?.lastQuota ?? null);
+        setError(null);
       }
     });
   }, [load, sessionId, subscribe]);
@@ -116,35 +114,32 @@ export function useQuotaAutoContinue(
     customPrompt?: string;
     waitForNextReset?: boolean;
   }) => {
-    if (!sessionId) return;
-    setBusy(true);
-    setError(null);
+    if (!sessionId) {
+      setDraftEnabled(body.action === 'enable');
+      return;
+    }
     const request = ++revisionRef.current;
+    setPendingAction({ request, checking: body.action === 'check_now' });
+    setError(null);
     try {
       const res = await api.scheduledMessages.updateQuotaAutoContinue(sessionId, {
         ...body,
         ...(body.action === 'enable' && activeConnectionId ? { connectionId: activeConnectionId } : {}),
       });
-      if (!res.ok) {
-        const errBody = (await res.json().catch(() => null)) as { error?: string; message?: string } | null;
-        throw new Error(errBody?.error || errBody?.message || `HTTP ${res.status}`);
-      }
-      const json = (await res.json()) as { data?: { state?: QuotaAutoContinueState | null } };
+      const json = await readApiJson<{ data?: { state?: QuotaAutoContinueState | null } }>(res);
       if (request === revisionRef.current) {
+        // A read begun during this action may still have the pre-action snapshot.
+        revisionRef.current += 1;
         const nextState = json.data?.state ?? null;
         setState(nextState);
-        if (nextState?.lastQuota) {
-          setQuota(nextState.lastQuota);
-        }
+        setQuota(nextState?.lastQuota ?? null);
       }
     } catch (err) {
       if (request === revisionRef.current) {
         setError(err instanceof Error ? err.message : '操作失败');
       }
     } finally {
-      if (request === revisionRef.current) {
-        setBusy(false);
-      }
+      setPendingAction(current => current?.request === request ? null : current);
     }
   }, [activeConnectionId, sessionId]);
 
@@ -159,10 +154,12 @@ export function useQuotaAutoContinue(
   const refreshQuota = useCallback(() => load(true), [load]);
 
   return {
+    draftEnabled,
     state,
     quota: quota ?? state?.lastQuota ?? null,
-    busy,
-    refreshingQuota,
+    // When the server confirms the check is running, the banner only offers Stop.
+    busy: pendingAction !== null && !(pendingAction.checking && state?.status === 'resuming'),
+    refreshingQuota: pendingRefresh !== null,
     error,
     enable,
     disable,

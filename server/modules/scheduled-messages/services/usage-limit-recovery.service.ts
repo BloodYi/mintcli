@@ -71,8 +71,9 @@ function parseResetTimestampFromText(text: string, nowMs: number): number | null
   }
 
   // 3. Relative duration: "try again in 2 hours 15 minutes", "resets in 45m", "retry after 120s"
+  // Match whole units before their abbreviations so the next number stays in the same duration.
   const relativeMatch = text.match(
-    /(?:try again in|resets? in|retry (?:in|after)|wait|冷却|后重置|后再试)\s*(?:about\s+)?(?:(\d+)\s*(?:d|days?|天)\s*)?(?:(\d+)\s*(?:h|hr|hrs|hours?|小时)\s*)?(?:(\d+)\s*(?:m|min|mins|minutes?|分钟)\s*)?(?:(\d+)\s*(?:s|sec|secs|seconds?|秒))?/i,
+    /(?:try again in|resets? in|retry (?:in|after)|wait|冷却|后重置|后再试)\s*(?:about\s+)?(?=\d)(?:(\d+)\s*(?:days?|d|天)\s*)?(?:(\d+)\s*(?:hours?|hrs?|h|小时)\s*)?(?:(\d+)\s*(?:minutes?|mins?|m|分钟)\s*)?(?:(\d+)\s*(?:seconds?|secs?|s|秒))?/i,
   );
   if (relativeMatch && (relativeMatch[1] || relativeMatch[2] || relativeMatch[3] || relativeMatch[4])) {
     const days = Number(relativeMatch[1] || 0);

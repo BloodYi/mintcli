@@ -911,7 +911,7 @@ router.post(
       throw new AppError('fastMode must be a boolean.', { code: 'INVALID_FAST_MODE', statusCode: 400 });
     }
     const result = sessionsService.createAppSession(provider, projectPath, initialMessage, body.fastMode as boolean | undefined);
-    res.status(201).json(createApiSuccessResponse(result));
+    res.status(201).json(createApiSuccessResponse({ ...result, quotaAutoContinueOnSend: true }));
     void textGenerationService.nameNewSession(result.sessionId, result.sessionName, initialMessage)
       .then((changed) => changed ? broadcastSessionUpserted(result.sessionId) : undefined)
       .catch(() => console.warn('[session-title] Could not update new session title'));

@@ -187,6 +187,11 @@ CREATE TABLE IF NOT EXISTS quota_auto_continue_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_quota_auto_continue_waiting
   ON quota_auto_continue_sessions(enabled, status, next_resume_at);
+CREATE TABLE IF NOT EXISTS quota_auto_continue_prompts (
+  session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  attachments TEXT NOT NULL
+);
 `;
 
 const QUOTA_PROVIDERS = new Set(['antigravity', 'codex', 'claude', 'cursor']);
@@ -203,14 +208,35 @@ const ROLLOVER_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 120_000, 300_000] as c
 /** Delays (ms) when neither error text nor quota API provides a concrete reset timestamp. */
 const UNKNOWN_RESET_RETRY_DELAYS_MS = [5 * 60_000, 10 * 60_000, 15 * 60_000] as const;
 
-const TASK_COMPLETED_RE = /\[TASK_COMPLETED\]|\[GOAL_MET\]|\bGOAL_ACHIEVED\b/i;
-const TASK_CONTINUE_RE = /\[TASK_CONTINUE\]/i;
-const TASK_BLOCKED_RE = /\[TASK_BLOCKED\]/i;
+// Only a final status token is a directive. Earlier text may discuss or quote other tokens.
+const TASK_COMPLETED_RE = /^`?(?:\[TASK_COMPLETED\]|\[GOAL_MET\]|\bGOAL_ACHIEVED)`?$/i;
+const TASK_CONTINUE_RE = /^`?\[TASK_CONTINUE\]`?$/i;
+const TASK_BLOCKED_RE = /^`?\[TASK_BLOCKED\]`?$/i;
+// Some CLIs write a limit notice as the whole assistant message. A successful
+// answer that merely discusses a 429, pricing or rate limits is not a failure.
+const QUOTA_NOTICE = /^(?:error[:：]\s*)?(?:you(?:'ve| have) (?:hit|reached) your\b|(?:claude (?:ai )?)?usage limit reached\b|usage_limit_reached\b|resource_exhausted\b|rate limit exceeded\b|quota (?:exceeded|exhausted)\b|(?:5\s*小时|5h|周|每周|每日|模型)?(?:额度|配额)已(?:用完|用尽|耗尽|达上限))/i;
 
 const openDb = featureDatabase('Quota auto-continue', SCHEMA_SQL);
 const memoryRecords = new Map<string, QuotaAutoContinueState>();
+type UndeliveredPrompt = { content: string; attachments: unknown[] };
+const memoryPrompts = new Map<string, UndeliveredPrompt>();
 const sessionTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const inFlightResumes = new Set<string>();
+// Only pending decisions need a token. An explicit stop, a new turn or a state
+// transition invalidates older reads, even if they started in the same millisecond.
+const pendingDecisions = new Map<string, symbol>();
+
+function beginDecision(sessionId: string) {
+  const token = Symbol();
+  pendingDecisions.set(sessionId, token);
+  const isCurrent = () => pendingDecisions.get(sessionId) === token;
+  return {
+    isCurrent,
+    [Symbol.dispose]() {
+      if (isCurrent()) pendingDecisions.delete(sessionId);
+    },
+  };
+}
+
 let activeRuntime: ProviderRuntimeGateway | null = null;
 
 function isQuotaProvider(provider: string): provider is 'antigravity' | 'codex' | 'claude' | 'cursor' {
@@ -219,7 +245,8 @@ function isQuotaProvider(provider: string): provider is 'antigravity' | 'codex' 
 
 function toResetMs(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return value > 1e12 ? Math.round(value) : Math.round(value * 1000);
+    const timestamp = Math.round(value > 1e12 ? value : value * 1000);
+    return Number.isFinite(new Date(timestamp).getTime()) ? timestamp : null;
   }
   if (typeof value === 'string' && value.trim()) {
     const parsed = Date.parse(value.trim());
@@ -342,7 +369,7 @@ export function inspectQuotaSnapshotForAutoContinue(
     };
   }
 
-  const checkedAtMs = typeof snapshot.checkedAt === 'number' && Number.isFinite(snapshot.checkedAt)
+  const checkedAtMs = typeof snapshot.checkedAt === 'number' && Number.isFinite(new Date(snapshot.checkedAt).getTime())
     ? snapshot.checkedAt
     : null;
   if (snapshot.status === 'auth_expired' || snapshot.authExpired === true) {
@@ -381,12 +408,13 @@ export function inspectQuotaSnapshotForAutoContinue(
     : [];
   const relevant = selectRelevantWindows(provider, rawWindows, options?.model);
   if (!relevant.length) {
+    const denied = provider === 'codex' && snapshot.ordinaryUsageAllowed === false;
     return {
-      known: false,
+      known: denied,
       managed: false,
       authExpired: false,
-      exhausted: false,
-      blockingWindow: null,
+      exhausted: denied,
+      blockingWindow: denied ? 'unknown' : null,
       nextResetAtMs: null,
       fiveHour: null,
       weekly: null,
@@ -567,7 +595,7 @@ export function evaluateTurnOutcomeForAutoContinue(
 
   for (const event of relevant) {
     if (!event) continue;
-    if (event.kind === 'error') {
+    if (event.kind === 'error' || (event.kind === 'text' && event.isError)) {
       const text = typeof event.content === 'string'
         ? event.content
         : typeof event.error === 'string'
@@ -582,7 +610,7 @@ export function evaluateTurnOutcomeForAutoContinue(
       streamed = event.content;
     } else if (event.kind === 'complete') {
       if (event.continuing === true) continuing = true;
-      if (Number(event.exitCode ?? 0) !== 0 || event.success === false) {
+      if (Number(event.exitCode ?? 0) !== 0 || event.success === false || event.aborted === true) {
         hasNonZeroExit = true;
       }
     }
@@ -590,8 +618,13 @@ export function evaluateTurnOutcomeForAutoContinue(
 
   const errorText = errorParts.join('\n').trim() || null;
   const latestAssistantText = assistantParts.join('\n').trim() || streamed.trim();
-  const combinedForLimit = [errorText, latestAssistantText].filter(Boolean).join('\n');
-  const parsedLimit = parseUsageLimitReset(combinedForLimit, nowMs);
+  const finalLine = latestAssistantText.slice(latestAssistantText.lastIndexOf('\n') + 1).trim();
+  const taskCompletedMarker = TASK_COMPLETED_RE.test(finalLine);
+  const taskBlockedMarker = TASK_BLOCKED_RE.test(finalLine);
+  // A clean final report may mention rate limits while describing the work.
+  const finalReport = !errorText && !hasNonZeroExit && (taskCompletedMarker || taskBlockedMarker);
+  const notice = hasNonZeroExit || QUOTA_NOTICE.test(latestAssistantText);
+  const parsedLimit = parseUsageLimitReset(errorText || (!finalReport && notice ? latestAssistantText : ''), nowMs);
 
   return {
     hitUsageLimit: parsedLimit.isUsageLimit,
@@ -599,9 +632,9 @@ export function evaluateTurnOutcomeForAutoContinue(
     errorText,
     hasNonZeroExit,
     continuing,
-    taskCompletedMarker: TASK_COMPLETED_RE.test(latestAssistantText),
-    taskContinueMarker: TASK_CONTINUE_RE.test(latestAssistantText),
-    taskBlockedMarker: TASK_BLOCKED_RE.test(latestAssistantText),
+    taskCompletedMarker,
+    taskContinueMarker: TASK_CONTINUE_RE.test(finalLine),
+    taskBlockedMarker,
     latestAssistantText,
   };
 }
@@ -711,7 +744,36 @@ function listEnabledWaitingStates(): QuotaAutoContinueState[] {
   return rows.map(rowToState);
 }
 
+// Store only refused inputs, separate from the public state sent to browsers.
+// The chat gateway validates the attachment paths again before dispatch.
+function storeUndeliveredPrompt(sessionId: string, row: NormalizedMessage | null): void {
+  const db = openDb();
+  if (!row) {
+    if (db) db.prepare('DELETE FROM quota_auto_continue_prompts WHERE session_id = ?').run(sessionId);
+    else memoryPrompts.delete(sessionId);
+    return;
+  }
+  const content = row.content ?? '';
+  const attachments = [row.images, row.files].flatMap(items => Array.isArray(items) ? items : []);
+  if (db) {
+    db.prepare('INSERT OR REPLACE INTO quota_auto_continue_prompts (session_id, content, attachments) VALUES (?, ?, ?)')
+      .run(sessionId, content, JSON.stringify(attachments));
+  } else {
+    memoryPrompts.set(sessionId, { content, attachments });
+  }
+}
+
+function readUndeliveredPrompt(sessionId: string): UndeliveredPrompt | null {
+  const db = openDb();
+  if (!db) return memoryPrompts.get(sessionId) ?? null;
+  const row = db.prepare('SELECT content, attachments FROM quota_auto_continue_prompts WHERE session_id = ?')
+    .get(sessionId) as { content: string; attachments: string } | undefined;
+  return row ? { content: row.content, attachments: JSON.parse(row.attachments) } : null;
+}
+
 function saveState(state: QuotaAutoContinueState): QuotaAutoContinueState {
+  pendingDecisions.delete(state.sessionId);
+  if (!state.enabled) storeUndeliveredPrompt(state.sessionId, null);
   const db = openDb();
   if (!db) {
     memoryRecords.set(state.sessionId, { ...state });
@@ -765,6 +827,8 @@ function saveState(state: QuotaAutoContinueState): QuotaAutoContinueState {
 }
 
 function deleteState(sessionId: string): boolean {
+  pendingDecisions.delete(sessionId);
+  storeUndeliveredPrompt(sessionId, null);
   clearSessionTimer(sessionId);
   const db = openDb();
   if (!db) {
@@ -839,6 +903,7 @@ function createDefaultDeps(): ServiceDeps {
           content: input.content,
           options: input.options,
           interruptActiveRun: false,
+          returnOnAdmission: true,
         },
         { runtime },
       );
@@ -854,6 +919,15 @@ function createDefaultDeps(): ServiceDeps {
 }
 
 let deps: ServiceDeps = createDefaultDeps();
+
+function canResumeSession(sessionId: string, provider: string): boolean {
+  const session = deps.getSession(sessionId);
+  return Boolean(session && !session.isArchived && session.provider === provider);
+}
+
+function sessionBusy(sessionId: string): boolean {
+  return deps.isProcessing(sessionId) || deps.hasBackgroundWork(sessionId) || deps.hasPendingApprovals(sessionId);
+}
 
 function cancelDuplicateOneShotResumes(userId: number | null, sessionId: string): void {
   if (userId === null) return;
@@ -898,32 +972,26 @@ async function inspectAccountQuota(input: {
   forceLive: boolean;
   userId?: number | null;
 }): Promise<QuotaInspection> {
-  const nowMs = deps.now();
-  if (!input.connectionId || input.connectionId.startsWith('api:') || !isQuotaProvider(input.provider)) {
-    return inspectQuotaSnapshotForAutoContinue(input.provider, null, { model: input.model, nowMs });
+  const { connectionId } = input;
+  if (!connectionId || connectionId.startsWith('api:') || !isQuotaProvider(input.provider)) {
+    return inspectQuotaSnapshotForAutoContinue(input.provider, null, { model: input.model, nowMs: deps.now() });
   }
 
-  let snapshot: AnyRecord | null = null;
-  if (input.forceLive) {
-    snapshot = await deps.fetchQuota(input.connectionId, true, input.userId ?? undefined);
-  }
-  if (!snapshot) {
-    snapshot = deps.getCachedQuota(input.connectionId);
-  }
-  const initial = inspectQuotaSnapshotForAutoContinue(input.provider, snapshot, {
-    model: input.model,
-    nowMs,
+  const cached = () => deps.getCachedQuota(connectionId);
+  const inspect = (snapshot: AnyRecord | null) => inspectQuotaSnapshotForAutoContinue(input.provider, snapshot, {
+    model: input.model, nowMs: deps.now(),
   });
-  if (!input.forceLive && initial.needsRefresh) {
-    const refreshed = await deps.fetchQuota(input.connectionId, true, input.userId ?? undefined);
-    if (refreshed) {
-      return inspectQuotaSnapshotForAutoContinue(input.provider, refreshed, {
-        model: input.model,
-        nowMs: deps.now(),
-      });
-    }
+  if (!input.forceLive) {
+    const initial = inspect(cached());
+    if (!initial.needsRefresh) return initial;
   }
-  return initial;
+  const snapshot = await deps.fetchQuota(connectionId, true, input.userId ?? undefined);
+  const result = inspect(snapshot ?? cached());
+  // Cached values can still be displayed, but a failed or empty live read
+  // cannot authorize another request on an account with a quota endpoint.
+  const failed = !snapshot || snapshot.stale === true || snapshot.status === 'unavailable'
+    || (!result.known && !result.authExpired);
+  return failed ? { ...result, needsRefresh: true } : result;
 }
 
 function armSessionTimer(sessionId: string, targetIso: string): void {
@@ -969,18 +1037,28 @@ function buildWaitingNote(
   return extra ? `${base} · ${extra}` : base;
 }
 
+// A recorded run is authoritative even when it contains only a terminal frame.
+// History may still end in a previous task's continuation instruction.
+async function readTurnOutcome(sessionId: string, run: RunLike, nowMs: number): Promise<AutoContinueTurnOutcome> {
+  if (run) return evaluateTurnOutcomeForAutoContinue(run.events, nowMs);
+  const history = await deps.fetchHistory(sessionId).catch(() => null);
+  return evaluateTurnOutcomeForAutoContinue(history?.messages ?? [], nowMs);
+}
+
 async function dispatchContinuationTurn(
   record: QuotaAutoContinueState,
   options: { isNormalContinue?: boolean; note?: string },
-): Promise<QuotaAutoContinueState> {
+): Promise<QuotaAutoContinueState | null> {
   const nowIso = new Date(deps.now()).toISOString();
   const nextResumeCount = options.isNormalContinue ? record.resumeCount : record.resumeCount + 1;
   const nextNormalCount = options.isNormalContinue ? record.consecutiveNormalContinues + 1 : 0;
 
   const baseSettings = deps.getLastTurnSettings(record.sessionId, { permissions: true });
+  const original = readUndeliveredPrompt(record.sessionId);
   const runtimeConnId = toRuntimeConnectionId(record.provider, record.connectionId);
   const turnOptions: AnyRecord = {
     ...baseSettings,
+    ...(original?.attachments.length ? { attachments: original.attachments } : {}),
     ...(runtimeConnId ? { connectionId: runtimeConnId } : {}),
     quotaAutoContinue: true,
   };
@@ -1003,19 +1081,31 @@ async function dispatchContinuationTurn(
     updatedAt: nowIso,
   });
 
-  const prompt = buildAutoContinuePrompt(record.customPrompt, Math.max(1, nextResumeCount));
-  const result = await deps.dispatchTurn({
-    sessionId: record.sessionId,
-    userId: record.userId,
-    content: prompt,
-    options: turnOptions,
-  });
+  using dispatch = beginDecision(record.sessionId);
+  const prompt = original?.content ?? buildAutoContinuePrompt(record.customPrompt, Math.max(1, nextResumeCount));
+  let result: Awaited<ReturnType<ServiceDeps['dispatchTurn']>>;
+  try {
+    result = await deps.dispatchTurn({
+      sessionId: record.sessionId,
+      userId: record.userId,
+      content: prompt,
+      options: turnOptions,
+    });
+  } catch {
+    // A thrown error is not proof that the turn never started. Retrying
+    // blindly could repeat work. A newer decision still takes priority.
+    if (!dispatch.isCurrent()) return readState(record.sessionId);
+    return pauseForIntervention(record, '无法确认续跑是否已启动，请核对任务进度后再继续', 'DISPATCH_UNCONFIRMED', true);
+  }
 
+  if (!dispatch.isCurrent()) return readState(record.sessionId);
   if (!result.started) {
     // Session became busy or provider briefly unavailable; re-check shortly instead of dropping.
     const retryAt = new Date(deps.now() + 30_000).toISOString();
     const waiting = saveState({
       ...armedState,
+      resumeCount: record.resumeCount,
+      consecutiveNormalContinues: record.consecutiveNormalContinues,
       status: 'waiting_reset',
       blockingWindow: 'unknown',
       nextResumeAt: retryAt,
@@ -1026,7 +1116,42 @@ async function dispatchContinuationTurn(
     return waiting;
   }
 
+  if (original) storeUndeliveredPrompt(record.sessionId, null);
   return armedState;
+}
+
+// The first send must register synchronously. An HTTP enable can additionally supply live quota.
+function armedRecord(input: {
+  sessionId: string;
+  userId?: number | null;
+  provider: string;
+  connectionId: string | null;
+  customPrompt?: string | null;
+  quota?: QuotaAutoContinueSnapshotSummary | null;
+}, existing: QuotaAutoContinueState | null): QuotaAutoContinueState {
+  const nowIso = new Date(deps.now()).toISOString();
+  return {
+    sessionId: input.sessionId,
+    userId: input.userId ?? existing?.userId ?? null,
+    provider: input.provider,
+    connectionId: input.connectionId,
+    enabled: true,
+    status: 'armed',
+    blockingWindow: null,
+    nextResumeAt: null,
+    resumeCount: existing?.status === 'completed' || existing?.status === 'disabled' ? 0 : (existing?.resumeCount ?? 0),
+    consecutiveNormalContinues: 0,
+    consecutiveCheckRetries: 0,
+    customPrompt: input.customPrompt !== undefined
+      ? (input.customPrompt?.trim() || null)
+      : (existing?.customPrompt ?? null),
+    lastQuota: input.quota ?? (existing?.provider === input.provider && existing.connectionId === input.connectionId
+      ? existing.lastQuota : null),
+    lastNote: null,
+    lastError: null,
+    createdAt: existing?.createdAt ?? nowIso,
+    updatedAt: nowIso,
+  };
 }
 
 function enterWaitingReset(
@@ -1136,7 +1261,7 @@ export const quotaAutoContinueService = {
       clearTimeout(timer);
     }
     sessionTimers.clear();
-    inFlightResumes.clear();
+    pendingDecisions.clear();
     activeRuntime = null;
   },
 
@@ -1147,11 +1272,12 @@ export const quotaAutoContinueService = {
   ): Promise<{ state: QuotaAutoContinueState | null; quota: QuotaAutoContinueSnapshotSummary | null }> {
     const state = readState(sessionId);
     const session = deps.getSession(sessionId);
-    const provider = state?.provider ?? session?.provider ?? '';
+    const provider = (state?.enabled ? state.provider : session?.provider) ?? state?.provider ?? '';
     if (!provider) {
       return { state, quota: state?.lastQuota ?? null };
     }
-    const connectionId = state?.connectionId ?? await resolveSessionConnection(sessionId, provider, options?.connectionId);
+    const connectionId = (state?.enabled ? state.connectionId : null)
+      ?? await resolveSessionConnection(sessionId, provider, options?.connectionId);
     const inspection = await inspectAccountQuota({
       provider,
       connectionId,
@@ -1159,16 +1285,12 @@ export const quotaAutoContinueService = {
       forceLive: Boolean(options?.refreshQuota),
       userId: options?.userId ?? state?.userId,
     });
-    const quota = toSnapshotSummary(inspection) ?? state?.lastQuota ?? null;
-    if (state && quota && options?.refreshQuota) {
-      const updated = saveState({
-        ...state,
-        lastQuota: quota,
-        updatedAt: new Date(deps.now()).toISOString(),
-      });
-      return { state: updated, quota };
-    }
-    return { state, quota };
+    // GET is observational. A slow refresh must never restore a disabled or
+    // dismissed watcher, or return quota from a different account after a switch.
+    const current = readState(sessionId);
+    const sameAccount = !current?.enabled || (current.provider === provider && (current.connectionId ?? connectionId) === connectionId);
+    const quota = (sameAccount ? toSnapshotSummary(inspection) : null) ?? (current?.enabled ? current.lastQuota : null);
+    return { state: current, quota };
   },
 
   getState(sessionId: string): QuotaAutoContinueState | null {
@@ -1189,7 +1311,7 @@ export const quotaAutoContinueService = {
     waitForNextReset?: boolean;
   }): Promise<QuotaAutoContinueState> {
     const session = deps.getSession(input.sessionId);
-    if (!session) {
+    if (!session || session.isArchived) {
       throw new AppError(`Session "${input.sessionId}" was not found.`, {
         code: 'SESSION_NOT_FOUND',
         statusCode: 404,
@@ -1197,16 +1319,23 @@ export const quotaAutoContinueService = {
     }
 
     const nowMs = deps.now();
-    const nowIso = new Date(nowMs).toISOString();
+    using decision = beginDecision(input.sessionId);
+    const superseded = () => {
+      const current = readState(input.sessionId);
+      if (current) return current;
+      throw new AppError('自动进行设置已变更，请刷新后重试', { code: 'AUTO_CONTINUE_CHANGED', statusCode: 409 });
+    };
     const existing = readState(input.sessionId);
+    // Changing the selected account in another tab must not move pending
+    // work. Only a new interactive turn can take over an active watch.
+    const locked = existing?.enabled && existing.provider === session.provider ? existing.connectionId : null;
     const connectionId = await resolveSessionConnection(
       input.sessionId,
       session.provider,
-      input.connectionId ?? existing?.connectionId,
+      locked ?? input.connectionId,
     );
 
-    cancelDuplicateOneShotResumes(input.userId, input.sessionId);
-
+    if (!decision.isCurrent()) return superseded();
     const inspection = await inspectAccountQuota({
       provider: session.provider,
       connectionId,
@@ -1214,69 +1343,31 @@ export const quotaAutoContinueService = {
       forceLive: true,
       userId: input.userId,
     });
+    if (!decision.isCurrent() || !canResumeSession(input.sessionId, session.provider)) return superseded();
     const quotaSummary = toSnapshotSummary(inspection);
 
-    const baseRecord: QuotaAutoContinueState = {
-      sessionId: input.sessionId,
-      userId: input.userId ?? existing?.userId ?? null,
-      provider: session.provider,
-      connectionId,
-      enabled: true,
-      status: 'armed',
-      blockingWindow: null,
-      nextResumeAt: null,
-      resumeCount: existing?.status === 'completed' || existing?.status === 'disabled' ? 0 : (existing?.resumeCount ?? 0),
-      consecutiveNormalContinues: 0,
-      consecutiveCheckRetries: 0,
-      customPrompt: input.customPrompt !== undefined
-        ? (input.customPrompt?.trim() || null)
-        : (existing?.customPrompt ?? null),
-      lastQuota: quotaSummary ?? existing?.lastQuota ?? null,
-      lastNote: null,
-      lastError: null,
-      createdAt: existing?.createdAt ?? nowIso,
-      updatedAt: nowIso,
-    };
+    const baseRecord = armedRecord({ ...input, provider: session.provider, connectionId, quota: quotaSummary }, existing);
 
     if (inspection.authExpired) {
       return pauseForIntervention(baseRecord, '当前账号授权已失效，请重新登录后再开启自动进行', 'AUTH_EXPIRED');
     }
 
-    // If a turn is actively running right now, stay armed and monitor its completion.
-    if (deps.isProcessing(input.sessionId)) {
+    const outcome = sessionBusy(input.sessionId) ? null
+      : await readTurnOutcome(input.sessionId, chatRunRegistry.getRun(input.sessionId) ?? null, nowMs);
+    if (!decision.isCurrent() || !canResumeSession(input.sessionId, session.provider)) return superseded();
+    cancelDuplicateOneShotResumes(input.userId, input.sessionId);
+    // The session may have become busy while history was loading.
+    if (!outcome || sessionBusy(input.sessionId)) {
       clearSessionTimer(input.sessionId);
       return saveState({
         ...baseRecord,
-        status: 'armed',
         lastNote: '已开启自动进行 · 锁定当前账号，当前轮次若耗尽 5h/周额度将停下并等待刷新后立刻续跑',
       });
     }
 
-    // Inspect the most recent run / history to see if the session just stopped on a quota limit.
-    let lastTurnHitLimit = false;
-    let lastTurnResetMs: number | null = null;
-    const latestRun = chatRunRegistry.getRun(input.sessionId);
-    if (latestRun && latestRun.events.length > 0) {
-      const outcome = evaluateTurnOutcomeForAutoContinue(latestRun.events, nowMs);
-      lastTurnHitLimit = outcome.hitUsageLimit;
-      if (outcome.parsedResetAtIso) {
-        const parsed = Date.parse(outcome.parsedResetAtIso);
-        if (Number.isFinite(parsed) && parsed > nowMs) lastTurnResetMs = parsed;
-      }
-    } else {
-      try {
-        const history = await deps.fetchHistory(input.sessionId);
-        const outcome = evaluateTurnOutcomeForAutoContinue(history.messages, nowMs);
-        lastTurnHitLimit = outcome.hitUsageLimit;
-        if (outcome.parsedResetAtIso) {
-          const parsed = Date.parse(outcome.parsedResetAtIso);
-          if (Number.isFinite(parsed) && parsed > nowMs) lastTurnResetMs = parsed;
-        }
-      } catch {
-        // Non-critical history read.
-      }
-    }
-
+    const lastTurnHitLimit = outcome.hitUsageLimit;
+    const parsedReset = Date.parse(outcome.parsedResetAtIso ?? '');
+    const lastTurnResetMs = parsedReset > nowMs && parsedReset <= nowMs + MAX_FUTURE_RESET_MS ? parsedReset : null;
     const explicitResetMs = input.resetAt ? Date.parse(input.resetAt) : Number.NaN;
     const hasExplicitFutureReset = Number.isFinite(explicitResetMs) && explicitResetMs > nowMs && explicitResetMs <= nowMs + MAX_FUTURE_RESET_MS;
 
@@ -1325,11 +1416,11 @@ export const quotaAutoContinueService = {
 
     // Case 4: Last turn hit a usage limit error.
     if (lastTurnHitLimit) {
-      if (inspection.known && !inspection.exhausted) {
+      if (inspection.known && !inspection.exhausted && !inspection.needsRefresh) {
         // Quota has already refreshed since the error — resume immediately!
-        return dispatchContinuationTurn(baseRecord, {
+        return (await dispatchContinuationTurn(baseRecord, {
           note: '检测到额度已恢复，立即继续未完成的任务',
-        });
+        })) ?? superseded();
       }
       const targetMs = lastTurnResetMs ?? (nowMs + computeQuotaRetryDelayMs(0, false));
       return enterWaitingReset(baseRecord, {
@@ -1351,6 +1442,7 @@ export const quotaAutoContinueService = {
 
   /** Disables auto-continue and cancels any armed wake-up timer. */
   disable(sessionId: string): QuotaAutoContinueState | null {
+    pendingDecisions.delete(sessionId);
     clearSessionTimer(sessionId);
     const existing = readState(sessionId);
     if (!existing) return null;
@@ -1377,19 +1469,31 @@ export const quotaAutoContinueService = {
     provider: string;
     userId?: number | null;
     connectionId?: string | null;
+    enableQuotaAutoContinue?: boolean;
   }): void {
+    pendingDecisions.delete(input.sessionId);
     const existing = readState(input.sessionId);
-    if (!existing || !existing.enabled) return;
+    if (!existing && input.enableQuotaAutoContinue === true) {
+      // Register before the provider can report an immediate quota failure.
+      // No live quota request, permission change or synthetic message is needed.
+      const connectionId = normalizeCanonicalConnectionId(input.provider, input.connectionId)
+        ?? (isQuotaProvider(input.provider) ? resolveCanonicalConnectionIdForTurn(input.provider) : null);
+      saveState(armedRecord({ ...input, connectionId }, null));
+      return;
+    }
+    if (!existing?.enabled) return;
 
     clearSessionTimer(input.sessionId);
+    storeUndeliveredPrompt(input.sessionId, null);
     const nextConnectionId = input.connectionId
       ? normalizeCanonicalConnectionId(input.provider, input.connectionId)
-      : existing.connectionId;
+      : input.provider === existing.provider ? existing.connectionId : null;
+    const changedAccount = nextConnectionId !== existing.connectionId || input.provider !== existing.provider;
 
     if (
       existing.status === 'waiting_reset'
       || existing.status === 'resuming'
-      || nextConnectionId !== existing.connectionId
+      || changedAccount
       || (input.userId !== undefined && input.userId !== null && existing.userId !== input.userId)
     ) {
       saveState({
@@ -1397,6 +1501,7 @@ export const quotaAutoContinueService = {
         provider: input.provider,
         userId: input.userId ?? existing.userId,
         connectionId: nextConnectionId,
+        lastQuota: changedAccount ? null : existing.lastQuota,
         status: 'armed',
         blockingWindow: null,
         nextResumeAt: null,
@@ -1412,6 +1517,7 @@ export const quotaAutoContinueService = {
 
   /** Called when the user explicitly presses Stop so we do not fight manual cancellation. */
   onUserAbort(sessionId: string): void {
+    pendingDecisions.delete(sessionId);
     const existing = readState(sessionId);
     if (!existing || !existing.enabled) return;
     pauseForIntervention(existing, '已手动停止任务，自动进行已暂停');
@@ -1425,29 +1531,24 @@ export const quotaAutoContinueService = {
     sessionId: string;
     provider: string;
     finishedRun: RunLike;
+    undeliveredPrompt?: NormalizedMessage;
   }): Promise<boolean> {
     const record = readState(input.sessionId);
-    if (!record || !record.enabled || record.status === 'disabled' || record.status === 'completed') {
+    if (!record?.enabled || record.status !== 'armed') {
       return false;
     }
 
     const nowMs = deps.now();
-    let events: readonly NormalizedMessage[] = input.finishedRun?.events ?? [];
-    let outcome = evaluateTurnOutcomeForAutoContinue(events, nowMs);
-
-    if (!outcome.errorText && !outcome.latestAssistantText) {
-      try {
-        const history = await deps.fetchHistory(input.sessionId);
-        events = history.messages;
-        outcome = evaluateTurnOutcomeForAutoContinue(events, nowMs);
-      } catch {
-        // Proceed with run events only.
-      }
-    }
-
+    using decision = beginDecision(input.sessionId);
+    const outcome = await readTurnOutcome(input.sessionId, input.finishedRun, nowMs);
+    // A newer decision owns the session. Do not start phase 2 for this old turn.
+    if (!decision.isCurrent()) return true;
     if (outcome.continuing) return false;
 
-    const shouldProbeQuota = outcome.hitUsageLimit || outcome.hasNonZeroExit || Boolean(outcome.errorText) || !outcome.latestAssistantText;
+    // A separate tool or configuration error still needs intervention, even
+    // when the account happened to use up its quota in the same turn.
+    if (outcome.errorText && !outcome.hitUsageLimit) return false;
+    const shouldProbeQuota = outcome.hitUsageLimit || outcome.hasNonZeroExit || !outcome.latestAssistantText;
     if (!shouldProbeQuota) {
       return false;
     }
@@ -1461,6 +1562,7 @@ export const quotaAutoContinueService = {
       forceLive: true,
       userId: record.userId,
     });
+    if (!decision.isCurrent()) return true;
     const quotaSummary = toSnapshotSummary(inspection);
 
     if (inspection.authExpired) {
@@ -1474,6 +1576,9 @@ export const quotaAutoContinueService = {
     }
 
     if (outcome.hitUsageLimit || inspection.exhausted) {
+      if (input.undeliveredPrompt && outcome.hitUsageLimit) {
+        storeUndeliveredPrompt(input.sessionId, input.undeliveredPrompt);
+      }
       const parsedResetMs = outcome.parsedResetAtIso ? Date.parse(outcome.parsedResetAtIso) : Number.NaN;
       const hasParsedFutureReset = Number.isFinite(parsedResetMs) && parsedResetMs > nowMs && parsedResetMs <= nowMs + MAX_FUTURE_RESET_MS;
 
@@ -1555,17 +1660,9 @@ export const quotaAutoContinueService = {
     }
 
     const nowMs = deps.now();
-    let outcome = evaluateTurnOutcomeForAutoContinue(input.finishedRun?.events ?? [], nowMs);
-    if (!outcome.errorText && !outcome.latestAssistantText) {
-      try {
-        const history = await deps.fetchHistory(input.sessionId);
-        outcome = evaluateTurnOutcomeForAutoContinue(history.messages, nowMs);
-      } catch {
-        // Proceed with run events.
-      }
-    }
-
-    if (outcome.continuing) return 'none';
+    using decision = beginDecision(input.sessionId);
+    const outcome = await readTurnOutcome(input.sessionId, input.finishedRun, nowMs);
+    if (!decision.isCurrent() || outcome.continuing) return 'none';
 
     // Non-quota runtime error: pause safely so we never loop blindly on broken prompts/tools.
     if (outcome.hasNonZeroExit || outcome.errorText) {
@@ -1575,6 +1672,11 @@ export const quotaAutoContinueService = {
         outcome.errorText ?? '引擎异常退出',
         true,
       );
+      return 'paused';
+    }
+
+    if (!outcome.latestAssistantText) {
+      pauseForIntervention(record, '未收到有效回复，自动进行已暂停，请核对任务进度', null, true);
       return 'paused';
     }
 
@@ -1598,25 +1700,38 @@ export const quotaAutoContinueService = {
       }
       // Verify quota is still available before launching the next step.
       const session = deps.getSession(input.sessionId);
+      const connectionId = record.connectionId ?? await resolveSessionConnection(input.sessionId, input.provider);
       const inspection = await inspectAccountQuota({
         provider: input.provider,
-        connectionId: record.connectionId,
+        connectionId,
         model: session?.model,
-        forceLive: false,
+        forceLive: true,
         userId: record.userId,
       });
-      if (inspection.exhausted) {
-        const targetMs = inspection.nextResetAtMs ?? (nowMs + computeQuotaRetryDelayMs(0, false));
-        enterWaitingReset(record, {
-          blockingWindow: inspection.blockingWindow ?? '5h',
+      if (!decision.isCurrent()) return 'none';
+      if (!canResumeSession(input.sessionId, record.provider)) {
+        this.disable(input.sessionId);
+        return 'none';
+      }
+      if (sessionBusy(input.sessionId)) return 'none';
+      const checked = { ...record, connectionId, lastQuota: toSnapshotSummary(inspection) ?? record.lastQuota };
+      if (inspection.authExpired) {
+        pauseForIntervention(checked, '当前账号授权已失效，自动进行已暂停，请重新登录', 'AUTH_EXPIRED', true);
+        return 'paused';
+      }
+      if (inspection.exhausted || inspection.needsRefresh) {
+        const targetMs = inspection.nextResetAtMs ?? (deps.now() + computeQuotaRetryDelayMs(0, inspection.needsRefresh));
+        enterWaitingReset(checked, {
+          blockingWindow: inspection.blockingWindow ?? 'unknown',
           resetAtMs: targetMs,
           addBuffer: Boolean(inspection.nextResetAtMs),
-          quotaSummary: toSnapshotSummary(inspection),
+          quotaSummary: checked.lastQuota,
         });
         return 'waiting_reset';
       }
-      await dispatchContinuationTurn(record, { isNormalContinue: true });
-      return 'continued';
+      const dispatched = await dispatchContinuationTurn(checked, { isNormalContinue: true });
+      if (dispatched?.status === 'waiting_reset' || dispatched?.status === 'paused') return dispatched.status;
+      return dispatched?.enabled ? 'continued' : 'none';
     }
 
     // Clean exit with non-empty answer and no quota error: the task is complete!
@@ -1657,104 +1772,108 @@ export const quotaAutoContinueService = {
    * - As soon as quota recovers, immediately dispatches the continuation turn.
    */
   async handleScheduledWakeup(sessionId: string, options?: { manual?: boolean }): Promise<QuotaAutoContinueState | null> {
-    if (inFlightResumes.has(sessionId)) {
-      return readState(sessionId);
-    }
     const record = readState(sessionId);
-    if (!record || !record.enabled || (record.status !== 'waiting_reset' && record.status !== 'resuming')) {
-      return record;
-    }
+    if (!record?.enabled || record.status !== 'waiting_reset') return record;
 
     const session = deps.getSession(sessionId);
-    if (!session || session.isArchived) {
+    if (!session || session.isArchived || session.provider !== record.provider) {
       return this.disable(sessionId);
     }
 
-    if (deps.isProcessing(sessionId) || deps.hasBackgroundWork(sessionId) || deps.hasPendingApprovals(sessionId)) {
+    const postpone = (reason = '会话正在运行或等待审批，30 秒后复检') => {
       const retryAt = new Date(deps.now() + 30_000).toISOString();
       const updated = saveState({
         ...record,
         status: 'waiting_reset',
         nextResumeAt: retryAt,
-        lastNote: '会话正在运行或等待审批，30 秒后复检',
+        lastNote: reason,
         updatedAt: new Date(deps.now()).toISOString(),
       });
       armSessionTimer(sessionId, retryAt);
       return updated;
-    }
+    };
+    if (sessionBusy(sessionId)) return postpone();
 
-    inFlightResumes.add(sessionId);
+    // Claim synchronously so the timer, the safety sweep and a manual check
+    // cannot dispatch the same continuation. Startup recovers persisted claims.
+    clearSessionTimer(sessionId);
+    const resuming = saveState({
+      ...record,
+      status: 'resuming',
+      lastNote: '正在检测当前账号额度状态…',
+      updatedAt: new Date(deps.now()).toISOString(),
+    });
+
+    using decision = beginDecision(sessionId);
+    let connectionId = resuming.connectionId;
+    let inspection: QuotaInspection;
     try {
-      clearSessionTimer(sessionId);
-      const resuming = saveState({
-        ...record,
-        status: 'resuming',
-        lastNote: '正在检测当前账号额度状态…',
-        updatedAt: new Date(deps.now()).toISOString(),
-      });
-
-      const connectionId = resuming.connectionId ?? await resolveSessionConnection(sessionId, resuming.provider, null);
-      const inspection = await inspectAccountQuota({
+      connectionId ??= await resolveSessionConnection(sessionId, resuming.provider, null);
+      inspection = await inspectAccountQuota({
         provider: resuming.provider,
         connectionId,
         model: session.model,
         forceLive: true,
         userId: resuming.userId,
       });
-      const quotaSummary = toSnapshotSummary(inspection);
-      const nowMs = deps.now();
+    } catch {
+      // Only a failed check may retry. A dispatched turn might already have side effects.
+      return decision.isCurrent() ? postpone('额度查询失败，30 秒后复检') : readState(sessionId);
+    }
+    if (!decision.isCurrent()) return readState(sessionId);
+    if (!canResumeSession(sessionId, resuming.provider)) return this.disable(sessionId);
+    if (sessionBusy(sessionId)) return postpone();
+    const quotaSummary = toSnapshotSummary(inspection);
+    const nowMs = deps.now();
 
-      if (inspection.authExpired) {
-        return pauseForIntervention(
-          { ...resuming, connectionId, lastQuota: quotaSummary ?? resuming.lastQuota },
-          '当前账号授权已失效，自动进行已暂停，请重新登录',
-          'AUTH_EXPIRED',
-          true,
-        );
-      }
+    if (inspection.authExpired) {
+      return pauseForIntervention(
+        { ...resuming, connectionId, lastQuota: quotaSummary ?? resuming.lastQuota },
+        '当前账号授权已失效，自动进行已暂停，请重新登录',
+        'AUTH_EXPIRED',
+        true,
+      );
+    }
 
-      if (inspection.exhausted) {
-        const nextRetries = resuming.consecutiveCheckRetries + 1;
-        // If weekly (or a new future window) is now blocking, snap directly to its reset instant!
-        if (inspection.nextResetAtMs && inspection.nextResetAtMs > nowMs + 10_000) {
-          return enterWaitingReset(
-            { ...resuming, connectionId },
-            {
-              blockingWindow: inspection.blockingWindow ?? '5h',
-              resetAtMs: inspection.nextResetAtMs,
-              addBuffer: true,
-              quotaSummary,
-              consecutiveCheckRetries: 0,
-              extraNote: inspection.blockingWindow === 'weekly'
-                ? '检测到周额度仍为 0%，已自动切换等待周额度刷新'
-                : (options?.manual ? '额度尚未刷新，继续等待' : undefined),
-            },
-          );
-        }
-
-        // Reported reset instant just passed but provider hasn't rolled over yet: smooth short backoff.
-        const delayMs = computeQuotaRetryDelayMs(resuming.consecutiveCheckRetries, true);
+    if (inspection.exhausted || inspection.needsRefresh) {
+      const nextRetries = resuming.consecutiveCheckRetries + 1;
+      // If weekly (or a new future window) is now blocking, snap directly to its reset instant!
+      if (inspection.nextResetAtMs && inspection.nextResetAtMs > nowMs + 10_000) {
         return enterWaitingReset(
           { ...resuming, connectionId },
           {
-            blockingWindow: inspection.blockingWindow ?? resuming.blockingWindow ?? '5h',
-            resetAtMs: nowMs + delayMs,
-            addBuffer: false,
+            blockingWindow: inspection.blockingWindow ?? '5h',
+            resetAtMs: inspection.nextResetAtMs,
+            addBuffer: true,
             quotaSummary,
-            consecutiveCheckRetries: nextRetries,
-            extraNote: `官方额度刷新稍有延迟，${Math.round(delayMs / 1000)} 秒后复检`,
+            consecutiveCheckRetries: 0,
+            extraNote: inspection.blockingWindow === 'weekly'
+              ? '检测到周额度仍为 0%，已自动切换等待周额度刷新'
+              : (options?.manual ? '额度尚未刷新，继续等待' : undefined),
           },
         );
       }
 
-      // Quota is available (or provider has no readable quota API, so let the turn test it directly).
-      return await dispatchContinuationTurn(
-        { ...resuming, connectionId, lastQuota: quotaSummary ?? resuming.lastQuota },
-        { isNormalContinue: false },
+      // Reported reset instant just passed but provider hasn't rolled over yet: smooth short backoff.
+      const delayMs = computeQuotaRetryDelayMs(resuming.consecutiveCheckRetries, true);
+      return enterWaitingReset(
+        { ...resuming, connectionId },
+        {
+          blockingWindow: inspection.blockingWindow ?? resuming.blockingWindow ?? '5h',
+          resetAtMs: nowMs + delayMs,
+          addBuffer: false,
+          quotaSummary,
+          consecutiveCheckRetries: nextRetries,
+          extraNote: `官方额度刷新稍有延迟，${Math.round(delayMs / 1000)} 秒后复检`,
+        },
       );
-    } finally {
-      inFlightResumes.delete(sessionId);
     }
+
+    // Quota is available (or provider has no readable quota API, so let the turn test it directly).
+    return await dispatchContinuationTurn(
+      { ...resuming, connectionId, lastQuota: quotaSummary ?? resuming.lastQuota },
+      { isNormalContinue: false },
+    );
   },
 
   /** Periodic safety sweep invoked by scheduled-message-dispatcher in case a timer was skipped. */
@@ -1765,7 +1884,7 @@ export const quotaAutoContinueService = {
     for (const row of rows) {
       if (row.status !== 'waiting_reset' || !row.nextResumeAt) continue;
       const targetMs = Date.parse(row.nextResumeAt);
-      if (Number.isFinite(targetMs) && targetMs <= nowMs && !inFlightResumes.has(row.sessionId)) {
+      if (Number.isFinite(targetMs) && targetMs <= nowMs && readState(row.sessionId)?.nextResumeAt === row.nextResumeAt) {
         triggered += 1;
         await this.handleScheduledWakeup(row.sessionId);
       }
@@ -1780,6 +1899,7 @@ export const quotaAutoContinueService = {
   _resetForTests(): void {
     this.close();
     memoryRecords.clear();
+    memoryPrompts.clear();
     deps = createDefaultDeps();
   },
 };

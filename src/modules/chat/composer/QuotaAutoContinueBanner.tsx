@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Clock, Loader2, Play, Power, RefreshCw, X } from 'lucide-react';
 
-import type { QuotaAutoContinueController } from '@/modules/chat/hooks/useQuotaAutoContinue';
+import type { QuotaAutoContinueController } from '@/shared/types';
 import { formatCountdownUntil } from '@/modules/chat/utils/usageLimitRecovery';
 
 type QuotaAutoContinueBannerProps = {
@@ -40,7 +40,7 @@ export default function QuotaAutoContinueBanner({ controller }: QuotaAutoContinu
   }, [isWaiting]);
 
   if (!state || (!isWaiting && !isResuming && !isCompleted && !isPaused)) {
-    return null;
+    return error ? <p role="alert" className="mb-2 text-center text-xs text-destructive">{error}</p> : null;
   }
 
   const blockingLabel = state.blockingWindow === 'weekly'
@@ -57,15 +57,15 @@ export default function QuotaAutoContinueBanner({ controller }: QuotaAutoContinu
   if (isWaiting) {
     return (
       <div className="mx-auto mb-2 flex max-w-[var(--mint-chat-max-width,54.25rem)] flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/[0.08] px-3 py-2 text-xs">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="flex min-w-0 flex-[1_1_18rem] items-center gap-2">
           <Clock className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
           <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200">
             自动进行 · 等待{blockingLabel}刷新
           </span>
           <span className="min-w-0 flex-1 truncate text-foreground">
-            {hasFutureResume
-              ? `锁定当前账号，预计 ${formatResumeTime(state.nextResumeAt)}（约 ${formatCountdownUntil(resumeMs, nowMs)}后）恢复后立刻继续任务`
-              : state.lastNote || '锁定当前账号，正在等待额度刷新后立刻继续任务'}
+            {hasFutureResume ? (
+              <>预计 {formatResumeTime(state.nextResumeAt)} 检测<span className="hidden sm:inline">（约 {formatCountdownUntil(resumeMs, nowMs)}后），额度恢复后用当前账号续跑</span></>
+            ) : state.lastNote || '正在等待当前账号额度刷新'}
           </span>
           {state.resumeCount > 0 && (
             <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
@@ -74,7 +74,7 @@ export default function QuotaAutoContinueBanner({ controller }: QuotaAutoContinu
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             disabled={busy}
@@ -148,7 +148,7 @@ export default function QuotaAutoContinueBanner({ controller }: QuotaAutoContinu
 
   return (
     <div className="mx-auto mb-2 flex max-w-[var(--mint-chat-max-width,54.25rem)] flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/[0.08] px-3 py-2 text-xs">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex min-w-0 flex-[1_1_16rem] items-center gap-2">
         <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden />
         <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
           自动进行已暂停
@@ -157,7 +157,7 @@ export default function QuotaAutoContinueBanner({ controller }: QuotaAutoContinu
           {state.lastNote || state.lastError || '需要确认后继续'}
         </span>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="ml-auto flex shrink-0 items-center gap-1">
         <button
           type="button"
           disabled={busy}

@@ -54,7 +54,7 @@ export function detectUsageLimitError(rawText: string, nowMs = Date.now()): Dete
   }
 
   const relMatch = rawText.match(
-    /(?:try again in|resets? in|retry (?:in|after)|wait|冷却|后重置|后再试)\s*(?:about\s+)?(?:(\d+)\s*(?:d|days?|天)\s*)?(?:(\d+)\s*(?:h|hr|hrs|hours?|小时)\s*)?(?:(\d+)\s*(?:m|min|mins|minutes?|分钟)\s*)?(?:(\d+)\s*(?:s|sec|secs|seconds?|秒))?/i,
+    /(?:try again in|resets? in|retry (?:in|after)|wait|冷却|后重置|后再试)\s*(?:about\s+)?(?=\d)(?:(\d+)\s*(?:days?|d|天)\s*)?(?:(\d+)\s*(?:hours?|hrs?|h|小时)\s*)?(?:(\d+)\s*(?:minutes?|mins?|m|分钟)\s*)?(?:(\d+)\s*(?:seconds?|secs?|s|秒))?/i,
   );
   if (relMatch && (relMatch[1] || relMatch[2] || relMatch[3] || relMatch[4])) {
     const days = Number(relMatch[1] || 0);

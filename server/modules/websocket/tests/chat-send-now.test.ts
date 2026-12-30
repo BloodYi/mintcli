@@ -19,6 +19,7 @@ import type { AnyRecord, ProviderRuntimeWriter } from '@/shared/types.js';
 
 type GatewayOptions = {
   deliveryId?: string;
+  firstSendAutoContinue?: unknown;
   supportLiveInject?: boolean;
   cleanupDelayMs?: number;
   /** Keeps a completed run's process open, as Claude does for background work, until it is released. */
@@ -40,7 +41,7 @@ async function withGateway(
     aborts: number[];
     frames: AnyRecord[];
     finishes: Array<() => void>;
-    startDetached: (content: string) => Promise<unknown>;
+    startDetached: (content: string, returnOnAdmission?: boolean) => Promise<unknown>;
     queueDetached: (content: string) => Promise<{ started: boolean; queued: boolean; error: string | null }>;
     abort: () => Promise<boolean | null>;
   }) => Promise<void>,
@@ -116,13 +117,16 @@ async function withGateway(
       } as never,
     };
     handleChatConnection(socket as never, { user: { id: 1 } } as never, dependencies);
-    const startDetached = (content: string) => runDetachedChatTurn({ sessionId: 's1', userId: 1, content }, dependencies);
+    const startDetached = (content: string, returnOnAdmission?: boolean) =>
+      runDetachedChatTurn({ sessionId: 's1', userId: 1, content, returnOnAdmission }, dependencies);
     const queueDetached = (content: string) => queueOrRunDetachedChatTurn({ sessionId: 's1', userId: 1, content }, dependencies);
     const abort = () => abortChatRun('s1', dependencies);
     const send = async (type: string, content?: string) => {
       const listener = socket.listeners('message')[0] as (raw: string) => Promise<void>;
       await listener(JSON.stringify(
-        content === undefined ? { type, sessionId: 's1' } : { type, sessionId: 's1', content, deliveryId: options.deliveryId },
+        content === undefined ? { type, sessionId: 's1' } : {
+          type, sessionId: 's1', content, deliveryId: options.deliveryId, enableQuotaAutoContinue: options.firstSendAutoContinue,
+        },
       ));
     };
     await check({ send, calls, injected, aborts, frames, finishes, startDetached, queueDetached, abort });
@@ -144,6 +148,40 @@ async function until(predicate: () => boolean) {
   for (let count = 0; count < 100 && !predicate(); count++) await delay(10);
   assert.ok(predicate());
 }
+
+test('only a boolean opt-in on a new chat reaches the first turn hook before the provider runs', async () => {
+  const previous = chatRunRegistry.getTurnHooks();
+  try {
+    for (const optIn of [true, false, 'true', undefined]) {
+      await withGateway({ firstSendAutoContinue: optIn }, async ({ send, calls }) => {
+        const starts: boolean[] = [];
+        chatRunRegistry.setTurnHooks({
+          onTurnStart: input => { starts.push(input.enableQuotaAutoContinue === true && calls.length === 0); },
+        });
+        await send('chat.send', 'first');
+        await until(() => calls.length === 1);
+        assert.deepEqual(starts, [optIn === true]);
+      });
+    }
+  } finally {
+    chatRunRegistry.setTurnHooks(previous);
+  }
+});
+
+test('quota recovery returns after admission and never interrupts a busy turn', async () => {
+  await withGateway({}, async ({ startDetached, calls, aborts }) => {
+    let result: unknown;
+    void startDetached('resume', true).then(value => { result = value; });
+    await until(() => calls.length === 1);
+    assert.deepEqual(result, { started: true, error: null });
+    assert.equal(chatRunRegistry.isProcessing('s1'), true);
+    assert.deepEqual(await startDetached('duplicate', true), {
+      started: false, error: 'A run was already in progress for this session.',
+    });
+    assert.deepEqual(calls, ['resume']);
+    assert.deepEqual(aborts, []);
+  });
+});
 
 test('chat.send injects live into an active run without aborting or interrupting it', async () => {
   await withGateway({ supportLiveInject: true }, async ({ send, calls, injected, aborts, frames }) => {

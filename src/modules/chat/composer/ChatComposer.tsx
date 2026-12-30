@@ -17,7 +17,7 @@ import { useIsTouchMobileOrTablet } from '@/shared/hooks/useDeviceSettings';
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
 import { useComposerRowFit } from '@/modules/chat/hooks/useComposerRowFit';
-import type { BackgroundSendChoice, BackgroundSendPrompt, MentionableFile, QueuedDraft, ScheduledMessage, SlashCommand, SessionActivity, PendingPermissionRequest, PermissionMode, ProviderModelOption } from '@/shared/types';
+import type { BackgroundSendChoice, BackgroundSendPrompt, MentionableFile, QueuedDraft, ScheduledMessage, SlashCommand, SessionActivity, PendingPermissionRequest, PermissionMode, ProviderModelOption, QuotaAutoContinueController } from '@/shared/types';
 import {
   PromptInput,
   PromptInputHeader,
@@ -46,7 +46,6 @@ import ComposerPermissionMenu from '@/modules/chat/composer/ComposerPermissionMe
 import IdleCompactionChip from '@/modules/chat/composer/IdleCompactionChip';
 import BackgroundCompactionBadge from '@/modules/chat/composer/BackgroundCompactionBadge';
 import QuotaAutoContinueControl from '@/modules/chat/composer/QuotaAutoContinueControl';
-import type { QuotaAutoContinueController } from '@/modules/chat/hooks/useQuotaAutoContinue';
 import MultiModelLaunchPopover from '@/modules/chat/composer/MultiModelLaunchPopover';
 import PromptStashControl from '@/modules/chat/composer/PromptStashControl';
 import ReviewCommentsBar from '@/modules/chat/composer/ReviewCommentsBar';
@@ -940,10 +939,10 @@ export default function ChatComposer({
               />
             )}
 
-            {sessionId && (
+            {quotaAutoContinue && (
               <QuotaAutoContinueControl
+                key={JSON.stringify([sessionId, activeConnectionId])}
                 sessionId={sessionId}
-                activeConnectionId={activeConnectionId}
                 isLoading={isLoading}
                 controller={quotaAutoContinue}
               />

@@ -10,7 +10,7 @@ import type {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { api } from '@/shared/api';
+import { api, readApiJson } from '@/shared/api';
 import { shouldSubmitOnEnterKey, useIsTouchMobileOrTablet } from '@/shared/hooks/useDeviceSettings';
 import type { ChatAttachment, ChatMessage, LLMProvider, MarkSessionProcessing, PendingPermissionRequest, PermissionMode, Project, ProjectSession, QueuedDraft, SessionActivityMap, SessionEstablishedContext, SlashCommand } from '@/shared/types';
 import { draftGeneration, readDraftText, subscribeToChatDrafts, writeDraftText } from '@/shared/chatDrafts';
@@ -46,6 +46,8 @@ type UseChatComposerStateArgs = {
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   currentSessionId: string | null;
+  /** One-time opt-in for the first message of the current draft. */
+  enableQuotaAutoContinue?: boolean;
   provider: LLMProvider;
   connectionId?: string;
   permissionMode: PermissionMode | string;
@@ -97,6 +99,7 @@ export function useChatComposerState({
   selectedProject,
   selectedSession,
   currentSessionId,
+  enableQuotaAutoContinue,
   provider,
   permissionMode,
   cyclePermissionMode,
@@ -182,6 +185,17 @@ export function useChatComposerState({
   const draftScope = sessionKey ?? (selectedProjectId ? `project:${selectedProjectId}` : null);
   const draftScopeRef = useRef(draftScope);
   draftScopeRef.current = draftScope;
+  // Keep the submitted draft's choice live through uploads and session creation.
+  // Navigating away starts a separate choice and leaves the pending send intact.
+  const autoContinueRef = useRef({ draftScope, provider, connectionId, enabled: enableQuotaAutoContinue });
+  useLayoutEffect(() => {
+    const choice = autoContinueRef.current;
+    if (choice.draftScope === draftScope && choice.provider === provider && choice.connectionId === connectionId) {
+      choice.enabled = enableQuotaAutoContinue;
+    } else {
+      autoContinueRef.current = { draftScope, provider, connectionId, enabled: enableQuotaAutoContinue };
+    }
+  }, [draftScope, provider, connectionId, enableQuotaAutoContinue]);
   const editingAnchorId = editing && editing.scope === draftScope ? editing.anchorId : null;
   const { isComposing } = useImeComposition();
 
@@ -391,6 +405,7 @@ export function useChatComposerState({
     ) => {
       event.preventDefault();
       const submittedScope = draftScopeRef.current;
+      const autoContinue = autoContinueRef.current;
       const submittedText = inputValueRef.current;
       let currentInput = queuedSubmission?.content ?? submittedText;
       const currentAttachments = queuedSubmission?.attachments ?? attachedFiles;
@@ -515,6 +530,7 @@ export function useChatComposerState({
       // handoff later — this id stays valid for the conversation's lifetime.
       let targetSessionId = selectedSession?.id || currentSessionId || null;
       let createdSessionName: string | null | undefined;
+      let quotaAutoContinueOnSend = false;
       if (!targetSessionId) {
         createdSessionName = sessionSummary;
         try {
@@ -529,6 +545,7 @@ export function useChatComposerState({
           }
           const body = await response.json();
           targetSessionId = body?.data?.sessionId || null;
+          quotaAutoContinueOnSend = body?.data?.quotaAutoContinueOnSend === true;
           // A blank server name would leave the session unlabeled, so the local
           // summary stays the fallback unless a real name comes back.
           const returnedSessionName = typeof body?.data?.sessionName === 'string'
@@ -613,6 +630,7 @@ export function useChatComposerState({
       };
 
       if (composerGeneration.current !== draftGeneration()) return;
+      const enableQuotaAutoContinue = createdSessionName !== undefined && autoContinue.enabled;
       // One message shape for every provider. The backend resolves the
       // provider, project path, and provider-native resume id from the
       // session row; `options` only carries composer-level preferences.
@@ -622,6 +640,7 @@ export function useChatComposerState({
         // report why it was refused.
         type: editingAnchorId ? 'chat.edit-send' : 'chat.send',
         sessionId: targetSessionId,
+        ...(enableQuotaAutoContinue ? { enableQuotaAutoContinue: true } : {}),
         ...(editingAnchorId ? { anchorId: editingAnchorId } : {}),
         content: messageContent,
         options: {
@@ -631,6 +650,18 @@ export function useChatComposerState({
         },
       });
       if (accepted === false) return;
+
+      // The new web bundle can reach a server which has not restarted yet.
+      // Only that server needs a separate enable, and only after a real send.
+      if (enableQuotaAutoContinue && !quotaAutoContinueOnSend) {
+        void api.scheduledMessages.updateQuotaAutoContinue(targetSessionId, {
+          action: 'enable', connectionId: autoContinue.connectionId,
+        }).then(readApiJson).catch(() => {
+          if (sessionKeyRef.current === targetSessionId) {
+            addMessage({ type: 'error', content: '消息已发送，自动模式未能开启，请重试。', timestamp: new Date() });
+          }
+        });
+      }
 
       // Uploads and session creation can outlive the composer that submitted.
       // Clear only the sent text, even when another session is now open.

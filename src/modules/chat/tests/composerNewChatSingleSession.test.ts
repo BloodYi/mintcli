@@ -30,14 +30,17 @@ const jsonResponse = (body: unknown, status = 200) =>
 
 // Answers the session gateway only when the test says so, the way a busy
 // server leaves the first request hanging while the user tries again.
-const releaseCreates = async (status = 201) => {
+const releaseCreates = async (status = 201, legacy = false) => {
   const waiting = pendingCreates;
   pendingCreates = [];
   await act(async () => {
     for (const pending of waiting) {
       createdCount += 1;
       pending.resolve(status === 201
-        ? jsonResponse({ success: true, data: { sessionId: `session-${createdCount}`, sessionName: 'hello' } }, 201)
+        ? jsonResponse({ success: true, data: {
+          sessionId: `session-${createdCount}`, sessionName: 'hello',
+          ...(!legacy && { quotaAutoContinueOnSend: true }),
+        } }, 201)
         : jsonResponse({ success: false, error: 'boom' }, status));
     }
     // Let every awaiting submit run to its end.
@@ -51,8 +54,9 @@ const createRequests = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.c
 const renderComposer = (initialSession: ProjectSession | null, fastMode?: boolean, transport?: {
   provider?: LLMProvider;
   accept?: () => boolean;
+  autoContinue?: boolean;
 }) => {
-  const sent: Array<{ type: string; sessionId?: string; content?: string; options?: Record<string, unknown> }> = [];
+  const sent: Array<{ type: string; sessionId?: string; content?: string; options?: Record<string, unknown>; enableQuotaAutoContinue?: boolean }> = [];
   const addedMessages = vi.fn<(message: ChatMessage) => void>();
   const onSessionProcessing = vi.fn();
   const established: string[] = [];
@@ -63,6 +67,7 @@ const renderComposer = (initialSession: ProjectSession | null, fastMode?: boolea
       currentSessionId: session?.id ?? null,
       provider: transport?.provider ?? (fastMode === undefined ? 'claude' : 'codex'),
       fastMode,
+      enableQuotaAutoContinue: transport?.autoContinue,
       permissionMode: 'default',
       cyclePermissionMode: () => undefined,
       resolvePermissionModeForProvider: () => 'default' as PermissionMode,
@@ -87,6 +92,61 @@ const renderComposer = (initialSession: ProjectSession | null, fastMode?: boolea
 };
 
 const renderNewChat = () => renderComposer(null);
+
+test('only an opted-in new chat arms quota recovery on the accepted first send', async () => {
+  const { view, chatSends } = renderComposer(null, true, { autoContinue: true });
+  await act(async () => { view.result.current.setInput('first'); });
+  await act(async () => { void view.result.current.handleSubmit({ preventDefault() {} } as never); });
+  assert.equal(chatSends().length, 0);
+  await releaseCreates();
+  assert.equal(chatSends()[0].sessionId, 'session-1');
+  assert.equal(chatSends()[0].enableQuotaAutoContinue, true);
+  assert.equal(chatSends()[0].options?.permissionMode, 'default');
+  assert.equal(chatSends()[0].options?.fastMode, true);
+  assert.equal(fetchMock.mock.calls.some(([url]) => String(url).includes('quota-auto-continue')), false);
+  view.rerender({ session: { id: 'existing' } });
+  await act(async () => { view.result.current.setInput('follow-up'); });
+  await act(async () => { await view.result.current.handleSubmit({ preventDefault() {} } as never); });
+  assert.equal(chatSends()[1].enableQuotaAutoContinue, undefined);
+});
+
+test('a server awaiting restart uses the existing quota endpoint only after an accepted send', async () => {
+  const accept = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  const { view } = renderComposer(null, true, { autoContinue: true, accept });
+  const submits = () => fetchMock.mock.calls.filter(([url]) => String(url).includes('quota-auto-continue'));
+  await act(async () => { view.result.current.setInput('first'); });
+  await act(async () => { void view.result.current.handleSubmit({ preventDefault() {} } as never); });
+  await releaseCreates(201, true);
+  assert.equal(submits().length, 0);
+  await act(async () => { void view.result.current.handleSubmit({ preventDefault() {} } as never); });
+  await releaseCreates(201, true);
+  assert.equal(submits().length, 1);
+  assert.equal(submits()[0][0], '/api/scheduled-messages/quota-auto-continue/session-2');
+  assert.equal(JSON.parse(submits()[0][1].body).action, 'enable');
+});
+
+test('turning auto mode off during session creation takes effect before sending', async () => {
+  const choice = { autoContinue: true };
+  const { view, chatSends } = renderComposer(null, true, choice);
+  await act(async () => { view.result.current.setInput('first'); });
+  await act(async () => { void view.result.current.handleSubmit({ preventDefault() {} } as never); });
+  choice.autoContinue = false;
+  view.rerender({ session: null });
+  await releaseCreates();
+  assert.equal(chatSends()[0].enableQuotaAutoContinue, undefined);
+});
+
+test('switching sessions during creation preserves the submitted draft’s own choice', async () => {
+  const choice = { autoContinue: true };
+  const { view, chatSends } = renderComposer(null, true, choice);
+  await act(async () => { view.result.current.setInput('first'); });
+  await act(async () => { void view.result.current.handleSubmit({ preventDefault() {} } as never); });
+  choice.autoContinue = false;
+  view.rerender({ session: { id: 'existing' } });
+  await releaseCreates();
+  assert.equal(chatSends()[0].sessionId, 'session-1');
+  assert.equal(chatSends()[0].enableQuotaAutoContinue, true);
+});
 
 let fetchMock: ReturnType<typeof vi.fn>;
 let pendingUploads: PendingCreate[] = [];
@@ -152,6 +212,7 @@ test('submitting again while the new chat\'s session is being created allocates 
   await releaseCreates();
 
   assert.equal(createRequests(fetchMock).length, 1, 'one POST /api/providers/sessions');
+  assert.equal(chatSends()[0].enableQuotaAutoContinue, undefined);
   assert.deepEqual(established, ['session-1']);
   assert.deepEqual(
     chatSends().map((message) => [message.sessionId, message.content]),

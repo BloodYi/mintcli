@@ -77,11 +77,12 @@ test('session creation route names a mintcli session from the initial message', 
       }),
     });
     const payload = await response.json() as {
-      data: { sessionId: string; sessionName: string };
+      data: { sessionId: string; sessionName: string; quotaAutoContinueOnSend: boolean };
     };
 
     assert.equal(response.status, 201);
     assert.equal(payload.data.sessionName, 'abcd efg hij klm');
+    assert.equal(payload.data.quotaAutoContinueOnSend, true);
     assert.equal(
       sessionsDb.getSessionById(payload.data.sessionId)?.custom_name,
       'abcd efg hij klm',

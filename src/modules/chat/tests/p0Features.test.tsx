@@ -37,6 +37,9 @@ describe('P0-1: usage limit error detection', () => {
     assert.equal(rel.isUsageLimit, true);
     assert.equal(rel.resetAt?.toISOString(), '2026-12-13T12:15:00.000Z');
 
+    const long = detectUsageLimitError('Rate limit exceeded. Please wait, retry in 1 day 2 hours 15 minutes 30 seconds', now);
+    assert.equal(long.resetAt?.toISOString(), '2026-12-14T12:15:30.000Z');
+
     assert.equal(detectUsageLimitError('Normal network timeout').isUsageLimit, false);
     assert.equal(formatCountdownUntil(now + 90 * 60_000, now), '1 小时 30 分钟');
   });

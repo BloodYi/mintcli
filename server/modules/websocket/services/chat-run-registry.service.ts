@@ -123,6 +123,8 @@ export type ChatTurnLifecycleHooks = {
     projectPath?: string;
     isApiConnection?: boolean;
     connectionId?: string;
+    /** A new draft opted in to quota recovery on the accepted first send. */
+    enableQuotaAutoContinue?: boolean;
   }) => Promise<unknown> | unknown;
   onTokenBudget?: (input: {
     sessionId: string;
@@ -134,6 +136,8 @@ export type ChatTurnLifecycleHooks = {
     provider: LLMProvider;
     startToken?: unknown;
     aborted?: boolean;
+    /** A quota refusal can precede both delivery and creation of a provider transcript. */
+    undeliveredPrompt?: NormalizedMessage;
   }) => Promise<void> | void;
   onAbortSession?: (sessionId: string) => Promise<void> | void;
   onPermissionEvent?: (input: {

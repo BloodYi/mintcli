@@ -653,6 +653,7 @@ async function dispatchRun(
   reminder.unref?.();
   let accountRun: number | undefined;
   let turnStartToken: unknown;
+  let enteredRuntime = false;
   try {
     // Runs only now that the session is reserved, because an edit rewinds the
     // conversation here and a rewind for a run that was never admitted cannot
@@ -692,6 +693,11 @@ async function dispatchRun(
               : (typeof runtimeOptions.projectPath === 'string' ? runtimeOptions.projectPath : undefined),
             isApiConnection: connectionIdStr.startsWith('api:'),
             connectionId: connectionIdStr || undefined,
+            // The one-time choice belongs to the interactive send. Never inherit
+            // it through saved settings, edits or a detached continuation.
+            ...(ws && data.type === 'chat.send' && !session.provider_session_id && data.enableQuotaAutoContinue === true
+              ? { enableQuotaAutoContinue: true }
+              : {}),
           })),
           new Promise<undefined>((resolve) => {
             startTimer = setTimeout(() => resolve(undefined), 1800);
@@ -743,6 +749,7 @@ async function dispatchRun(
       catch { /* Analytics cannot prevent delivery. */ }
     }
     assertAccountOverageAllowed(provider, runtimeOptions.connectionId);
+    enteredRuntime = true;
     await dependencies.runtime.run(provider, prefix + command, runtimeOptions, writer);
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
@@ -772,6 +779,11 @@ async function dispatchRun(
         provider,
         startToken: turnStartToken,
         aborted: lifecycle.aborted || chatRunRegistry.getRun(sessionId) !== run,
+        // A preflight refusal, or a first turn rejected before creating any
+        // provider history, needs the original input when quota returns.
+        ...(!enteredRuntime || !run.providerSessionId && !run.events.some(event =>
+          event.kind === 'tool_use' || event.kind === 'tool_result' || event.role === 'assistant'
+        ) ? { undeliveredPrompt: promptRow() } : {}),
       })).catch(() => undefined);
     }
     if (!lifecycle.aborted && lifecycle.followUps.length > 0) {
@@ -1127,7 +1139,7 @@ function handlePermissionResponse(data: AnyRecord, dependencies: ChatWebSocketDe
  * later subscribes and replays it from the start, and the session shows as
  * busy everywhere in the meantime.
  *
- * Resolves when the provider run settles. Returns false when the session has
+ * Normally resolves when the provider run settles. Returns false when the session has
  * gone away or is busy without `interruptActiveRun`, which the caller reports
  * on the schedule.
  */
@@ -1143,6 +1155,8 @@ export async function runDetachedChatTurn(
      * land mid-run, so the timer outranks whatever is running.
      */
     interruptActiveRun?: boolean;
+    /** Quota controls need to unlock once the turn is admitted. Turn hooks track its final result. */
+    returnOnAdmission?: boolean;
   },
   dependencies: ChatWebSocketDependencies,
 ): Promise<{ started: boolean; error: string | null }> {
@@ -1167,14 +1181,17 @@ export async function runDetachedChatTurn(
     await abortChatRun(input.sessionId, dependencies);
   }
 
-  return dispatchRun(
-    null,
-    input.userId,
-    input.sessionId,
-    session,
-    { sessionId: input.sessionId, content: input.content, options: input.options ?? {} },
-    dependencies,
-  );
+  const data = { sessionId: input.sessionId, content: input.content, options: input.options ?? {} };
+  if (input.returnOnAdmission) {
+    // The callback only runs after a successful reservation. A refused start
+    // returns its reason through the ordinary dispatch result instead.
+    return new Promise((resolve, reject) => {
+      void dispatchRun(null, input.userId, input.sessionId, session, data, dependencies, {}, () => {
+        resolve({ started: true, error: null });
+      }).then(resolve, reject);
+    });
+  }
+  return dispatchRun(null, input.userId, input.sessionId, session, data, dependencies);
 }
 
 /**

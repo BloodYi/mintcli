@@ -1,21 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Clock, Loader2, Play, Power, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { Check, Clock, Loader2, Play, Power, RefreshCw, ShieldCheck, X } from 'lucide-react';
 
 import { useComposerMenuAnchor } from '@/modules/chat/hooks/useComposerMenuAnchor';
-import {
-  useQuotaAutoContinue,
-  type QuotaAutoContinueController,
-} from '@/modules/chat/hooks/useQuotaAutoContinue';
 import { formatCountdownUntil } from '@/modules/chat/utils/usageLimitRecovery';
-import type { QuotaAutoContinueWindowSummary } from '@/shared/types';
+import type { QuotaAutoContinueController, QuotaAutoContinueWindowSummary } from '@/shared/types';
 
 type QuotaAutoContinueControlProps = {
   sessionId?: string | null;
-  activeConnectionId?: string | null;
   isLoading?: boolean;
   /** Shared session controller lifted by ChatInterface so the button and banner never double-fetch. */
-  controller?: QuotaAutoContinueController;
+  controller: QuotaAutoContinueController;
 };
 
 function formatCompactRemaining(targetMs: number, nowMs: number): string {
@@ -76,20 +71,15 @@ function QuotaWindowRow({ label, win, nowMs }: { label: string; win: QuotaAutoCo
 }
 
 /**
- * Used by ChatComposer to offer a one-click "自动进行" toggle that keeps the current account
+ * Used by ChatComposer to offer a one-click "自动模式" toggle that keeps the current account
  * without switching, pauses when 5h/weekly quota runs out, and resumes immediately on reset
  * across cycles until the task finishes or the user turns it off.
  */
 export default function QuotaAutoContinueControl({
   sessionId,
-  activeConnectionId,
   isLoading = false,
-  controller,
+  controller: ctrl,
 }: QuotaAutoContinueControlProps) {
-  // Fallback hook keeps the component self-contained when rendered directly in isolated tests.
-  const fallbackController = useQuotaAutoContinue(controller ? null : (sessionId ?? null), activeConnectionId);
-  const ctrl = controller ?? fallbackController;
-
   // Controls visibility of the portaled details/actions popover when inspecting or turning off auto-continue.
   const [open, setOpen] = useState(false);
   // Advances periodically while waiting or open so reset countdowns stay fresh without polling the server.
@@ -100,7 +90,7 @@ export default function QuotaAutoContinueControl({
 
   const state = ctrl.state;
   const quota = ctrl.quota;
-  const isEnabled = Boolean(state?.enabled);
+  const isEnabled = sessionId ? Boolean(state?.enabled) : ctrl.draftEnabled;
   const isWaiting = isEnabled && state?.status === 'waiting_reset';
   const isResuming = isEnabled && state?.status === 'resuming';
 
@@ -110,15 +100,13 @@ export default function QuotaAutoContinueControl({
     return () => window.clearInterval(timer);
   }, [isWaiting, open]);
 
-  if (!sessionId) return null;
-
   const nextResumeMs = state?.nextResumeAt ? Date.parse(state.nextResumeAt) : Number.NaN;
   const hasFutureResume = Number.isFinite(nextResumeMs) && nextResumeMs > nowMs;
   const blockingLabel = state?.blockingWindow === 'weekly'
     ? '周额'
     : state?.blockingWindow === 'cycle'
       ? '周期'
-      : '5h';
+      : state?.blockingWindow === '5h' ? '5h' : '额度';
 
   const fiveHourResetMs = quota?.fiveHour?.resetsAt ? Date.parse(quota.fiveHour.resetsAt) : Number.NaN;
   const canWaitForUpcomingFiveHourReset = isEnabled
@@ -128,6 +116,10 @@ export default function QuotaAutoContinueControl({
     && fiveHourResetMs > nowMs;
 
   const handlePrimaryClick = () => {
+    if (!sessionId) {
+      void (isEnabled ? ctrl.disable() : ctrl.enable());
+      return;
+    }
     if (!isEnabled) {
       void ctrl.enable();
       return;
@@ -145,8 +137,8 @@ export default function QuotaAutoContinueControl({
 
   let buttonClass =
     'border-border/70 bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground';
-  let labelText = '自动进行';
-  let tooltip = '开启自动进行：不换号，5h/周额度耗尽后停下等待刷新并立刻续跑，直到任务完成或手动关闭';
+  let labelText = '自动模式';
+  let tooltip = '额度耗尽后等待刷新，使用当前账号自动续跑，直到任务完成或手动关闭';
 
   if (isResuming) {
     buttonClass = 'border-indigo-500/40 bg-indigo-500/15 text-indigo-700 dark:text-indigo-300';
@@ -160,8 +152,10 @@ export default function QuotaAutoContinueControl({
     tooltip = state?.lastNote || '等待额度刷新后自动继续任务（点击查看详情或关闭）';
   } else if (isEnabled) {
     buttonClass = 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300';
-    labelText = '自动进行中';
-    tooltip = state?.lastNote || '已开启自动进行：额度用尽后将自动等待刷新并继续任务（点击查看详情或关闭）';
+    labelText = sessionId ? '自动进行中' : '自动模式';
+    tooltip = sessionId
+      ? state?.lastNote || '已开启自动模式，点击查看额度或关闭'
+      : '发送首条消息后自动生效，额度恢复后使用当前账号续跑。再次点击可关闭';
   }
 
   return (
@@ -171,8 +165,9 @@ export default function QuotaAutoContinueControl({
         type="button"
         disabled={ctrl.busy}
         aria-pressed={isEnabled}
-        aria-expanded={isEnabled ? open : undefined}
-        aria-label={isEnabled ? `${labelText}（点击管理自动进行）` : '开启自动进行'}
+        aria-expanded={sessionId && isEnabled ? open : undefined}
+        aria-label={!isEnabled ? '开启自动模式（额度恢复后自动续跑）'
+          : sessionId ? `${labelText}（管理自动模式）` : '关闭自动模式（发送首条消息后生效）'}
         title={tooltip}
         onClick={handlePrimaryClick}
         className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors disabled:opacity-50 ${buttonClass}`}
@@ -181,13 +176,15 @@ export default function QuotaAutoContinueControl({
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
         ) : isWaiting ? (
           <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        ) : !sessionId && isEnabled ? (
+          <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />
         ) : (
           <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${isEnabled ? 'text-emerald-600 dark:text-emerald-400' : ''}`} aria-hidden />
         )}
         <span className="whitespace-nowrap">{labelText}</span>
       </button>
 
-      {open && isEnabled && anchor && typeof document !== 'undefined' && createPortal(
+      {open && sessionId && isEnabled && anchor && typeof document !== 'undefined' && createPortal(
         <div
           ref={menuRef}
           role="dialog"
