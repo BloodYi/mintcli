@@ -691,7 +691,6 @@ const runtime: IProviderRuntime = {
           cwd: options.cwd || options.projectPath, turn_id: turnId, continue_conversation: false,
           ...(options.useClaudeAgy === true ? { use_claude_agy: true } : {}),
           ...(options.useArmor === true || options.armor === true ? { use_armor: true } : {}),
-          ...(options.useTransam === true || options.transam === true ? { use_transam: true } : {}),
           ...(options.useAgyFast === true || options.agyFast === true ? { use_agy_fast: true } : {}),
           ...(extraMcpServers ? { extra_mcp_servers: extraMcpServers } : {}),
           ...(api ? { api_connection: { base_url: relay?.baseUrl || api.baseUrl!.replace(/\/v1(?:beta)?$/, ''), api_key: relay?.apiKey || api.apiKey,

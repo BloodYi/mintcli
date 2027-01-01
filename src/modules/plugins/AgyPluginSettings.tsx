@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
-import { ChevronDown, ExternalLink, Languages, Rocket, Shield, Workflow, Zap } from 'lucide-react';
+import { ChevronDown, ExternalLink, Languages, Rocket, Shield, Workflow } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -11,6 +11,7 @@ import {
   isThinkTranslateFreeOrFreeProAccount,
   useAgyApiConnection,
   useAgyFastStatus,
+  useArmorStatus,
   useThinkTranslateConfig,
 } from '@/modules/antigravity';
 import PluginToggle from '@/modules/plugins/PluginToggle';
@@ -62,6 +63,7 @@ export default function AgyPluginSettings() {
   const preferences = useUiPreferences();
   const setPreference = useSetUiPreference();
   const { usingApiConnection } = useAgyApiConnection();
+  const armor = useArmorStatus();
   const fast = useAgyFastStatus();
   const translation = useThinkTranslateConfig(false);
   const lastNonPoolAccountRef = useRef('');
@@ -72,6 +74,8 @@ export default function AgyPluginSettings() {
       lastNonPoolAccountRef.current = translation.config.account_id;
     }
   }, [translation.config.account_id]);
+  const armorBusy = armor.checking || armor.updating;
+  const armorError = armor.error || armor.status?.last_error;
   const fastBusy = fast.checking || fast.updating;
   const fastError = fast.error || fast.status?.last_error;
 
@@ -83,16 +87,31 @@ export default function AgyPluginSettings() {
           icon={Shield}
           title={t('armor')}
           description={t('armorDescription')}
+          version={armor.status?.installed_version || '4.0.1'}
           checked={preferences.agyArmor}
           onChange={(enabled) => setPreference('agyArmor', enabled)}
-        />
-        <AgyPluginRow
-          icon={Zap}
-          title="TRANS-AM"
-          description={t('transamDescription')}
-          checked={preferences.agyTransam}
-          onChange={(enabled) => setPreference('agyTransam', enabled)}
-        />
+        >
+          <div className="mt-2 space-y-2 pl-7">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant="outline" size="sm" disabled={armorBusy} onClick={() => void armor.checkUpdate()}>
+                {t(armor.checking ? 'fastChecking' : 'fastCheckUpdate')}
+              </Button>
+              <Button type="button" size="sm" disabled={armorBusy} onClick={() => void armor.runUpdate(false)}>
+                {t(armor.updating ? 'fastUpdating' : armor.status?.update_available ? 'fastUpdate' : 'fastSync')}
+              </Button>
+              <a
+                href={armor.status?.repo_url || 'https://github.com/Minglink/Antigravity-jailbreak'}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+              >
+                GitHub <ExternalLink aria-hidden="true" className="h-3 w-3" />
+              </a>
+            </div>
+            {armor.message && <p role="status" className="text-xs text-emerald-600 dark:text-emerald-400">{armor.message}</p>}
+            {armorError && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{armorError}</p>}
+          </div>
+        </AgyPluginRow>
         {fast.status?.installed && (
           <AgyPluginRow
             icon={Rocket}
@@ -103,6 +122,28 @@ export default function AgyPluginSettings() {
             disabled={usingApiConnection}
             onChange={(enabled) => setPreference('agyFast', enabled)}
           >
+            <div className="mt-2 space-y-2 pl-7">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" variant="outline" size="sm" disabled={fastBusy} onClick={() => void fast.checkUpdate()}>
+                  {t(fast.checking ? 'fastChecking' : 'fastCheckUpdate')}
+                </Button>
+                <Button type="button" size="sm" disabled={fastBusy} onClick={() => void fast.runUpdate(false)}>
+                  {t(fast.updating ? 'fastUpdating' : fast.status.update_available ? 'fastUpdate' : 'fastSync')}
+                </Button>
+                {fast.status.repo_url && (
+                  <a
+                    href={fast.status.repo_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    GitHub <ExternalLink aria-hidden="true" className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+              {fast.message && <p role="status" className="text-xs text-emerald-600 dark:text-emerald-400">{fast.message}</p>}
+              {fastError && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{fastError}</p>}
+            </div>
             <details className="group mt-2 pl-7">
               <PluginDetailsSummary>{t('fastSettings')}</PluginDetailsSummary>
               <div className="mt-3 space-y-3 rounded-md border border-border bg-background p-3">
@@ -122,26 +163,6 @@ export default function AgyPluginSettings() {
                     ))}
                   </ul>
                 )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" disabled={fastBusy} onClick={() => void fast.checkUpdate()}>
-                    {t(fast.checking ? 'fastChecking' : 'fastCheckUpdate')}
-                  </Button>
-                  <Button type="button" size="sm" disabled={fastBusy} onClick={() => void fast.runUpdate(false)}>
-                    {t(fast.updating ? 'fastUpdating' : fast.status.update_available ? 'fastUpdate' : 'fastSync')}
-                  </Button>
-                  {fast.status.repo_url && (
-                    <a
-                      href={fast.status.repo_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-                    >
-                      GitHub <ExternalLink aria-hidden="true" className="h-3 w-3" />
-                    </a>
-                  )}
-                </div>
-                {fast.message && <p role="status" className="text-xs text-emerald-600 dark:text-emerald-400">{fast.message}</p>}
-                {fastError && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{fastError}</p>}
               </div>
             </details>
           </AgyPluginRow>

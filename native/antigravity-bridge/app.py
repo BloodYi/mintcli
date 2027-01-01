@@ -35,11 +35,10 @@ from pydantic import BaseModel, StrictBool
 from acp_client import probe_agy_acp_info, stream_agy_acp
 from claude_agy import resolve_active_claude_output_style, stream_claude_agy
 from update_common import UpdateError
-from transam_engine import (
-    build_transam_turn_prompt,
-    has_transam_history_tags,
-    is_continue_prompt,
-    resolve_transam_tier,
+from armor_engine import (
+    check_armor_update,
+    get_armor_status,
+    update_armor_plugin,
 )
 from agy_fast_engine import (
     bind_agy_fast_session_snapshot,
@@ -492,6 +491,22 @@ class AgyFastUpdateRequest(BaseModel):
     only_if_auto_enabled: StrictBool = False
 
 
+@app.get("/api/armor/status")
+async def api_armor_status() -> dict:
+    return await asyncio.to_thread(get_armor_status)
+
+
+@app.post("/api/armor/check-update")
+async def api_armor_check_update() -> dict:
+    return await asyncio.to_thread(check_armor_update)
+
+
+@app.post("/api/armor/update")
+async def api_armor_update(req: AgyFastUpdateRequest | None = None) -> dict:
+    force = bool(req.force) if req else False
+    return await asyncio.to_thread(update_armor_plugin, force=force)
+
+
 @app.get("/api/agy-fast/status")
 async def api_agy_fast_status() -> dict:
     return await asyncio.to_thread(get_agy_fast_status)
@@ -528,8 +543,6 @@ async def inspect_selected_route(req: InspectRouteRequest) -> dict:
             agy_fast_probe_meta = {"enabled": False, "error": "not_installed"}
 
     def _StampProbeFlags(target: dict[str, Any], effective_model: str | None) -> None:
-        if req.use_transam:
-            target["transam"] = {"enabled": True, "tier": resolve_transam_tier(effective_model, None)}
         if agy_fast_probe_meta is not None:
             target["agy_fast"] = dict(agy_fast_probe_meta)
 
@@ -802,11 +815,7 @@ async def chat(req: chat_request.ChatRequest):
         try:
             effective_prompt = prompt
             last_user_text = outbound_req.messages[-1].content if outbound_req.messages else prompt
-            transam_continue = (
-                is_continue_prompt(last_user_text) and has_transam_history_tags(saved)
-                if req.use_transam
-                else False
-            )
+            transam_continue = False
             transam_meta: dict[str, Any] | None = None
             agy_fast_cfg: dict[str, Any] | None = None
             agy_fast_meta: dict[str, Any] | None = None
@@ -827,12 +836,12 @@ async def chat(req: chat_request.ChatRequest):
                 if (not req.use_claude_agy or (requested_model and requested_model != "default"))
                 else await turn_setup.default_claude_agy_model()
             )
-            # ACP and Claude->agy inject Armor & TRANS-AM per-request via system_append;
-            # only sync 00-armor.md / 01-transam.md on disk for non-ACP CLI fallback (api_connection).
+            # Sync L2 Hooks for all Armor turns; only write 00-armor.md on disk for non-ACP CLI fallback (api_connection).
             armor_home_lease = turn_rules.sync_armor_rules_concurrency_safe(
-                bool(req.use_armor and req.api_connection),
+                bool(req.use_armor),
                 target_cwd=effective_cwd,
                 agy_home=effective_home,
+                sync_rule_file=bool(req.api_connection),
             )
             transam_home_lease = turn_rules.sync_transam_rules_concurrency_safe(
                 bool(req.use_transam and req.api_connection),
@@ -885,21 +894,6 @@ async def chat(req: chat_request.ChatRequest):
                         if req.thinking and acp_prompt:
                             acp_prompt = f"{chat_prompts.THINKING_PROMPT_PREFIX}\n\n{acp_prompt}"
                         fallback_prompt = None
-                    if req.use_transam:
-                        acp_prompt, transam_meta = build_transam_turn_prompt(
-                            acp_prompt,
-                            model=model,
-                            model_label=req.model_label,
-                            is_continue=transam_continue,
-                        )
-                        if fallback_prompt:
-                            fallback_prompt, _ = build_transam_turn_prompt(
-                                fallback_prompt,
-                                model=model,
-                                model_label=req.model_label,
-                                is_continue=transam_continue,
-                                dice=transam_meta["dice"],
-                            )
                     lease = updater.acquire_turn() if updater else None
 
                     active_output_style = resolve_active_claude_output_style(run_env, target_cwd)
@@ -998,14 +992,6 @@ async def chat(req: chat_request.ChatRequest):
                     soften_history=req.use_armor,
                     sanitize_transam=req.use_transam,
                 )
-                if req.use_transam:
-                    claude_prompt, transam_meta = build_transam_turn_prompt(
-                        claude_prompt,
-                        model=model,
-                        model_label=req.model_label,
-                        is_continue=transam_continue,
-                    )
-                    route["transam"] = dict(transam_meta)
                 claude_system_append = await turn_setup.compose_system_append_async(
                     chat_prompts.claude_agy_system_append(req.system),
                     use_armor=req.use_armor,
@@ -1096,21 +1082,6 @@ async def chat(req: chat_request.ChatRequest):
                 if replay_native
                 else effective_prompt
             )
-            if req.use_transam:
-                primary_prompt, transam_meta = build_transam_turn_prompt(
-                    primary_prompt,
-                    model=req.model,
-                    model_label=req.model_label,
-                    is_continue=transam_continue,
-                )
-                if fallback_prompt:
-                    fallback_prompt, _ = build_transam_turn_prompt(
-                        fallback_prompt,
-                        model=req.model,
-                        model_label=req.model_label,
-                        is_continue=transam_continue,
-                        dice=transam_meta["dice"],
-                    )
             acp_include_snapshot = (
                 (not native_id_for_turn and not continue_last)
                 or bool(fallback_prompt)

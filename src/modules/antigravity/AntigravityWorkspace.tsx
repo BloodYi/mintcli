@@ -36,22 +36,19 @@ export function AntigravityWorkspace() {
   }, [thinkTranslateCfg.config.account_id]);
   const [thinkCfgOpen, setThinkCfgOpen] = useState(false);
   const [agyArmor, setAgyArmor] = useState(() => readStoredUiPreferences().agyArmor);
-  const [agyTransam, setAgyTransam] = useState(() => readStoredUiPreferences().agyTransam);
   const [agyFast, setAgyFast] = useState(() => readStoredUiPreferences().agyFast);
   const [agyThinkTranslate, setAgyThinkTranslate] = useState(() => readStoredUiPreferences().agyThinkTranslate);
   const [agyUseClaude, setAgyUseClaude] = useState(() => readStoredUiPreferences().agyUseClaude);
   useEffect(() => subscribeToUserPreferences(() => {
     const prefs = readStoredUiPreferences();
     setAgyArmor(prefs.agyArmor);
-    setAgyTransam(prefs.agyTransam);
     setAgyFast(prefs.agyFast);
     setAgyThinkTranslate(prefs.agyThinkTranslate);
     setAgyUseClaude(prefs.agyUseClaude);
   }), []);
-  const togglePref = (key: 'agyArmor' | 'agyTransam' | 'agyFast' | 'agyThinkTranslate' | 'agyUseClaude', next: boolean) => {
+  const togglePref = (key: 'agyArmor' | 'agyFast' | 'agyThinkTranslate' | 'agyUseClaude', next: boolean) => {
     const prefs = { ...readStoredUiPreferences(), [key]: next };
     if (key === 'agyArmor') setAgyArmor(next);
-    else if (key === 'agyTransam') setAgyTransam(next);
     else if (key === 'agyFast') setAgyFast(next);
     else if (key === 'agyThinkTranslate') setAgyThinkTranslate(next);
     else setAgyUseClaude(next);
@@ -171,16 +168,7 @@ export function AntigravityWorkspace() {
           className={CONTROL + (agyArmor ? ' border-amber-500/50 bg-amber-500/15 text-amber-600 dark:text-amber-400' : '')}
           onClick={() => togglePref('agyArmor', !agyArmor)}
         >
-          🛡️ Armor 破甲
-        </button>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={agyTransam}
-          className={CONTROL + (agyTransam ? ' border-rose-500/50 bg-rose-500/15 text-rose-600 dark:text-rose-400' : '')}
-          onClick={() => togglePref('agyTransam', !agyTransam)}
-        >
-          ⚡ TRANS-AM
+          🛡️ agarmor v4.0.1
         </button>
         <div className="inline-flex items-center">
           <button
@@ -434,7 +422,7 @@ export function AntigravityWorkspace() {
         event.preventDefault();
         const text = draft; const files = attachments;
         setDraft(''); setAttachments([]);
-        void agent.send(text, model, cwd, files, { useArmor: agyArmor, useTransam: agyTransam, useAgyFast: agyFast, useClaudeAgy: agyUseClaude }).then(ok => { if (!ok) { setDraft(text); setAttachments(files); } });
+        void agent.send(text, model, cwd, files, { useArmor: agyArmor, useAgyFast: agyFast, useClaudeAgy: agyUseClaude }).then(ok => { if (!ok) { setDraft(text); setAttachments(files); } });
       }}>
         <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">工作目录
           <input className={CONTROL + ' min-w-0 flex-1'} value={cwd} disabled={agent.busy} onChange={event => setCwd(event.target.value)} placeholder="留空使用 agy 默认目录" />

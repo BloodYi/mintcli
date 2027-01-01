@@ -780,9 +780,8 @@
     "installedTitle": "Installed plugins",
     "agy": {
       "title": "AGY plugins",
-      "armor": "Antigravity Armor",
-      "armorDescription": "Configure Armor for Antigravity chat.",
-      "transamDescription": "Enable the TRANS-AM narrative engine for Antigravity chat.",
+      "armor": "Antigravity Jailbreak (agarmor)",
+      "armorDescription": "Enable Minglink/Antigravity-jailbreak (agarmor v4.0.1) for Antigravity chat.",
       "fastDescription": "Load the agy-fast MCP tools and startup snapshot.",
       "nativeAccountRequired": "Requires a native Antigravity account with this connection.",
       "fastSettings": "Updates and settings",

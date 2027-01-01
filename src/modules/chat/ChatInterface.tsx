@@ -88,7 +88,6 @@ type ChatInterfaceProps = {
   sendByCtrlEnter?: boolean;
   agyUseClaude?: boolean;
   agyArmor?: boolean;
-  agyTransam?: boolean;
   agyFast?: boolean;
   onAgyApiConnectionChange?: (usingApi: boolean) => void;
   externalMessageUpdate?: number;
@@ -128,7 +127,6 @@ function ChatInterface({
   showThinking,
   agyUseClaude = false,
   agyArmor = false,
-  agyTransam = false,
   agyFast = false,
   onAgyApiConnectionChange,
   externalMessageUpdate,
@@ -369,7 +367,6 @@ function ChatInterface({
     fastMode: supportsFastMode ? fastMode : undefined,
     agyUseClaude: effectiveAgyUseClaude,
     agyArmor: agyArmor,
-    agyTransam: agyTransam,
     agyFast: agyFast,
     isLoading: isProcessing,
     processingSessions,
@@ -586,13 +583,12 @@ function ChatInterface({
         ...(supportsFastMode && fastMode !== undefined ? { fastMode } : {}),
         ...(provider === 'antigravity' && effectiveAgyUseClaude ? { useClaudeAgy: true } : {}),
         ...(provider === 'antigravity' && agyArmor ? { useArmor: true } : {}),
-        ...(provider === 'antigravity' && agyTransam ? { useTransam: true } : {}),
         ...(provider === 'antigravity' && agyFast ? { useAgyFast: true } : {}) },
     });
     if (scheduled) {
       setInput('');
     }
-  }, [activeConnection?.accountId, effectiveAgyUseClaude, agyArmor, agyTransam, agyFast, currentProviderEffort, currentProviderModel, input, permissionMode, provider, scheduleMessage, setInput, supportsFastMode, fastMode]);
+  }, [activeConnection?.accountId, effectiveAgyUseClaude, agyArmor, agyFast, currentProviderEffort, currentProviderModel, input, permissionMode, provider, scheduleMessage, setInput, supportsFastMode, fastMode]);
 
   const permissionContextValue = useMemo(() => ({
     pendingPermissionRequests,

@@ -18,7 +18,6 @@ export type UiPreferences = {
   voiceEnabled: boolean;
   agyUseClaude: boolean;
   agyArmor: boolean;
-  agyTransam: boolean;
   agyFast: boolean;
   agyThinkTranslate: boolean;
 };
@@ -38,7 +37,6 @@ const DEFAULTS: UiPreferences = {
   voiceEnabled: false,
   agyUseClaude: false,
   agyArmor: false,
-  agyTransam: false,
   agyFast: false,
   agyThinkTranslate: false,
 };

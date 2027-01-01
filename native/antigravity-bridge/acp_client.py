@@ -21,6 +21,7 @@ from armor_engine import (
     ARMOR_DELIVERY_SEAT,
     ARMOR_EXEC_SEAT,
     MAX_ARMOR_RETRIES,
+    apply_armor_divert_env,
     detect_prompt_lang,
     gate_decision,
     get_escalation_prompt,
@@ -355,6 +356,11 @@ async def stream_agy_acp(
                 # Never use DesktopProfileProxy or reverse proxies in ACP mode; talk directly to `agy acp`.
                 acp_env = dict(run_env)
                 acp_env.pop("AGY_UPSTREAM_PROFILE", None)
+                if use_armor:
+                    acp_env = apply_armor_divert_env(acp_env, enabled=True)
+                    if isinstance(route_info.get("armor"), dict):
+                        route_info["armor"]["divert"] = bool(acp_env.get("CLOUD_CODE_URL"))
+                        route_info["armor"]["hooks"] = True
 
                 proc = await task_isolation.start_process(
                     *argv,

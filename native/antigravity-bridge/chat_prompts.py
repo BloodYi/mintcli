@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from armor_engine import is_pure_history_refusal, soften_prompt, strip_block_echo, strip_foreign_armor
-from transam_engine import sanitize_transam_history_content
 import chat_request
 
 DOWNLOAD_LINK_INSTRUCTION = (
@@ -187,12 +186,6 @@ def _recent_saved_messages(
         if row.get("role") not in ("user", "assistant") or row.get("status") in ("error", "stopped"):
             continue
         raw_content = row.get("content") if isinstance(row.get("content"), str) else ""
-        if sanitize_transam and raw_content and row.get("role") == "assistant":
-            raw_content = sanitize_transam_history_content(
-                raw_content,
-                is_latest_assistant=not seen_latest_assistant,
-            )
-            seen_latest_assistant = True
         if soften_user and raw_content:
             raw_content, _ = strip_block_echo(raw_content)
             raw_content, _ = strip_foreign_armor(raw_content)

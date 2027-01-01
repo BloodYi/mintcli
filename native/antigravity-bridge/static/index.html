@@ -1168,7 +1168,6 @@
         <button id="route-inspect-btn" title="查看回复记录或检测当前选择的模型" aria-label="模型返回信息">🔍 <span>验真</span></button>
         <button id="claude-agy-toggle" type="button" role="switch" aria-checked="false" title="Claude → agy：已关闭（点击开启 Claude Code 工具执行 + agy 模型）" aria-label="Claude → agy 开关">🧩 <span>Claude→agy</span></button>
         <button id="armor-toggle" type="button" role="switch" aria-checked="false" title="Armor 破甲：已关闭（点击开启六层破甲增强）" aria-label="Armor 破甲开关">🛡️</button>
-        <button id="transam-toggle" type="button" role="switch" aria-checked="false" title="TRANS-AM 叙事引擎：已关闭（点击开启 4A/4H/4N 自适应预设）" aria-label="TRANS-AM 开关">⚡</button>
         <button id="agy-fast-toggle" type="button" role="switch" aria-checked="false" title="agy-fast 加速插件：已关闭（点击开启 MCP 批量工具与启动快照）" aria-label="agy-fast 开关">🚀</button>
         <button id="think-translate-toggle" type="button" role="switch" aria-checked="false" title="思考自动翻译：已关闭（点击开启自动翻译思考内容）" aria-label="思考翻译开关">🌐</button>
         <button id="thinking-toggle" title="思维链开关：显示/隐藏思考过程" aria-label="思维链开关">💭</button>
@@ -2270,7 +2269,7 @@
           body: JSON.stringify({
             model: selected,
             use_armor: (document.body.getAttribute("data-armor") || "off") === "on",
-            use_transam: (document.body.getAttribute("data-transam") || "off") === "on",
+            use_transam: false,
             use_agy_fast: (document.body.getAttribute("data-agy-fast") || "off") === "on",
             use_claude_agy: (document.body.getAttribute("data-claude-agy") || "off") === "on",
           }),
@@ -3652,7 +3651,7 @@
             user_id: userId,
             thinking: isThinkingOn,
             use_armor: isArmorOn,
-            use_transam: isTransamOn,
+            use_transam: false,
             use_agy_fast: isAgyFastOn,
             use_claude_agy: isClaudeAgyOn,
             turn_id: turn.id,

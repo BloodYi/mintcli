@@ -2,7 +2,7 @@ import { sessionsDb } from '@/modules/database/index.js';
 import type { AnyRecord } from '@/shared/types.js';
 
 /** How a turn runs, next to the model, effort and Fast choice, which have session columns of their own. */
-const ENGINE_SETTINGS = ['connectionId', 'useClaudeAgy', 'useArmor', 'useTransam', 'useAgyFast'];
+const ENGINE_SETTINGS = ['connectionId', 'useClaudeAgy', 'useArmor', 'useAgyFast'];
 
 /** What a turn may do without asking. */
 const PERMISSION_SETTINGS = ['permissionMode', 'toolsSettings', 'skipPermissions'];

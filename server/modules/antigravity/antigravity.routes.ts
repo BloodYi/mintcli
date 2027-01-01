@@ -96,6 +96,7 @@ async function forward(req: Request, res: Response, next: NextFunction) {
 }
 
 for (const route of ['/accounts', '/acp-info', '/inspect-route', '/models', '/quota',
+  '/armor/status',
   '/agy-fast/status',
   '/conversations', '/conversations/search', '/conversations/:id/messages',
   '/turns/:id', '/turns/:id/events', '/download', '/fs']) {
@@ -103,6 +104,7 @@ for (const route of ['/accounts', '/acp-info', '/inspect-route', '/models', '/qu
 }
 router.head('/download', forward);
 for (const route of ['/accounts/add', '/accounts/switch', '/accounts/:id/verification', '/inspect-route', '/chat',
+  '/armor/check-update', '/armor/update',
   '/agy-fast/check-update', '/agy-fast/update', '/agy-fast/config',
   '/turns/:id/stop', '/turns/:id/messages',
   '/conversations/:id/activate', '/conversations/:id/messages', '/conversations/:id/recall']) {

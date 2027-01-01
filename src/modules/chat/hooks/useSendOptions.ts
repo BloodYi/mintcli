@@ -32,7 +32,6 @@ type UseSendOptionsArgs = {
   fastMode?: boolean;
   agyUseClaude?: boolean;
   agyArmor?: boolean;
-  agyTransam?: boolean;
   agyFast?: boolean;
   permissionMode: PermissionMode | string;
   resolvePermissionModeForProvider: (provider: LLMProvider, requestedMode: PermissionMode | string) => PermissionMode;
@@ -48,7 +47,6 @@ export function useSendOptions({
   fastMode,
   agyUseClaude,
   agyArmor,
-  agyTransam,
   agyFast,
   permissionMode,
   resolvePermissionModeForProvider,
@@ -76,7 +74,6 @@ export function useSendOptions({
       ...(provider === 'codex' && fastMode !== undefined ? { fastMode } : {}),
       ...(provider === 'antigravity' && agyUseClaude ? { useClaudeAgy: true } : {}),
       ...(provider === 'antigravity' && agyArmor ? { useArmor: true } : {}),
-      ...(provider === 'antigravity' && agyTransam ? { useTransam: true } : {}),
       ...(provider === 'antigravity' && agyFast ? { useAgyFast: true } : {}),
       permissionMode: resolvePermissionModeForProvider(provider, permissionMode),
       toolsSettings,
@@ -86,7 +83,6 @@ export function useSendOptions({
   }, [
     agyArmor,
     agyFast,
-    agyTransam,
     agyUseClaude,
     connectionId,
     fastMode,

@@ -63,7 +63,6 @@ type UseChatComposerStateArgs = {
   fastMode?: boolean;
   agyUseClaude?: boolean;
   agyArmor?: boolean;
-  agyTransam?: boolean;
   agyFast?: boolean;
   isLoading: boolean;
   processingSessions?: SessionActivityMap;
@@ -111,7 +110,6 @@ export function useChatComposerState({
   fastMode,
   agyUseClaude,
   agyArmor,
-  agyTransam,
   agyFast,
   isLoading,
   processingSessions,
@@ -323,7 +321,6 @@ export function useChatComposerState({
     fastMode,
     agyUseClaude,
     agyArmor,
-    agyTransam,
     agyFast,
     permissionMode,
     resolvePermissionModeForProvider,

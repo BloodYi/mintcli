@@ -11,7 +11,6 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from transam_engine import build_transam_turn_prompt
 from agy_fast_engine import bind_agy_fast_session_snapshot, has_agy_fast_session_snapshot
 import account_store
 import agy_stream
@@ -129,12 +128,6 @@ async def openai_chat(req: chat_request.ChatRequest) -> Response:
         model=req.model,
         model_label=req.model_label,
     )
-    if req.use_transam:
-        prompt, _ = build_transam_turn_prompt(
-            prompt,
-            model=req.model,
-            model_label=req.model_label,
-        )
 
     agy_fast_cfg: dict[str, Any] | None = None
     agy_fast_meta: dict[str, Any] | None = None

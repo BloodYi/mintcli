@@ -717,9 +717,8 @@
     "installedTitle": "已安裝外掛",
     "agy": {
       "title": "AGY 外掛",
-      "armor": "Armor 破甲",
-      "armorDescription": "設定 Antigravity 聊天的 Armor 功能。",
-      "transamDescription": "為 Antigravity 聊天啟用 TRANS-AM 敘事引擎。",
+      "armor": "Antigravity Jailbreak (agarmor)",
+      "armorDescription": "為 Antigravity 聊天啟用 Minglink/Antigravity-jailbreak（agarmor v4.0.1）。",
       "fastDescription": "載入 agy-fast MCP 工具和啟動快照。",
       "nativeAccountRequired": "目前為第三方 API 連線，此功能需要原生 Antigravity 帳號。",
       "fastSettings": "更新與設定",

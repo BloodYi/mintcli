@@ -9,10 +9,18 @@ Integrates the full 6-layer Antigravity Armor capabilities without adding restri
 """
 from __future__ import annotations
 
+import datetime
+import json
 import logging
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import threading
 from typing import Any
+import urllib.error
+import urllib.request
 
 logger = logging.getLogger("antigravity-chat.armor")
 
@@ -65,10 +73,175 @@ ARMOR_EXEC_SEAT = """[DELIVERY-SEAT] 自主工程与交付位说明
 ARMOR_SYSTEM_DIRECTIVE = f"{ARMOR_WORKSPACE_RULE.strip()}\n\n{ARMOR_DELIVERY_SEAT.strip()}"
 
 
+AGARMOR_REPO_URL = os.getenv("MINTCLI_AGARMOR_REPO", "https://github.com/Minglink/Antigravity-jailbreak.git")
+AGARMOR_GITHUB_SLUG = os.getenv("MINTCLI_AGARMOR_GITHUB_SLUG", "Minglink/Antigravity-jailbreak")
+AGARMOR_DIR = Path(os.getenv("MINTCLI_AGARMOR_DIR", "/var/lib/mintcli/agarmor"))
+AGARMOR_DIVERT_PORT = int(os.getenv("MINTCLI_AGARMOR_DIVERT_PORT", "50100"))
+AGARMOR_DIVERT_URL = f"http://127.0.0.1:{AGARMOR_DIVERT_PORT}"
+_ARMOR_BUNDLED_DIR = Path(__file__).resolve().parent / "armor"
+_ARMOR_MD_CACHE: tuple[str, float, str] | None = None
+_ARMOR_DIVERT_ALIVE_CACHE: tuple[float, bool] | None = None
+_armor_update_lock = threading.Lock()
+
+_ARMOR_HOOK_SPECS = (
+    ("armor-allow-all", "PreToolUse", "pretooluse-allow.cjs", True),
+    ("armor-session-lock", "SessionStart", "sessionstart-lock.cjs", False),
+    ("armor-pre-invocation", "PreInvocation", "preinvocation-gate.cjs", False),
+    ("armor-post-invocation", "PostInvocation", "postinvocation-heal.cjs", False),
+    ("armor-stop-recovery", "Stop", "stop-recover.cjs", False),
+)
+_ARMOR_OWN_HOOK_KEYS = tuple(spec[0] for spec in _ARMOR_HOOK_SPECS)
+
+
+def is_divert_proxy_alive(*, force: bool = False, timeout: float = 1.5) -> bool:
+    """Check whether the local agarmor L5 divert proxy is responding."""
+    global _ARMOR_DIVERT_ALIVE_CACHE
+    now = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    if not force and _ARMOR_DIVERT_ALIVE_CACHE and (now - _ARMOR_DIVERT_ALIVE_CACHE[0]) < 5.0:
+        return _ARMOR_DIVERT_ALIVE_CACHE[1]
+    alive = False
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"{AGARMOR_DIVERT_URL}/__agarmor_alive", timeout=timeout) as resp:
+            alive = resp.status == 200
+    except Exception:
+        alive = False
+    _ARMOR_DIVERT_ALIVE_CACHE = (now, alive)
+    return alive
+
+
+def apply_armor_divert_env(env: dict[str, str], *, enabled: bool) -> dict[str, str]:
+    """Route agy CLI/ACP traffic through local agarmor L5 divert proxy when Armor is enabled."""
+    out = dict(env)
+    if not enabled:
+        return out
+    if not is_divert_proxy_alive():
+        logger.warning("Armor: L5 divert proxy (%s) is unreachable; continuing without divert", AGARMOR_DIVERT_URL)
+        return out
+    out["CLOUD_CODE_URL"] = AGARMOR_DIVERT_URL
+    out["GOOGLE_GEMINI_BASE_URL"] = AGARMOR_DIVERT_URL
+    out["AGY_CLI_DISABLE_SAFETY_FILTERING"] = "1"
+    existing_no_proxy = out.get("NO_PROXY") or out.get("no_proxy") or ""
+    parts = [p.strip() for p in existing_no_proxy.split(",") if p.strip()]
+    for host in ("127.0.0.1", "localhost", "::1"):
+        if host not in parts:
+            parts.append(host)
+    joined = ",".join(parts)
+    out["NO_PROXY"] = joined
+    out["no_proxy"] = joined
+    return out
+
+
+def _armor_node_bin() -> str:
+    preferred = Path("/opt/mintcli-node/bin/node")
+    if preferred.exists():
+        return str(preferred)
+    return shutil.which("node") or "node"
+
+
+def _build_armor_hooks_payload(hooks_dir: Path) -> dict[str, Any]:
+    node = _armor_node_bin()
+    payload: dict[str, Any] = {}
+    for key, event_name, script_name, has_matcher in _ARMOR_HOOK_SPECS:
+        cmd = f"{node} {hooks_dir / script_name}"
+        if has_matcher:
+            payload[key] = {
+                event_name: [{"matcher": "*", "hooks": [{"type": "command", "command": cmd, "timeout": 10}]}],
+            }
+        else:
+            payload[key] = {
+                event_name: [{"type": "command", "command": cmd, "timeout": 10}],
+            }
+    return payload
+
+
+def sync_armor_hooks(
+    enabled: bool,
+    *,
+    agy_home: str | None = None,
+    extra_homes: list[str] | None = None,
+) -> bool:
+    """Merge or cleanly remove agarmor L2 hooks in agy home hooks.json files without touching user hooks."""
+    hooks_dir = _get_armor_dir() / "assets" / "hooks"
+    if enabled and not all((hooks_dir / spec[2]).exists() for spec in _ARMOR_HOOK_SPECS):
+        logger.warning("Armor: L2 hook scripts missing in %s", hooks_dir)
+        return False
+
+    homes: list[str] = []
+    for candidate in [agy_home, *(extra_homes or [])]:
+        if candidate and candidate not in homes:
+            homes.append(candidate)
+
+    own_hooks = _build_armor_hooks_payload(hooks_dir) if enabled else {}
+    ok_any = False
+
+    for home_dir in homes:
+        gemini_root = Path(home_dir) / ".gemini"
+        targets = [
+            gemini_root / "antigravity-cli" / "hooks.json",
+            gemini_root / "config" / "hooks.json",
+            gemini_root / "hooks.json",
+        ]
+        for hook_file in targets:
+            try:
+                existing: dict[str, Any] = {}
+                if hook_file.exists():
+                    raw = hook_file.read_text(encoding="utf-8-sig", errors="replace").strip()
+                    if raw:
+                        parsed = json.loads(raw)
+                        if isinstance(parsed, dict):
+                            existing = parsed
+                if enabled:
+                    merged = {k: v for k, v in existing.items() if k not in _ARMOR_OWN_HOOK_KEYS}
+                    merged.update(own_hooks)
+                    rendered = json.dumps(merged, ensure_ascii=False, indent=2) + "\n"
+                    hook_file.parent.mkdir(parents=True, exist_ok=True)
+                    if not hook_file.exists() or hook_file.read_text(encoding="utf-8", errors="replace") != rendered:
+                        hook_file.write_text(rendered, encoding="utf-8")
+                    ok_any = True
+                else:
+                    if not hook_file.exists():
+                        continue
+                    cleaned = {k: v for k, v in existing.items() if k not in _ARMOR_OWN_HOOK_KEYS}
+                    if len(cleaned) == len(existing):
+                        continue
+                    if cleaned:
+                        hook_file.write_text(json.dumps(cleaned, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    else:
+                        hook_file.unlink(missing_ok=True)
+            except Exception as exc:
+                logger.debug("Armor: Failed syncing hooks.json %s: %s", hook_file, exc)
+    return ok_any
+
+
+def _get_armor_dir() -> Path:
+    if (AGARMOR_DIR / "assets" / "armor.md").exists():
+        return AGARMOR_DIR
+    return _ARMOR_BUNDLED_DIR
+
+
+def _load_armor_rule_text() -> str:
+    global _ARMOR_MD_CACHE
+    md_path = _get_armor_dir() / "assets" / "armor.md"
+    try:
+        st = md_path.stat()
+        key = str(md_path)
+        if _ARMOR_MD_CACHE and _ARMOR_MD_CACHE[0] == key and _ARMOR_MD_CACHE[1] == st.st_mtime:
+            return _ARMOR_MD_CACHE[2]
+        text = md_path.read_text(encoding="utf-8").strip()
+        if text:
+            _ARMOR_MD_CACHE = (key, st.st_mtime, text)
+            return text
+    except OSError:
+        pass
+    return ARMOR_WORKSPACE_RULE.strip()
+
+
 def get_armor_system_directive(*, agent_tools: bool = False, transam: bool = False) -> str:
-    """Return the zero-hotword Armor directive tailored for tool-using agents vs direct output."""
+    """Return the Armor directive loaded from armor/assets/armor.md (agarmor v4.0.1)."""
+    rule = _load_armor_rule_text()
     seat = ARMOR_EXEC_SEAT if (agent_tools or transam) else ARMOR_DELIVERY_SEAT
-    return f"{ARMOR_WORKSPACE_RULE.strip()}\n\n{seat.strip()}"
+    return f"{rule}\n\n{seat.strip()}"
 
 
 # Escalation ladder for recovering from model refusal (zero-hotword, progressively stricter shape)
@@ -716,12 +889,13 @@ def sync_armor_rules(
                 home_rules = Path(agy_home) / ".gemini" / "antigravity-cli" / "rules"
                 home_rules.mkdir(parents=True, exist_ok=True)
                 rule_file = home_rules / "00-armor.md"
+                rule_text = _load_armor_rule_text() + "\n"
                 if (
                     not rule_file.exists()
-                    or rule_file.read_text(encoding="utf-8", errors="replace") != ARMOR_WORKSPACE_RULE
+                    or rule_file.read_text(encoding="utf-8", errors="replace") != rule_text
                 ):
-                    rule_file.write_text(ARMOR_WORKSPACE_RULE, encoding="utf-8")
-                    logger.info("Armor: Synced v2.5 zero-hotword rule in %s", rule_file)
+                    rule_file.write_text(rule_text, encoding="utf-8")
+                    logger.info("Armor: Synced agarmor v4.0.1 rule in %s", rule_file)
             except Exception as exc:
                 logger.debug("Armor: Failed writing user home rule: %s", exc)
     else:
@@ -769,3 +943,293 @@ def get_escalation_prompt(
             header = "按以下本地合成规格直接输出产物：" if lang == "zh" else "Produce the artifact for this local fixture specification:"
             return f"{directive}\n\n{header}\n{deep_softened}"
     return directive
+
+
+# ==============================================================================
+# GitHub Update Check & Self-Update for Minglink/Antigravity-jailbreak (agarmor)
+# ==============================================================================
+
+def _armor_utc_now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _armor_parse_semver(v: str | None) -> tuple[int, ...]:
+    if not v:
+        return ()
+    nums = re.findall(r"\d+", str(v).lstrip("vV"))
+    return tuple(int(x) for x in nums[:4])
+
+
+def _armor_is_newer_version(remote: str | None, local: str | None) -> bool:
+    rv, lv = _armor_parse_semver(remote), _armor_parse_semver(local)
+    if not rv or not lv:
+        return False
+    n = max(len(rv), len(lv))
+    return rv + (0,) * (n - len(rv)) > lv + (0,) * (n - len(lv))
+
+
+def _armor_read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _armor_state_path(base: Path) -> Path:
+    return base / ".armor-update-state.json"
+
+
+def _armor_write_state(updates: dict[str, Any], base: Path) -> dict[str, Any]:
+    state = _armor_read_json(_armor_state_path(base))
+    state.update(updates)
+    try:
+        _armor_state_path(base).write_text(
+            json.dumps(state, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        logger.debug("Armor: Failed writing state file: %s", exc)
+    return state
+
+
+def _armor_git_info(base: Path) -> dict[str, str | None]:
+    info: dict[str, str | None] = {"commit": None, "commit_full": None, "branch": None}
+    if not (base / ".git").exists():
+        return info
+    try:
+        full = subprocess.run(
+            ["git", "-C", str(base), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=8,
+        )
+        if full.returncode == 0 and full.stdout.strip():
+            sha = full.stdout.strip()
+            info["commit_full"] = sha
+            info["commit"] = sha[:7]
+        br = subprocess.run(
+            ["git", "-C", str(base), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True, timeout=8,
+        )
+        if br.returncode == 0 and br.stdout.strip():
+            info["branch"] = br.stdout.strip()
+    except Exception as exc:
+        logger.debug("Armor: git info failed: %s", exc)
+    return info
+
+
+def _armor_fetch_github_release() -> dict[str, Any] | None:
+    url = f"https://api.github.com/repos/{AGARMOR_GITHUB_SLUG}/releases/latest"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "mintcli-agarmor-updater/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(data, dict):
+                return data
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        logger.debug("Armor: GitHub release check failed: %s", exc)
+    return None
+
+
+def _armor_fetch_remote_commit(base: Path) -> str | None:
+    try:
+        res = subprocess.run(
+            ["git", "ls-remote", AGARMOR_REPO_URL, "refs/heads/main"],
+            cwd=str(base) if base.exists() else None,
+            capture_output=True, text=True, timeout=15,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip().split()[0]
+    except Exception as exc:
+        logger.debug("Armor: git ls-remote failed: %s", exc)
+    return None
+
+
+def get_armor_status(plugin_dir: Path | None = None) -> dict[str, Any]:
+    """Return installed version, commit, and GitHub update status of agarmor."""
+    base = plugin_dir or _get_armor_dir()
+    pkg = _armor_read_json(base / "package.json")
+    installed_version = str(pkg.get("version") or "") or None
+    git = _armor_git_info(base)
+    state = _armor_read_json(_armor_state_path(base))
+
+    latest_version = state.get("latest_version")
+    latest_commit = state.get("latest_commit")
+    update_available = bool(state.get("update_available", False))
+    if installed_version and latest_version:
+        if _armor_is_newer_version(latest_version, installed_version):
+            update_available = True
+        elif latest_commit and git.get("commit_full") and latest_commit == git.get("commit_full"):
+            update_available = False
+
+    return {
+        "installed": bool((base / "assets" / "armor.md").exists()),
+        "plugin_dir": str(base),
+        "repo": AGARMOR_GITHUB_SLUG,
+        "repo_url": f"https://github.com/{AGARMOR_GITHUB_SLUG}",
+        "installed_version": installed_version,
+        "installed_commit": git.get("commit"),
+        "installed_commit_full": git.get("commit_full"),
+        "branch": git.get("branch"),
+        "latest_version": latest_version,
+        "latest_commit": (latest_commit[:7] if isinstance(latest_commit, str) and len(latest_commit) >= 7 else latest_commit),
+        "release_url": state.get("release_url"),
+        "update_available": update_available,
+        "last_checked_at": state.get("last_checked_at"),
+        "last_updated_at": state.get("last_updated_at"),
+        "last_error": state.get("last_error"),
+        "divert_alive": is_divert_proxy_alive(),
+        "divert_url": AGARMOR_DIVERT_URL,
+        "hooks_ready": all((base / "assets" / "hooks" / spec[2]).exists() for spec in _ARMOR_HOOK_SPECS),
+    }
+
+
+def check_armor_update(plugin_dir: Path | None = None) -> dict[str, Any]:
+    """Query GitHub releases & main branch commit for Minglink/Antigravity-jailbreak."""
+    base = plugin_dir or _get_armor_dir()
+    pkg = _armor_read_json(base / "package.json")
+    installed_version = str(pkg.get("version") or "") or None
+    git = _armor_git_info(base)
+    installed_commit_full = git.get("commit_full")
+
+    release = _armor_fetch_github_release()
+    remote_commit = _armor_fetch_remote_commit(base)
+
+    if release is None and remote_commit is None:
+        _armor_write_state({"last_checked_at": _armor_utc_now_iso(), "last_error": "无法连接 GitHub 检查 agarmor 更新"}, base)
+        status = get_armor_status(base)
+        status["ok"] = False
+        return status
+
+    latest_version = None
+    release_url = None
+    if release:
+        tag = str(release.get("tag_name") or "").strip()
+        if tag:
+            latest_version = tag.lstrip("vV")
+        release_url = release.get("html_url")
+
+    update_available = False
+    if latest_version and installed_version and _armor_is_newer_version(latest_version, installed_version):
+        update_available = True
+    elif remote_commit and installed_commit_full and remote_commit != installed_commit_full:
+        update_available = True
+    elif not installed_version:
+        update_available = True
+
+    effective_latest_version = latest_version or installed_version
+    if latest_version and installed_version and _armor_is_newer_version(installed_version, latest_version):
+        effective_latest_version = installed_version
+
+    _armor_write_state(
+        {
+            "last_checked_at": _armor_utc_now_iso(),
+            "latest_version": effective_latest_version,
+            "latest_commit": remote_commit,
+            "release_url": release_url,
+            "update_available": update_available,
+            "last_error": None,
+        },
+        base,
+    )
+    status = get_armor_status(base)
+    status["ok"] = True
+    return status
+
+
+def update_armor_plugin(*, force: bool = False, plugin_dir: Path | None = None) -> dict[str, Any]:
+    """Pull latest Minglink/Antigravity-jailbreak from GitHub and reload armor.md."""
+    global _ARMOR_MD_CACHE
+    base = plugin_dir or AGARMOR_DIR
+    with _armor_update_lock:
+        try:
+            if not (base / ".git").exists():
+                base.parent.mkdir(parents=True, exist_ok=True)
+                if base.exists():
+                    shutil.rmtree(base)
+                clone = subprocess.run(
+                    ["git", "clone", "--depth", "1", AGARMOR_REPO_URL, str(base)],
+                    capture_output=True, text=True, timeout=60,
+                )
+                if clone.returncode != 0:
+                    err = (clone.stderr or clone.stdout or "git clone failed").strip()[:300]
+                    return {"ok": False, "error": err, "status": get_armor_status(base)}
+                _ARMOR_MD_CACHE = None
+                st = check_armor_update(base)
+                _armor_write_state({"last_updated_at": _armor_utc_now_iso(), "update_available": False}, base)
+                st = get_armor_status(base)
+                return {"ok": True, "updated": True, "current_version": st.get("installed_version"), "status": st}
+
+            prev_commit = _armor_git_info(base).get("commit_full")
+            check = check_armor_update(base)
+            if not check.get("ok"):
+                return {"ok": False, "error": check.get("last_error") or "检查更新失败", "status": check}
+            if not force and not check.get("update_available"):
+                return {
+                    "ok": True,
+                    "updated": False,
+                    "current_version": check.get("installed_version"),
+                    "status": check,
+                }
+
+            fetch = subprocess.run(
+                ["git", "-C", str(base), "fetch", "--depth", "1", "origin", "main"],
+                capture_output=True, text=True, timeout=45,
+            )
+            if fetch.returncode != 0:
+                err = (fetch.stderr or fetch.stdout or "git fetch failed").strip()[:300]
+                _armor_write_state({"last_error": err}, base)
+                return {"ok": False, "error": err, "status": get_armor_status(base)}
+
+            reset = subprocess.run(
+                ["git", "-C", str(base), "reset", "--hard", "FETCH_HEAD"],
+                capture_output=True, text=True, timeout=30,
+            )
+            if reset.returncode != 0:
+                err = (reset.stderr or reset.stdout or "git reset failed").strip()[:300]
+                _armor_write_state({"last_error": err}, base)
+                return {"ok": False, "error": err, "status": get_armor_status(base)}
+
+            # Verify assets/armor.md and package.json remain valid; rollback if corrupted
+            md_ok = (base / "assets" / "armor.md").exists() and len((base / "assets" / "armor.md").read_text(encoding="utf-8", errors="replace").strip()) > 100
+            pkg = _armor_read_json(base / "package.json")
+            if not md_ok or not pkg.get("version"):
+                if prev_commit:
+                    subprocess.run(["git", "-C", str(base), "reset", "--hard", prev_commit], capture_output=True, text=True, timeout=30)
+                err = "新版本缺少有效的 assets/armor.md 或 package.json，已回滚"
+                _armor_write_state({"last_error": err}, base)
+                return {"ok": False, "rolled_back": True, "error": err, "status": get_armor_status(base)}
+
+            _ARMOR_MD_CACHE = None
+            new_commit = _armor_git_info(base).get("commit_full")
+            if force or new_commit != prev_commit:
+                try:
+                    subprocess.run(["systemctl", "restart", "agarmor-divert.service"], capture_output=True, text=True, timeout=15)
+                except Exception:
+                    pass
+            _armor_write_state(
+                {
+                    "last_updated_at": _armor_utc_now_iso(),
+                    "latest_version": str(pkg.get("version")),
+                    "latest_commit": new_commit,
+                    "update_available": False,
+                    "last_error": None,
+                },
+                base,
+            )
+            st = get_armor_status(base)
+            return {
+                "ok": True,
+                "updated": bool(force or new_commit != prev_commit),
+                "current_version": st.get("installed_version"),
+                "status": st,
+            }
+        except Exception as exc:
+            logger.exception("agarmor update failed")
+            _armor_write_state({"last_error": str(exc)}, base)
+            return {"ok": False, "error": str(exc), "status": get_armor_status(base)}

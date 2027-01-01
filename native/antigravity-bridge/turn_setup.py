@@ -6,7 +6,6 @@ import logging
 from typing import Any
 
 from armor_engine import get_armor_system_directive
-from transam_engine import get_transam_system_directive
 from agy_fast_engine import get_agy_fast_mcp_config, get_agy_fast_status, get_agy_fast_system_directive
 import account_store
 import agy_models
@@ -52,8 +51,6 @@ def compose_system_append(
         parts.append(base_system.strip())
     if use_armor:
         parts.append(get_armor_system_directive(agent_tools=agent_tools, transam=use_transam))
-    if use_transam:
-        parts.append(get_transam_system_directive(model, model_label, is_continue=is_continue))
     if use_agy_fast:
         fast_dir = get_agy_fast_system_directive(
             mode=agy_fast_mode,

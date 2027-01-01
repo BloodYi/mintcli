@@ -750,9 +750,8 @@
     "installedTitle": "已安装插件",
     "agy": {
       "title": "AGY 插件",
-      "armor": "Armor 破甲",
-      "armorDescription": "配置 Antigravity 聊天的 Armor 功能。",
-      "transamDescription": "为 Antigravity 聊天启用 TRANS-AM 叙事引擎。",
+      "armor": "Antigravity Jailbreak (agarmor)",
+      "armorDescription": "为 Antigravity 聊天启用 Minglink/Antigravity-jailbreak（agarmor v4.0.1）。",
       "fastDescription": "加载 agy-fast MCP 工具和启动快照。",
       "nativeAccountRequired": "当前为第三方 API 连接，此功能需要原生 Antigravity 账号。",
       "fastSettings": "更新与设置",

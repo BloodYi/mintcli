@@ -100,7 +100,7 @@ function WorkspaceMain({
   const handleStartNewSession = useCallback(() => {
     if (selectedProject) onProjectSelect(selectedProject);
   }, [onProjectSelect, selectedProject]);
-  const { showRawParameters, showThinking, agyUseClaude, agyArmor, agyTransam, agyFast } = preferences;
+  const { showRawParameters, showThinking, agyUseClaude, agyArmor, agyFast } = preferences;
   const [storedProvider, setStoredProvider] = useState<LLMProvider>(readSelectedProvider);
   const [activeConnection, setActiveConnection] = useState<AgentConnectionChoice | null>(null);
   const { usingApiConnection: agyUsingApiConnection, setUsingApiConnection: setAgyUsingApiConnection } = useAgyApiConnection();
@@ -350,7 +350,6 @@ function WorkspaceMain({
                   showThinking={showThinking}
                   agyUseClaude={agyUseClaude}
                   agyArmor={agyArmor}
-                  agyTransam={agyTransam}
                   agyFast={agyUsingApiConnection ? false : agyFast}
                   onAgyApiConnectionChange={setAgyUsingApiConnection}
                   externalMessageUpdate={externalMessageUpdate}
