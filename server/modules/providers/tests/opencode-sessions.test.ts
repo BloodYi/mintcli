@@ -371,7 +371,7 @@ test('OpenCode sessions provider strips <images_input> from user turns and expos
 
     // Rewrite the user text part with the tagged prompt the runtime sends.
     const taggedPrompt = appendImagesInputTag('Look at this screenshot.', [
-      { path: 'C:/Users/x/.cloudcli/assets/shot.png' },
+      { path: 'C:/Users/x/.mintcli/assets/shot.png' },
     ]);
     const db = new Database(path.join(tempRoot, '.local', 'share', 'opencode', 'opencode.db'));
     try {
@@ -388,7 +388,7 @@ test('OpenCode sessions provider strips <images_input> from user turns and expos
     const userMessage = history.messages.find((message) => message.kind === 'text' && message.role === 'user');
 
     assert.equal(userMessage?.content, 'Look at this screenshot.');
-    assert.deepEqual(userMessage?.images, [{ path: 'C:/Users/x/.cloudcli/assets/shot.png' }]);
+    assert.deepEqual(userMessage?.images, [{ path: 'C:/Users/x/.mintcli/assets/shot.png' }]);
   } finally {
     restoreHomeDir();
     await rm(tempRoot, { recursive: true, force: true });

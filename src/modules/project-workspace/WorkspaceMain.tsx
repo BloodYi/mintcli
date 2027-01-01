@@ -29,6 +29,8 @@ const StandaloneShell = lazyPanel(async () => ({ default: (await import('@/modul
 
 const GitPanel = lazyPanel(async () => ({ default: (await import('@/modules/git-panel')).GitPanel }));
 
+const WorkspaceSkillsPanel = lazyPanel(async () => ({ default: (await import('@/modules/skills')).WorkspaceSkillsPanel }));
+
 // One element for the whole page: it reads the projects itself, and a new element would re-render memo(ChatInterface).
 const NEW_CHAT_PROJECT_PICKER = <NewChatProjectPicker />;
 
@@ -394,6 +396,17 @@ function WorkspaceMain({
                 onFileOpen={handleFileOpen}
                 onProjectSelect={onProjectSelect}
                 onProjectsRefresh={onProjectsRefresh}
+              />
+            </div>
+          )}
+
+          {activeTab === 'skills' && (
+            <div className="h-full overflow-hidden">
+              <WorkspaceSkillsPanel
+                selectedProject={selectedProject}
+                activeProvider={activeProvider}
+                onFileOpen={handleFileOpen}
+                onOpenChat={() => setActiveTab('chat')}
               />
             </div>
           )}

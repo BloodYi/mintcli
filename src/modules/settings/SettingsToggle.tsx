@@ -18,16 +18,16 @@ export default function SettingsToggle({ checked, onChange, ariaLabel, disabled 
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        'relative inline-flex h-7 w-12 flex-shrink-0 touch-manipulation cursor-pointer items-center rounded-full border-2 transition-colors duration-200',
+        'settings-toggle relative inline-flex h-7 w-12 flex-shrink-0 touch-manipulation cursor-pointer items-center rounded-full border-2 transition-colors duration-200',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-        checked ? 'border-primary bg-primary' : 'border-border bg-muted',
+        checked ? 'border-primary bg-primary' : 'border-muted-foreground/80 bg-muted',
         disabled && 'cursor-not-allowed opacity-50',
       )}
     >
       <span
         className={cn(
           'pointer-events-none inline-block h-5 w-5 rounded-full shadow-sm transition-transform duration-200',
-          checked ? 'translate-x-[22px] bg-white' : 'translate-x-[2px] bg-foreground/60 dark:bg-foreground/80',
+          checked ? 'translate-x-[calc(1.75rem-6px)] bg-background' : 'translate-x-[2px] bg-foreground/60 dark:bg-foreground/80',
         )}
       />
     </button>

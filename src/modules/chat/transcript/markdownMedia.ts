@@ -208,8 +208,7 @@ const MAX_VERIFIED_SOURCE_ENTRIES = 500;
 const verifiedMediaSources = new Map<string, VerifiedMediaSource>();
 
 const isAntigravityBridgePath = (filePath: string): boolean =>
-  filePath.startsWith('/var/lib/mintcli/antigravity-home/')
-  || filePath.startsWith('/var/lib/cloudcli/antigravity-home/');
+  filePath.startsWith('/var/lib/mintcli/antigravity-home/');
 
 const verifiedSourceCacheKey = (rawSrc: string, projectId: string | null): string =>
   `${projectId ?? ''}:${extractMediaPath(rawSrc)}`;

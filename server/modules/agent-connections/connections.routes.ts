@@ -45,6 +45,13 @@ router.post('/:id/overage', asyncHandler(async (req, res) => {
     ...(rawLimit !== undefined ? { hardLimitDollars: rawLimit } : {}),
   }));
 }));
+router.post('/:id/quota-auto-start', asyncHandler(async (req, res) => {
+  const enabled = req.body?.enabled;
+  if (typeof enabled !== 'boolean') {
+    throw new AppError('自动启动开关必须为布尔值', { code: 'INVALID_QUOTA_AUTO_START', statusCode: 400 });
+  }
+  res.json(await agentConnectionsService.setQuotaAutoStart(String(req.params.id), enabled));
+}));
 router.post('/:id/select', asyncHandler(async (req, res) => {
   const sessionId = req.body?.sessionId;
   if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId.trim())) {

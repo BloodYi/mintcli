@@ -22,7 +22,8 @@
 }
 
 @layer base {
-  :root {
+  :root,
+  [data-theme-scope="light"] {
     --background: 44 22% 96%;
     --foreground: 36 25% 4%;
     --card: 0 0% 100%;
@@ -34,7 +35,7 @@
     --secondary: 44 15% 91%;
     --secondary-foreground: 36 15% 18%;
     --muted: 44 15% 91%;
-    --muted-foreground: 40 5% 44%;
+    --muted-foreground: 40 5% 38%;
     --accent: 44 15% 91%;
     --accent-foreground: 36 15% 18%;
     --destructive: 0 84.2% 60.2%;
@@ -917,7 +918,7 @@
     }
   }
 
-  /* User-configurable UI Appearance adjustments (Settings -> 外观 / UI 调整) */
+  /* User-configurable display preferences (Settings → Appearance) */
   html {
     font-size: var(--mint-ui-font-size, 100%);
   }
@@ -1924,6 +1925,129 @@ html[data-ui-font-weight="bold"] .prose :where(strong, b, th, h1, h2, h3, h4) {
   }
 }
 
+/* Tabs and their scroll buttons must not cover the account controls beside a
+   docked sidebar. Use the actual space left after the sidebar and font scaling. */
+@container workspace-header (max-width: 31rem) {
+  .workspace-header .workspace-header-row { flex-wrap: wrap; row-gap: 4px; }
+  .workspace-header-row > :first-child { min-width: 0; gap: 5px; }
+  .workspace-header-row .workspace-views { order: 1; flex-basis: 100%; gap: 4px; }
+}
+
+.chat-composer-shell [data-slot="prompt-input-header"] {
+  max-height: 32dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+@media (pointer: coarse) {
+  body:not(.pwa-mode) .project-workspace:has(.mobile-workspace-header) {
+    left: env(safe-area-inset-left);
+    right: env(safe-area-inset-right);
+  }
+  .mobile-workspace-header[data-mobile-floating-header] button:not(.aris-launch),
+  .chat-column .composer-submit { min-width: 44px; min-height: 44px; }
+  /* When the keyboard fills a landscape screen, temporarily release the
+     floating header's space while typing. The header returns on blur. */
+  div:has(> .mobile-workspace-header) { container: mobile-workspace / size; }
+  @container mobile-workspace (max-height: 260px) {
+    .mobile-workspace-header[data-mobile-floating-header]:has(~ * [data-slot="prompt-input-textarea"]:focus) {
+      display: none;
+    }
+    .chat-column:focus-within .chat-messages-pane-under-header { padding-block: 0; mask-image: none; }
+  }
+  /* The keyboard and optional bottom navigation both reduce this column.
+     Give attachments and text independent scroll areas so Send stays in reach. */
+  .chat-column { container: chat-column / size; }
+  .chat-column [data-slot="prompt-input-header"] { max-height: clamp(72px, 26cqh, 320px); }
+  .chat-column [data-slot="prompt-input"]:has([data-slot="prompt-input-header"]) [data-slot="prompt-input-textarea"] {
+    max-height: clamp(44px, 22cqh, 300px);
+  }
+  .chat-column [data-slot="prompt-input"] > [role="alert"] {
+    max-height: 14cqh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+  }
+
+  @container chat-column (max-height: 499px) {
+    .chat-column .chat-messages-pane-under-header { padding-bottom: 4px; }
+    .chat-column .chat-composer-shell {
+      padding: 2px 10px max(4px, calc(env(safe-area-inset-bottom) - var(--keyboard-height, 0px)));
+    }
+    .chat-composer-shell .chat-input-placeholder {
+      padding-block: 4px;
+      font-size: max(16px, 1rem);
+      line-height: 1.45;
+    }
+    .chat-composer-shell [data-slot="prompt-input-textarea"] { max-height: 28cqh; }
+    .chat-composer-shell [data-slot="prompt-input-footer"] { padding: 2px 8px 4px; }
+  }
+
+  @container chat-column (max-height: 499px) or (max-width: 24rem) {
+    .chat-composer-shell [data-slot="prompt-input-header"] { padding: 0 6px; }
+    .chat-column .composer-attachments { padding: 0; }
+    /* Each uploaded file already has a check mark. Keep the aggregate status
+       available to screen readers and show progress and errors while pending. */
+    .composer-attachments [data-upload-complete="true"] { @apply sr-only; }
+    .composer-attachments [data-upload-complete="false"] { margin: 4px 4px 0; }
+    .chat-column .composer-attachment-list {
+      flex-wrap: nowrap;
+      align-items: flex-start;
+      gap: 6px;
+      padding: 6px;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scrollbar-width: thin;
+    }
+    .composer-attachment-list > div {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      background: hsl(var(--card));
+      border-radius: 12px;
+    }
+    /* A 44px remove target over the thumbnail would also catch taps made to zoom. */
+    .composer-attachment-list > div > button {
+      position: relative;
+      inset: auto;
+      flex: none;
+      display: grid;
+      place-items: center;
+      width: 32px;
+      height: 32px;
+      margin: 6px;
+      padding: 0;
+    }
+    .composer-attachment-list > div > button::after { inset: -6px; }
+    .composer-image-preview > * { width: 58px; height: 58px; }
+    .chat-column .composer-file-preview { width: 216px; min-height: 60px; padding: 4px 8px; gap: 8px; }
+    .composer-file-preview > :first-child { width: 36px; height: 36px; }
+    .composer-file-preview p { font-size: 15px; line-height: 20px; }
+    .composer-file-preview p + div { font-size: 12px; line-height: 16px; }
+  }
+  @container chat-column (max-width: 24rem) {
+    .chat-column .composer-file-preview { width: clamp(110px, 100cqw - 210px, 216px); }
+    .composer-file-preview > :first-child { display: none; }
+  }
+  /* Share one row when there is too little space to stack files and text. */
+  @container chat-column (max-height: 260px) and (min-width: 440px) {
+    .chat-column [data-slot="prompt-input"]:has([data-slot="prompt-input-header"]) {
+      display: grid;
+      grid-template-columns: min(282px, 52%) minmax(0, 1fr);
+      align-items: center;
+    }
+    .chat-column [data-slot="prompt-input-header"] { grid-area: 1 / 1; padding-inline: 2px; }
+    .chat-column [data-slot="prompt-input-header"] ~ [data-slot="prompt-input-body"] { grid-area: 1 / 2; }
+    .chat-column [data-slot="prompt-input-footer"] { grid-column: 1 / -1; }
+    .chat-column .composer-submit { width: 44px; height: 44px; }
+    .chat-column .composer-file-preview { width: 110px; }
+    .composer-file-preview > :first-child { display: none; }
+    .chat-column [data-slot="prompt-input"]:has([data-slot="prompt-input-header"]) [data-slot="prompt-input-textarea"] {
+      max-height: calc(2lh + 8px);
+    }
+  }
+}
+
 .composer-more > :is(div, span) {
   display: contents;
 }
@@ -2140,4 +2264,24 @@ html[data-reading-mode="minimal"] .composer-key-hint {
 /* Keep the keyboard and the navigation from competing for phone height. */
 .mobile-workspace-nav:has(~ * :is(textarea, input, [contenteditable="true"]):focus) {
   display: none;
+}
+
+/* An account text color follows the active theme, even when the OS switches
+   modes without a reload. Leave primary actions, code, links and status colors alone. */
+:root[data-text-tone] {
+  --foreground: var(--mint-ink-light);
+  --muted-foreground: var(--mint-muted-ink-light);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+}
+
+:root.dark[data-text-tone] {
+  --foreground: var(--mint-ink-dark);
+  --muted-foreground: var(--mint-muted-ink-dark);
+}
+
+:root[data-text-tone] .chat-messages-pane .chat-reply-text {
+  --chat-ink: hsl(var(--foreground));
 }

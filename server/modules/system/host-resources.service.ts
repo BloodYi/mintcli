@@ -126,7 +126,7 @@ function readDiskInfo(targetPath: string): DiskUsageInfo | null {
 }
 
 const CRITICAL_SELF_COMMAND_RE =
-  /mintcli\/dist-server\/server\/index\.js|antigravity-bridge|uvicorn\s+app:app|claude-agy\.mjs|orchestrator-mcp\.js|agy-fast\/dist\/mcp-server\.mjs|mintcli-magpie-agy|\/\.(?:mintcli|cloudcli)\/plugins\//i;
+  /mintcli\/dist-server\/server\/index\.js|antigravity-bridge|uvicorn\s+app:app|claude-agy\.mjs|orchestrator-mcp\.js|agy-fast\/dist\/mcp-server\.mjs|mintcli-magpie-agy|\/\.mintcli\/plugins\//i;
 
 function isProtectedSelfProcess(pid: number, selfPid: number, parentPid: number, command: string, cwd: string | null): boolean {
   if (pid === selfPid || pid === parentPid) return true;

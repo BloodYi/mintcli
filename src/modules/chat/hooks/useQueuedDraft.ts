@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react';
 import type { TFunction } from 'i18next';
 
 import { ApiRequestError } from '@/shared/api';
+import { chatDraftFiles } from '@/shared/chatDraftFiles';
 import {
   appendQueuedMessage,
   clearQueuedMessage,
@@ -56,10 +57,8 @@ type UseQueuedDraftArgs = {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   setIsTextareaExpanded: Dispatch<SetStateAction<boolean>>;
   resetCommandMenuState: () => void;
-  attachedFilesRef: MutableRefObject<File[]>;
   setAttachedFiles: Dispatch<SetStateAction<File[]>>;
-  clearAttachedFiles: (options?: { abortInFlight?: boolean }) => void;
-  seedUploadedAttachmentStates: (files: File[], descriptors?: unknown[]) => void;
+  consumeAttachments: (files: File[]) => void;
   recordSentMessage: (text: string, scopeOverride?: string | null) => void;
   addMessage: (msg: ChatMessage) => void;
   t: TFunction<'chat'>;
@@ -79,26 +78,29 @@ export function useQueuedDraft({
   textareaRef,
   setIsTextareaExpanded,
   resetCommandMenuState,
-  attachedFilesRef,
   setAttachedFiles,
-  clearAttachedFiles,
-  seedUploadedAttachmentStates,
+  consumeAttachments,
   recordSentMessage,
   addMessage,
   t,
 }: UseQueuedDraftArgs) {
-  // The waiting message as the card shows it.
-  const [queuedDraft, setQueuedDraft] = useState<QueuedDraft | null>(() => {
-    if (typeof window === 'undefined' || !sessionKey) {
-      return null;
-    }
-    return restoreQueuedDraft(sessionKey);
-  });
-  // Which session the in-memory `queuedDraft` belongs to, so editing or
-  // deleting the card clears that session's queued message. On a session
-  // switch there is one commit where `sessionKey` already points at the new
-  // session while `queuedDraft` still holds the old session's draft.
-  const queuedDraftSessionRef = useRef<string | null>(sessionKey);
+  // Keep the card and scope together. A switch must replace the card before
+  // rendering its Edit/Delete actions, even if a queue response arrives late.
+  const [card, setCard] = useState(() => ({
+    scope: sessionKey,
+    draft: typeof window !== 'undefined' && sessionKey ? restoreQueuedDraft(sessionKey) : null,
+  }));
+  if (card.scope !== sessionKey) {
+    setCard({ scope: sessionKey, draft: sessionKey ? restoreQueuedDraft(sessionKey) : null });
+  }
+  const queuedDraft = card.draft;
+  const setQueuedDraft = useCallback((update: SetStateAction<QueuedDraft | null>) => {
+    setCard((previous) => {
+      if (previous.scope !== sessionKey) return previous;
+      const draft = typeof update === 'function' ? update(previous.draft) : update;
+      return previous.draft === draft ? previous : { scope: sessionKey, draft };
+    });
+  }, [sessionKey]);
 
   // Persist a message to send "when this finishes" and show it as the queued
   // card. Used while a turn is in flight and when the user chooses to queue
@@ -122,8 +124,11 @@ export function useQueuedDraft({
       const queuedFromOpenComposer = !queuedSessionKey || sessionKeyRef.current === queuedSessionKey;
       // A review is serialized into the wire payload only. Restore plain text on rejection.
       const clearedText = queuedFromOpenComposer && inputValueRef.current === originalText;
-      const clearedFiles = queuedFromOpenComposer && attachedFilesRef.current === durableDraft.attachments;
-      if (clearedFiles) clearAttachedFiles();
+      const origin = queuedSessionKey || draftScopeRef.current;
+      const clearedFiles = origin
+        ? durableDraft.attachments.filter((file) => chatDraftFiles.read(origin).includes(file))
+        : [];
+      consumeAttachments(clearedFiles);
       let removedDraft = clearedText;
       if (clearedText) {
         setInput('');
@@ -184,14 +189,11 @@ export function useQueuedDraft({
               inputValueRef.current = restored;
               if (draftScopeRef.current) writeDraftText(draftScopeRef.current, restored);
             }
-            if (clearedFiles) {
-              setAttachedFiles((current) => [...durableDraft.attachments, ...current]);
-              seedUploadedAttachmentStates(durableDraft.attachments, durableDraft.uploadedAttachments);
-            }
           } else if (removedDraft) {
-            // Browser files cannot follow it into a composer that is not open.
             writeDraftText(queuedSessionKey, withTypedSince(readDraftText(queuedSessionKey)));
           }
+          // The setter is bound to the conversation that initiated queueing.
+          if (clearedFiles.length) setAttachedFiles((current) => [...clearedFiles, ...current]);
           return;
         }
       }
@@ -208,7 +210,6 @@ export function useQueuedDraft({
         return true;
       }
 
-      queuedDraftSessionRef.current = queuedSessionKey;
       // The browser files of the messages queued before this one stay with
       // the card, so editing it brings all of them back into the composer;
       // not when the earlier one was already sent and this one queued alone.
@@ -221,8 +222,7 @@ export function useQueuedDraft({
       return Boolean(queuedSessionKey);
     },
     [
-      attachedFilesRef, addMessage, clearAttachedFiles, recordSentMessage, resetCommandMenuState, seedUploadedAttachmentStates, setInput, t,
-      // Refs and setters never change; they are listed because this hook receives them.
+      addMessage, consumeAttachments, recordSentMessage, resetCommandMenuState, setInput, setQueuedDraft, t,
       composerGeneration, draftScopeRef, inputValueRef, sessionKeyRef, setAttachedFiles, setIsTextareaExpanded, textareaRef,
     ],
   );
@@ -238,7 +238,6 @@ export function useQueuedDraft({
     const reconcile = async () => {
       await hydrateChatDrafts();
       if (!cancelled && !readQueuedMessage(sessionKey)) {
-        queuedDraftSessionRef.current = sessionKey;
         setQueuedDraft(null);
       }
       // Another tab may have added to the queued message; the card shows what
@@ -269,49 +268,31 @@ export function useQueuedDraft({
       clearInterval(timer);
       document.removeEventListener('visibilitychange', reconcileWhenShown);
     };
-  }, [queuedDraft, sessionKey]);
+  }, [queuedDraft, sessionKey, setQueuedDraft]);
 
   // Editing or deleting the card takes the message off the server's queue at
   // once, before the dispatcher's next poll can send it.
   const editQueuedDraft = useCallback(() => {
-    if (!queuedDraft) {
-      return;
-    }
-    if (queuedDraftSessionRef.current) {
-      clearQueuedMessage(queuedDraftSessionRef.current);
-    }
+    if (!queuedDraft || sessionKeyRef.current !== sessionKey || composerGeneration.current !== draftGeneration()) return;
+    if (sessionKey) clearQueuedMessage(sessionKey);
     setQueuedDraft(null);
-    setInput(queuedDraft.content);
-    inputValueRef.current = queuedDraft.content;
-    attachedFilesRef.current = queuedDraft.attachments;
-    setAttachedFiles(queuedDraft.attachments);
-    seedUploadedAttachmentStates(queuedDraft.attachments, queuedDraft.uploadedAttachments);
+    // Taking back the card must not replace the next message the user started.
+    const restored = [queuedDraft.content, inputValueRef.current].filter(Boolean).join('\n\n');
+    setInput(restored);
+    inputValueRef.current = restored;
+    const descriptors = queuedDraft.uploadedAttachments;
+    const files = descriptors?.length
+      ? chatDraftFiles.fromHistory(descriptors, queuedDraft.attachments)
+      : queuedDraft.attachments;
+    if (files.length) setAttachedFiles((pending) => [...files, ...pending]);
     textareaRef.current?.focus();
-  }, [attachedFilesRef, inputValueRef, queuedDraft, seedUploadedAttachmentStates, setAttachedFiles, setInput, textareaRef]);
+  }, [composerGeneration, inputValueRef, queuedDraft, sessionKey, sessionKeyRef, setAttachedFiles, setInput, setQueuedDraft, textareaRef]);
 
   const deleteQueuedDraft = useCallback(() => {
-    if (queuedDraftSessionRef.current) {
-      clearQueuedMessage(queuedDraftSessionRef.current);
-    }
+    if (sessionKeyRef.current !== sessionKey || composerGeneration.current !== draftGeneration()) return;
+    if (sessionKey) clearQueuedMessage(sessionKey);
     setQueuedDraft(null);
-  }, []);
+  }, [composerGeneration, sessionKey, sessionKeyRef, setQueuedDraft]);
 
-  // The card is never written back to storage: the server owns the queued
-  // message, and this page's copy of it may already be out of date (sent, or
-  // added to from another tab). Queueing appends on the server; editing and
-  // deleting clear it there.
-
-  // Switching sessions swaps in that session's queued draft. Browser File
-  // objects are local to the mounted composer, while their already-uploaded
-  // descriptors restore from storage and remain sendable.
-  useEffect(() => {
-    queuedDraftSessionRef.current = sessionKey;
-    if (!sessionKey) {
-      setQueuedDraft(null);
-      return;
-    }
-    setQueuedDraft(restoreQueuedDraft(sessionKey));
-  }, [sessionKey]);
-
-  return { queuedDraft, setQueuedDraft, queuedDraftSessionRef, queueMessage, editQueuedDraft, deleteQueuedDraft };
+  return { queuedDraft, setQueuedDraft, queueMessage, editQueuedDraft, deleteQueuedDraft };
 }

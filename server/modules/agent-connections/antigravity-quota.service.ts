@@ -16,7 +16,7 @@ type NativeQuota = {
   credits_ineligible?: boolean;
   use_g1_credits?: boolean;
   credits_billing_url?: string | null;
-  quotas?: { model: string; type: string; type_name?: string; label?: string; percentage?: number; resets_at?: string }[];
+  quotas?: { model: string; type: string; type_name?: string; label?: string; percentage?: number; remaining_fraction?: number; resets_at?: string }[];
   usage_groups?: NativeUsageGroup[];
 };
 
@@ -66,7 +66,10 @@ export function antigravityQuotaSnapshot(quota: NativeQuota): AntigravityQuotaSn
     model: item.model,
     type: item.type,
     bucket: item.type_name || item.label || item.type,
-    remainingPercent: typeof item.percentage === 'number' && Number.isFinite(item.percentage) ? item.percentage : null,
+    // The CLI's whole percentages can round a window that already started to 100%.
+    remainingPercent: item.percentage === 100 && typeof item.remaining_fraction === 'number'
+      ? item.remaining_fraction * 100
+      : typeof item.percentage === 'number' && Number.isFinite(item.percentage) ? item.percentage : null,
     resetsAt: item.resets_at ? Date.parse(item.resets_at) / 1000 || null : null,
   }));
 

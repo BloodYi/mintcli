@@ -80,6 +80,24 @@ async def _refresh_account_token_via_cli(account_id: str) -> str | None:
         return None
 
 
+async def load_code_assist(account_id: str, access_token: str, base_url: str, env: dict[str, str]) -> tuple[dict, str]:
+    """Resolve the current subscription and project, refreshing only this account on 401."""
+    lca_url = f"{base_url}/v1internal:loadCodeAssist"
+    lca_payload = {"metadata": {"ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"}}
+
+    try:
+        lca = await asyncio.to_thread(_http_post_json, lca_url, access_token, lca_payload, env)
+    except urllib.error.HTTPError as err:
+        if err.code != 401:
+            raise
+        refreshed_token = await _refresh_account_token_via_cli(account_id)
+        if not refreshed_token:
+            raise
+        access_token = refreshed_token
+        lca = await asyncio.to_thread(_http_post_json, lca_url, access_token, lca_payload, env)
+    return lca, access_token
+
+
 async def refresh_account_tier(account_id: str) -> str | None:
     global _tier_refresh_sem
     if _tier_refresh_sem is None:
@@ -99,20 +117,8 @@ async def refresh_account_tier(account_id: str) -> str | None:
 
         env = egress_environment(os.environ.copy())
         base_url = env.get("CLOUD_CODE_URL", "https://daily-cloudcode-pa.googleapis.com").rstrip("/")
-        lca_url = f"{base_url}/v1internal:loadCodeAssist"
-        lca_payload = {"metadata": {"ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"}}
-
         try:
-            try:
-                lca = await asyncio.to_thread(_http_post_json, lca_url, access_token, lca_payload, env)
-            except urllib.error.HTTPError as err:
-                if err.code != 401:
-                    raise
-                refreshed_token = await _refresh_account_token_via_cli(account_id)
-                if not refreshed_token:
-                    raise
-                access_token = refreshed_token
-                lca = await asyncio.to_thread(_http_post_json, lca_url, access_token, lca_payload, env)
+            lca, _ = await load_code_assist(account_id, access_token, base_url, env)
 
             fam: dict | None = None
             paid_tier = lca.get("paidTier") if isinstance(lca, dict) else None

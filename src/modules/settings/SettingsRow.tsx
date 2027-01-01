@@ -13,14 +13,14 @@ type SettingsRowProps = {
 /** Used by the settings module's tabs to lay out one labelled setting and its control. */
 export default function SettingsRow({ label, description, children, className, wideControl }: SettingsRowProps) {
   return (
-    <div className={cn('flex flex-wrap items-center justify-between gap-3 p-4', className)}>
-      <div className="min-w-0 flex-1 basis-44">
+    <div data-setting-label={label} className={cn('settings-row', wideControl && 'settings-row-wide', className)}>
+      <div className="settings-row-copy">
         <div className="text-sm font-medium text-foreground">{label}</div>
         {description && (
-          <div className="mt-0.5 text-sm text-muted-foreground">{description}</div>
+          <div className="mt-1 text-xs leading-relaxed text-muted-foreground">{description}</div>
         )}
       </div>
-      <div className={cn('min-w-0 max-w-full', wideControl && 'w-full sm:w-auto')}>{children}</div>
+      <div className="settings-row-control">{children}</div>
     </div>
   );
 }

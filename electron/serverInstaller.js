@@ -33,9 +33,9 @@ export class ServerInstaller {
     version,
     platform = process.platform,
     arch = process.arch,
-    installRoot = process.env.MINTCLI_SERVER_DIR || process.env.CLOUDCLI_SERVER_DIR || DEFAULT_INSTALL_ROOT,
-    bundleBaseUrl = process.env.MINTCLI_SERVER_BUNDLE_URL || process.env.CLOUDCLI_SERVER_BUNDLE_URL || DEFAULT_BUNDLE_BASE_URL,
-    bundleReleaseTag = process.env.MINTCLI_SERVER_BUNDLE_RELEASE_TAG || process.env.CLOUDCLI_SERVER_BUNDLE_RELEASE_TAG || '',
+    installRoot = process.env.MINTCLI_SERVER_DIR || DEFAULT_INSTALL_ROOT,
+    bundleBaseUrl = process.env.MINTCLI_SERVER_BUNDLE_URL || DEFAULT_BUNDLE_BASE_URL,
+    bundleReleaseTag = process.env.MINTCLI_SERVER_BUNDLE_RELEASE_TAG || '',
     onLog,
   } = {}) {
     if (!version) throw new Error('ServerInstaller requires the app version');

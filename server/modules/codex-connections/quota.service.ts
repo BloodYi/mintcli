@@ -5,7 +5,7 @@ import { AppError } from '@/shared/index.js';
 
 import { readCreditBalance } from './credit-balance.service.js';
 
-type Window = { bucket: string; minutes: number | null; usedPercent: number | null; remainingPercent: number | null; resetsAt: number | null };
+type Window = { bucket: string; limitId: string; minutes: number | null; usedPercent: number | null; remainingPercent: number | null; resetsAt: number | null };
 type ResetCredit = { id: string; title: string | null; description: string | null; expiresAt: number | null };
 export type CodexCreditsSnapshot = { hasCredits: boolean; unlimited: boolean; balance: string | null;
   /** Parts of the balance that expire, soonest first. Only known when the workspace balance could be read. */
@@ -79,9 +79,11 @@ function snapshot(value: Record<string, unknown>, planType: string): Snapshot {
     for (const slot of ['primary', 'secondary']) {
       const window = bucket[slot] as Record<string, unknown> | null;
       if (!window || typeof window !== 'object') continue;
-      const raw = number(window.usedPercent), used = raw === null ? null : Math.max(0, Math.min(100, raw));
-      windows.push({ bucket: String(bucket.limitName || id).slice(0, 80), minutes: number(window.windowDurationMins),
-        usedPercent: used, remainingPercent: used === null ? null : Math.round((100 - used) * 10) / 10, resetsAt: number(window.resetsAt) });
+      // Invalid or tiny nonzero usage must not become an unused quota window.
+      const raw = number(window.usedPercent), used = raw === null || raw < 0 ? null : Math.min(100, raw);
+      windows.push({ bucket: String(bucket.limitName || id).slice(0, 80), limitId: id, minutes: number(window.windowDurationMins),
+        usedPercent: used, remainingPercent: used === null ? null : used < 0.1 ? 100 - used : Math.round((100 - used) * 10) / 10,
+        resetsAt: number(window.resetsAt) });
     }
   }
   if (!credits && legacy) credits = parseCredits(legacy.credits);

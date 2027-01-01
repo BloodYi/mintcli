@@ -135,7 +135,9 @@
       "failedShort": "上傳失敗",
       "retry": "重試",
       "retryAll": "重試失敗項",
-      "sendAfterUpload": "附件上傳中 ({{percent}}%)，點擊將在上傳完成後傳送"
+      "sendAfterUpload": "附件上傳中 ({{percent}}%)，點擊將在上傳完成後傳送",
+      "expand": "放大 {{name}}",
+      "remove": "移除 {{name}}"
     },
     "send": "傳送",
     "stop": "停止",
@@ -306,8 +308,8 @@
     "answeredBy": "由 {{model}} 回答",
     "recall": "撤回",
     "recallConfirmTitle": "確定要撤回這則訊息嗎？",
-    "recallConfirmLatest": "將撤回這則最新訊息及其回覆，內容會放回輸入框，方便修改後重新傳送。",
-    "recallConfirmEarlier": "將刪除這則訊息以及其後的全部對話，並把這則訊息放回輸入框，方便修改後重新傳送。",
+    "recallConfirmLatest": "將撤回這則最新訊息及其回覆，文字與附件會放回原對話的輸入框，方便修改後重新傳送。",
+    "recallConfirmEarlier": "將刪除這則訊息以及其後的全部對話，並把文字與附件放回原對話的輸入框，方便修改後重新傳送。",
     "recallConfirmButton": "確定撤回",
     "recallRecalling": "正在撤回...",
     "recallCancel": "取消",

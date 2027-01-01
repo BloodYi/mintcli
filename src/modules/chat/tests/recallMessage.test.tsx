@@ -74,6 +74,24 @@ describe('RecallMessageDialog', () => {
     assert.equal(onConfirm.mock.calls.length, 1);
   });
 
+  it('names the dialog and lists attachments even for an image-only turn without text', () => {
+    render(
+      <RecallMessageDialog
+        target={{
+          message: { ...sampleMessage, content: '', images: [
+            { path: '/assets/123.png', name: 'sketch.png' }, { data: 'data:image/png;base64,QQ==' },
+          ] },
+          isLatestUserMessage: true, userTurnFromEnd: 0,
+        }}
+        isSubmitting={false} error={null} onCancel={vi.fn()} onConfirm={vi.fn()}
+      />,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Recall this message?' });
+    assert.ok(dialog.textContent?.includes('text and attachments'));
+    assert.deepEqual(screen.getAllByRole('listitem').map((item) => item.textContent), ['sketch.png', 'image-2']);
+    assert.ok(!dialog.textContent?.includes('base64'));
+  });
+
   it('shows earlier-message warning when recalling a non-latest turn', () => {
     render(
       <RecallMessageDialog

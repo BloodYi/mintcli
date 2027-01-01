@@ -172,8 +172,8 @@ export function parseClaudeUsageOutput(rawText: string): { bucket: string; remai
   const byBucket = new Map<string, { bucket: string; remainingPercent: number; resetsAt: null }>();
   const regex = /Current\s*(session|week[^\r\n]*)([\s\S]*?)(?=Current\s*(?:session|week)|$)/gi;
   for (const match of clean.matchAll(regex)) {
-    const used = match[2].match(/(\d+(?:\.\d+)?)%\s*used/i);
-    if (!used || Number(used[1]) > 100) continue;
+    const used = match[2].match(/(-?\d+(?:\.\d+)?)%\s*used/i);
+    if (!used || Number(used[1]) < 0 || Number(used[1]) > 100) continue;
     const rawHeader = match[1].trim();
     let bucket: string;
     if (/^session$/i.test(rawHeader)) {
@@ -188,7 +188,7 @@ export function parseClaudeUsageOutput(rawText: string): { bucket: string; remai
     }
     byBucket.set(bucket, {
       bucket,
-      remainingPercent: Math.round((100 - Number(used[1])) * 10) / 10,
+      remainingPercent: remaining(Number(used[1])),
       resetsAt: null,
     });
   }
@@ -369,7 +369,10 @@ const resetSeconds = (value: unknown) => {
   const parsed = typeof value === 'string' ? Date.parse(value) : typeof value === 'number' ? value * (value < 1e12 ? 1000 : 1) : NaN;
   return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed / 1000) : null;
 };
-const remaining = (usedPercent: number) => Math.round((100 - Math.min(100, Math.max(0, usedPercent))) * 10) / 10;
+// Preserve the distinction between an unused window and a very small amount of use.
+const remaining = (usedPercent: number) => usedPercent > 0 && usedPercent < 0.1
+  ? 100 - usedPercent
+  : Math.round((100 - Math.min(100, usedPercent)) * 10) / 10;
 export type ClaudeExtraUsageSnapshot = {
   isEnabled: boolean;
   canToggle: boolean;
@@ -447,13 +450,13 @@ export function parseClaudeOfficialUsage(body: unknown): { bucket: string; remai
   const windows = new Map<string, { bucket: string; remainingPercent: number; resetsAt: number | null }>();
   for (const [key, bucket] of Object.entries(CLAUDE_WINDOW_LABELS)) {
     const window = value[key];
-    if (!window || typeof window !== 'object' || typeof window.utilization !== 'number' || !Number.isFinite(window.utilization)) continue;
+    if (!window || typeof window !== 'object' || typeof window.utilization !== 'number' || !Number.isFinite(window.utilization) || window.utilization < 0) continue;
     windows.set(bucket, { bucket, remainingPercent: remaining(window.utilization), resetsAt: resetSeconds(window.resets_at) });
   }
   // Model-scoped weekly limits are only listed in `limits`.
   for (const limit of Array.isArray(value.limits) ? value.limits : []) {
     const model = limit?.scope?.model?.display_name;
-    if (limit?.group !== 'weekly' || typeof model !== 'string' || !model.trim() || typeof limit.percent !== 'number' || !Number.isFinite(limit.percent)) continue;
+    if (limit?.group !== 'weekly' || typeof model !== 'string' || !model.trim() || typeof limit.percent !== 'number' || !Number.isFinite(limit.percent) || limit.percent < 0) continue;
     const bucket = `7 天 (${model.trim()} only)`;
     if (!windows.has(bucket)) windows.set(bucket, { bucket, remainingPercent: remaining(limit.percent), resetsAt: resetSeconds(limit.resets_at) });
   }
@@ -710,6 +713,51 @@ export const claudeAccounts = {
       return value;
     })().finally(() => quotaJobs.delete(account.id));
     quotaJobs.set(account.id, job); return job;
+  },
+  /** Used by agent-connections to start a fresh quota window outside any ongoing Claude turn. */
+  async startQuotaWindow(id: string, signal: AbortSignal): Promise<void> {
+    if (!id || signal.aborted || logins.get(id)?.status === 'pending') throw fail('无法启动 Claude 额度窗口');
+    const { accessToken } = resetAuth(id);
+    // A disposable profile keeps even global instructions, plugins, and the shared project history
+    // out of this one-token prompt. Pass just this account's OAuth token, never its refresh token.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mintcli-claude-quota-'));
+    try {
+      const env = egressEnvironment('claude', {
+        PATH: process.env.PATH, HOME: dir, CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_OAUTH_TOKEN: accessToken,
+        CLAUDE_CODE_SAFE_MODE: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        MAX_THINKING_TOKENS: '0', CLAUDE_CODE_MAX_OUTPUT_TOKENS: '1', CLAUDE_CODE_MAX_RETRIES: '0',
+      });
+      const args = [
+        '-p', '1', '--system-prompt', 'Reply 1.', '--model', 'haiku', '--effort', 'low',
+        // The CLI can automatically continue a truncated answer even with --max-turns 1.
+        // Its cost guard runs after the first generation, before those continuations.
+        '--max-turns', '1', '--max-budget-usd', '0.0000001', '--tools', '',
+        '--permission-mode', 'dontAsk', '--setting-sources', '',
+        '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--output-format', 'json',
+      ];
+      const { stdout, code } = await new Promise<{ stdout: string; code: number }>((done, reject) => {
+        const child = execFile(nativeBinary(), args, {
+          cwd: dir, env, signal, timeout: 30_000, maxBuffer: 65_536,
+        }, (error, output) => {
+          if (error && error.code !== 1) reject(error);
+          else done({ stdout: output, code: error ? 1 : 0 });
+        });
+        child.stdin?.end();
+      });
+      const result = JSON.parse(stdout);
+      const success = code === 0 && result?.subtype === 'success' && !result.is_error;
+      // A budget stop is only evidence of a send if the CLI recorded an actual model response.
+      const capped = result?.subtype === 'error_max_budget_usd' && result.num_turns === 1
+        && ['end_turn', 'max_tokens'].includes(result.stop_reason)
+        && Object.values<AnyRecord>(result.modelUsage ?? {}).some((m: AnyRecord) => m?.outputTokens > 0);
+      if (result?.type !== 'result' || !(success || capped)) throw fail('Claude 未完成请求');
+      quotas.delete(id);
+    } catch {
+      // Neither stdout nor CLI errors may leave the account service.
+      throw fail('Claude 额度窗口启动失败');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   },
   /** Attempts to toggle Claude official Extra Usage (overage_spend_limit) when the organization supports OAuth toggling. */
   async setExtraUsageEnabled(id: string, enabled: boolean): Promise<{ nativeUpdated: boolean; reason?: string }> {

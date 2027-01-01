@@ -142,6 +142,10 @@
     "placeholderDefault": "Type your message...",
     "disabled": "Input disabled",
     "attachFiles": "Attach files",
+    "gallery": "Gallery",
+    "fileManager": "File manager",
+    "pickFiles": "Files",
+    "managerUnavailable": "Cannot open file manager. Try Files.",
     "attachImages": "Attach images",
     "attachments": {
       "dropFilesHere": "Drop files here",
@@ -157,7 +161,9 @@
       "failedShort": "Upload failed",
       "retry": "Retry",
       "retryAll": "Retry failed",
-      "sendAfterUpload": "Uploading attachments ({{percent}}%) — click to send once finished"
+      "sendAfterUpload": "Uploading attachments ({{percent}}%) — click to send once finished",
+      "expand": "Expand {{name}}",
+      "remove": "Remove {{name}}"
     },
     "send": "Send",
     "stop": "Stop",
@@ -342,8 +348,8 @@
     "answeredBy": "Answered by {{model}}",
     "recall": "Recall",
     "recallConfirmTitle": "Recall this message?",
-    "recallConfirmLatest": "This latest message and its reply will be removed, and its text will be placed back into the input box for editing.",
-    "recallConfirmEarlier": "This message and all subsequent turns will be deleted, and its text will be placed back into the input box for editing.",
+    "recallConfirmLatest": "This latest message and its reply will be removed, and its text and attachments will return to this conversation’s input box for editing.",
+    "recallConfirmEarlier": "This message and all subsequent turns will be deleted, and its text and attachments will return to this conversation’s input box for editing.",
     "recallConfirmButton": "Recall",
     "recallRecalling": "Recalling...",
     "recallCancel": "Cancel",

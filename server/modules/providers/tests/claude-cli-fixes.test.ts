@@ -137,8 +137,8 @@ test('servers added for the session replace the user\'s, and none at all is null
     assert.equal(await resolveClaudeMcpServers('/work', null), null);
     assert.equal(await resolveClaudeMcpServers('/work', {}), null);
     assert.deepEqual(await resolveClaudeMcpServers('/work', { helper: { command: 'h' } }), { helper: { command: 'h' } });
-    fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { 'cloudcli-browser': { command: 'old' }, helper: { command: 'user' } } }));
-    assert.deepEqual(await resolveClaudeMcpServers('/work', { helper: { command: 'h' } }), { 'cloudcli-browser': { command: 'old' }, helper: { command: 'h' } });
+    fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { 'mintcli-browser': { command: 'old' }, helper: { command: 'user' } } }));
+    assert.deepEqual(await resolveClaudeMcpServers('/work', { helper: { command: 'h' } }), { 'mintcli-browser': { command: 'old' }, helper: { command: 'h' } });
     assert.deepEqual(await resolveClaudeMcpServers('/work', { 'mintcli-browser': { command: 'new' } }), { helper: { command: 'user' }, 'mintcli-browser': { command: 'new' } });
   } finally { process.env.HOME = original; fs.rmSync(home, { recursive: true, force: true }); }
 });

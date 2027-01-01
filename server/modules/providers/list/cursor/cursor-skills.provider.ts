@@ -26,6 +26,11 @@ export class CursorSkillsProvider extends SkillsProvider {
         rootDir: path.join(os.homedir(), '.cursor', 'skills'),
         commandPrefix: '/',
       },
+      {
+        scope: 'system',
+        rootDir: path.join(os.homedir(), '.cursor', 'skills-cursor'),
+        commandPrefix: '/',
+      },
     ];
   }
 

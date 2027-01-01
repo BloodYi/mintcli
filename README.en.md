@@ -17,7 +17,8 @@ Start a change on your desktop, check the agent’s progress on your phone, then
 | Review changes | Browse files, edit code, preview Markdown, run terminal commands and inspect diffs, branches and worktrees in the Git panel. |
 | Compare approaches | Start two worktrees from the same commit, assign each an agent, model and optional role, then review the results side by side. |
 | Schedule work | Track running, queued, scheduled and failed tasks. When a session is busy, choose whether to wait, delay, skip or interrupt. |
-| Review usage | Inspect available provider quotas, token trends, model usage and estimated project costs. Set budget reminders. |
+| Review usage | Inspect available provider quotas, token trends, model usage and estimated project costs. Set budget reminders. Optionally start an account's 5-hour quota window automatically (off by default). |
+| Manage skills | Browse installed skills by provider and project, search them, check where they come from and translate names and descriptions into Chinese. |
 | Share progress | Create expiring, revocable links for live, read-only viewing. If you enable guest suggestions, each message needs your approval before it reaches the agent. |
 | Customize the interface | Configure MCP servers and skills where supported, add plugins, and choose from 15 interface languages, light and dark themes, animated backgrounds, message bubbles and typography settings. |
 

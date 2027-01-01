@@ -5,7 +5,7 @@ import asyncio
 import json
 import time
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, StrictBool
 
 import account_files
@@ -13,6 +13,7 @@ import account_quota
 import account_store
 import account_tier_refresh
 import account_tiers
+import account_window
 import agy_homes
 
 router = APIRouter()
@@ -31,6 +32,21 @@ class AddAccountRequest(BaseModel):
 
 class AccountCreditsRequest(BaseModel):
     use_g1_credits: StrictBool
+
+
+class QuotaWindowRequest(BaseModel):
+    account_id: str
+    group: str
+
+
+@router.post("/api/internal/quota-window", include_in_schema=False)
+async def start_quota_window_ep(req: QuotaWindowRequest, request: Request) -> dict:
+    try:
+        await account_window.start_window(req.account_id, req.group, request.is_disconnected)
+    except Exception:
+        # Never pass credentials, project ids, paths, or provider response text upstream.
+        raise HTTPException(status_code=502, detail="未确认启动额度窗口") from None
+    return {"ok": True, "account_id": req.account_id, "group": req.group}
 
 
 @router.get("/api/quota")

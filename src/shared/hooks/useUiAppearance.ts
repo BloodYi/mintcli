@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { UI_TEXT_PALETTES } from '@/shared/constants';
+import type { UiTextColor, UiTextTone } from '@/shared/types';
 import {
   readUserPreference,
   subscribeToUserPreferences,
@@ -23,6 +25,10 @@ export type UiAppearanceSettings = {
   density: UiDensity;
   fontScale: UiFontScale;
   fontWeight: UiFontWeight;
+  textTone: UiTextTone;
+  customTextColor: { light: UiTextColor; dark: UiTextColor };
+  accentGradient: 'off' | 'soft' | 'vivid';
+  slideMotion: 'off' | 'fast' | 'normal' | 'slow';
   chatWidth: UiChatWidth;
   cornerRadius: UiCornerRadius;
   quotaWidgetMode: UiQuotaWidgetMode;
@@ -43,6 +49,13 @@ export const DEFAULT_UI_APPEARANCE: UiAppearanceSettings = {
   density: 'comfortable',
   fontScale: 'md',
   fontWeight: 'normal',
+  textTone: 'theme',
+  customTextColor: {
+    light: { hue: 216, saturation: 32, lightness: 18 },
+    dark: { hue: 216, saturation: 32, lightness: 88 },
+  },
+  accentGradient: 'soft',
+  slideMotion: 'normal',
   chatWidth: 'standard',
   cornerRadius: 'default',
   quotaWidgetMode: 'auto',
@@ -117,11 +130,29 @@ const VALID_CORNER_RADIUS = new Set<UiCornerRadius>(['sharp', 'default', 'rounde
 const VALID_QUOTA_MODE = new Set<UiQuotaWidgetMode>(['auto', 'compact', 'expanded', 'hidden']);
 const VALID_DRAWER_WIDTH = new Set<UiRightDrawerWidth>(['narrow', 'medium', 'wide']);
 
+// Never interpolate raw account preferences into CSS. Separate lightness
+// ranges keep the custom hue readable when the OS switches themes.
+function normalizeTextColor(input: unknown, mode: 'light' | 'dark'): UiTextColor {
+  const defaults = DEFAULT_UI_APPEARANCE.customTextColor[mode];
+  const raw = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+  const channel = (key: keyof UiTextColor, min: number, max: number) => {
+    const value = raw[key];
+    return typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(min, Math.min(max, Math.round(value))) : defaults[key];
+  };
+  return {
+    hue: channel('hue', 0, 360),
+    saturation: channel('saturation', 0, 40),
+    lightness: mode === 'dark' ? channel('lightness', 82, 96) : channel('lightness', 10, 24),
+  };
+}
+
 export function normalizeUiAppearance(raw: unknown): UiAppearanceSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_UI_APPEARANCE };
   }
   const record = raw as Record<string, unknown>;
+  const colors = record.customTextColor as Record<string, unknown> | undefined;
   return {
     readingMode: record.readingMode === 'minimal' || record.readingMode === 'standard'
       ? record.readingMode : 'custom',
@@ -138,6 +169,17 @@ export function normalizeUiAppearance(raw: unknown): UiAppearanceSettings {
     fontWeight: VALID_FONT_WEIGHT.has(record.fontWeight as UiFontWeight)
       ? (record.fontWeight as UiFontWeight)
       : DEFAULT_UI_APPEARANCE.fontWeight,
+    textTone: typeof record.textTone === 'string'
+      && (record.textTone === 'custom' || Object.prototype.hasOwnProperty.call(UI_TEXT_PALETTES, record.textTone))
+      ? record.textTone as UiTextTone : 'theme',
+    customTextColor: {
+      light: normalizeTextColor(colors?.light, 'light'),
+      dark: normalizeTextColor(colors?.dark, 'dark'),
+    },
+    accentGradient: record.accentGradient === 'off' || record.accentGradient === 'vivid'
+      ? record.accentGradient : DEFAULT_UI_APPEARANCE.accentGradient,
+    slideMotion: record.slideMotion === 'off' || record.slideMotion === 'fast' || record.slideMotion === 'slow'
+      ? record.slideMotion : DEFAULT_UI_APPEARANCE.slideMotion,
     chatWidth: VALID_CHAT_WIDTH.has(record.chatWidth as UiChatWidth)
       ? (record.chatWidth as UiChatWidth)
       : DEFAULT_UI_APPEARANCE.chatWidth,
@@ -192,6 +234,24 @@ export function applyUiAppearanceToDocument(settings: UiAppearanceSettings): voi
   root.dataset.uiDensity = settings.density;
   root.dataset.uiFontScale = settings.fontScale;
   root.dataset.uiFontWeight = settings.fontWeight;
+  root.dataset.accentGradient = settings.accentGradient;
+  root.dataset.slideMotion = settings.slideMotion;
+  const tone = settings.textTone;
+  if (tone === 'theme') delete root.dataset.textTone;
+  else root.dataset.textTone = tone;
+  for (const mode of ['light', 'dark'] as const) {
+    if (tone === 'theme') {
+      root.style.removeProperty(`--mint-ink-${mode}`);
+      root.style.removeProperty(`--mint-muted-ink-${mode}`);
+      continue;
+    }
+    const { hue, saturation, lightness } = settings.customTextColor[mode];
+    const [main, muted] = tone === 'custom'
+      ? [`${hue} ${saturation}% ${lightness}%`, `${hue} ${saturation / 2}% ${mode === 'light' ? 30 : 74}%`]
+      : UI_TEXT_PALETTES[tone][mode];
+    root.style.setProperty(`--mint-ink-${mode}`, main);
+    root.style.setProperty(`--mint-muted-ink-${mode}`, muted);
+  }
   root.dataset.messageBubbles = String(settings.showMessageBubbles);
   if (settings.reducedMotion) {
     root.dataset.reducedMotion = 'true';
@@ -211,6 +271,7 @@ export function useUiAppearance(): {
   update: <K extends keyof UiAppearanceSettings>(key: K, value: UiAppearanceSettings[K]) => void;
   reset: () => void;
 } {
+  // Keep the live controls in sync with account changes, including other tabs.
   const [settings, setSettings] = useState<UiAppearanceSettings>(() => readUiAppearance());
 
   useEffect(() => {

@@ -9,6 +9,7 @@ import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import SidebarHeader from '@/modules/sidebar/SidebarHeader';
 import SidebarProjectList from '@/modules/sidebar/SidebarProjectList';
 import SidebarRecentConversations from '@/modules/sidebar/SidebarRecentConversations';
+import '@/modules/sidebar/sidebar.css';
 
 function HighlightedSnippet({ snippet, highlights }: { snippet: string; highlights: { start: number; end: number }[] }) {
   const parts: ReactNode[] = [];
@@ -182,11 +183,10 @@ export default function SidebarContent({
   const visibleArchivedItemsCount = archivedProjects.length + archivedSessions.length;
   const isRenamingOnMobile = isMobile && projectListProps.activeRename !== null;
 
-  return (
-    <div
-      className="flex h-full flex-col bg-background/80 backdrop-blur-sm md:w-full md:select-none"
-      style={{}}
-    >
+  // On short screens the header scrolls with the sessions. The actions stay
+  // reachable even with large type and both server notices showing.
+  const browse = (
+    <div className="sidebar-browse flex min-h-0 flex-1 flex-col">
       <SidebarHeader
         isPWA={isPWA}
         isMobile={isMobile}
@@ -209,7 +209,7 @@ export default function SidebarContent({
         t={t}
       />
 
-      <ScrollArea className="flex-1 overflow-y-auto overscroll-contain md:px-1.5 md:py-2">
+      <ScrollArea className="sidebar-sessions flex-1 overflow-y-auto overscroll-contain md:px-1.5 md:py-2">
         {showConversationSearch && hasProjectMatches && (
           <section className="mb-4 space-y-1" aria-label={t('search.modeProjects')}>
             <h3 className="px-3 text-[11px] font-medium text-muted-foreground">{t('search.modeProjects')}</h3>
@@ -690,7 +690,12 @@ export default function SidebarContent({
           <SidebarProjectList {...projectListProps} />
         )}
       </ScrollArea>
+    </div>
+  );
 
+  return (
+    <div className="sidebar-root flex h-full flex-col bg-background/80 backdrop-blur-sm md:w-full md:select-none">
+      {browse}
       {!isRenamingOnMobile && (
         <SidebarFooter
           updateAvailable={updateAvailable}

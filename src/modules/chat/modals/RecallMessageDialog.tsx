@@ -31,6 +31,7 @@ export default function RecallMessageDialog({
 }: RecallMessageDialogProps) {
   const { t } = useTranslation('chat');
   const previewText = String(target?.message.content || '').trim();
+  const attachments = [...(target?.message.images ?? []), ...(target?.message.files ?? [])];
 
   return (
     <Dialog
@@ -42,10 +43,11 @@ export default function RecallMessageDialog({
       }}
     >
       <DialogContent
+        aria-labelledby="recall-message-dialog-title"
         aria-describedby="recall-message-dialog-description"
-        className="max-w-md p-5"
+        className="max-h-[85dvh] max-w-md overflow-y-auto p-5"
       >
-        <DialogTitle className="not-sr-only text-base font-semibold text-foreground">
+        <DialogTitle id="recall-message-dialog-title" className="not-sr-only text-base font-semibold text-foreground">
           {t('message.recallConfirmTitle', {
             defaultValue: 'Recall this message?',
           })}
@@ -58,11 +60,11 @@ export default function RecallMessageDialog({
           {target?.isLatestUserMessage
             ? t('message.recallConfirmLatest', {
                 defaultValue:
-                  'This latest message and its reply will be removed, and its text will be placed back into the input box for editing.',
+                  'This latest message and its reply will be removed, and its text and attachments will return to this conversation’s input box for editing.',
               })
             : t('message.recallConfirmEarlier', {
                 defaultValue:
-                  'This message and all subsequent turns will be deleted, and its text will be placed back into the input box for editing.',
+                  'This message and all subsequent turns will be deleted, and its text and attachments will return to this conversation’s input box for editing.',
               })}
         </p>
 
@@ -70,6 +72,16 @@ export default function RecallMessageDialog({
           <div className="mt-3 line-clamp-3 break-words rounded-lg border border-border/70 bg-muted/50 px-3 py-2 text-xs text-foreground/90">
             {previewText}
           </div>
+        )}
+
+        {attachments.length > 0 && (
+          <ul className="mt-2 max-h-24 overflow-y-auto text-xs text-muted-foreground">
+            {attachments.map((file, index) => (
+              <li key={index} className="truncate">
+                {file.name || (file.path && !/^data:/i.test(file.path) && file.path.split(/[\\/]/).pop()) || `image-${index + 1}`}
+              </li>
+            ))}
+          </ul>
         )}
 
         {error && (

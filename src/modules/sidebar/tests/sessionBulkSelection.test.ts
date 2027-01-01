@@ -625,11 +625,12 @@ test('hydrating the preference restores groups before writing browser storage', 
   assert.deepEqual(JSON.parse(localStorage.getItem('mintcli-expanded-projects')!), ['saved-1', 'saved-2']);
 });
 
-test('expansion saved under the pre-rename storage key is still restored', () => {
-  localStorage.setItem('cloudcli-expanded-projects', JSON.stringify(['saved-1']));
+test('project expansion only reads the MintCLI storage key', () => {
+  const reads = vi.spyOn(Storage.prototype, 'getItem');
   const { result } = renderController(vi.fn(), { ...IDLE, keepProjectsExpanded: true });
-  assert.equal(result.current.isProjectExpanded('saved-1'), true);
-  assert.deepEqual(JSON.parse(localStorage.getItem('mintcli-expanded-projects')!), ['saved-1']);
+  assert.equal(result.current.isProjectExpanded('unrelated-project'), false);
+  const keys = reads.mock.calls.map(([key]) => key).filter(key => key.endsWith('-expanded-projects'));
+  assert.deepEqual([...new Set(keys)], ['mintcli-expanded-projects']);
 });
 
 test('invalid saved expansion data does not break navigation', () => {

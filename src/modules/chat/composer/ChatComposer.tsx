@@ -10,12 +10,13 @@ import type {
   RefObject,
   TouchEvent,
 } from 'react';
-import { AlertCircleIcon, CheckCircle2Icon, Link2, PaperclipIcon, MessageSquareDashed, MessageSquareIcon, Network, RotateCwIcon, Sparkles, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
+import { AlertCircleIcon, CheckCircle2Icon, Link2, MessageSquareDashed, MessageSquareIcon, Network, RotateCwIcon, Sparkles, XIcon, Loader2, SendHorizonalIcon, PencilIcon, Zap } from 'lucide-react';
 
 import { draftSyncStatus, resolveDraftConflict, subscribeToChatDrafts } from '@/shared/chatDrafts';
-import { useIsTouchMobileOrTablet } from '@/shared/hooks/useDeviceSettings';
+import { useDeviceSettings, useIsTouchMobileOrTablet } from '@/shared/hooks/useDeviceSettings';
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
+import { useComposerCaretVisibility } from '@/modules/chat/hooks/useComposerCaretVisibility';
 import { useComposerRowFit } from '@/modules/chat/hooks/useComposerRowFit';
 import type { BackgroundSendChoice, BackgroundSendPrompt, MentionableFile, QueuedDraft, ScheduledMessage, SlashCommand, SessionActivity, PendingPermissionRequest, PermissionMode, ProviderModelOption, QuotaAutoContinueController } from '@/shared/types';
 import {
@@ -25,9 +26,9 @@ import {
   PromptInputTextarea,
   PromptInputFooter,
   PromptInputTools,
-  PromptInputButton,
   PromptInputSubmit,
 } from '@/modules/chat/composer/PromptInput';
+import { AttachmentPicker } from '@/modules/chat/composer/AttachmentPicker';
 import CommandMenu from '@/modules/chat/composer/CommandMenu';
 import ActivityIndicator from '@/modules/chat/composer/ActivityIndicator';
 import ComposerAttachment, { type AttachmentUploadState } from '@/modules/chat/composer/ComposerAttachment';
@@ -164,14 +165,6 @@ type ChatComposerProps = {
   onAcceptPromptSuggestion?: () => void;
   onDismissPromptSuggestion?: () => void;
 };
-
-function subscribePhone(update: () => void) {
-  const media = window.matchMedia?.('(max-width: 639px)');
-  media?.addEventListener?.('change', update);
-  return () => media?.removeEventListener?.('change', update);
-}
-
-const readPhone = () => window.innerWidth < 640;
 
 /**
  * Rendered by chat's ChatInterface as the whole input area: textarea, pending
@@ -411,7 +404,8 @@ export default function ChatComposer({
     };
   }, [attachedFiles, attachmentUploads]);
   const isTouchMobileOrTablet = useIsTouchMobileOrTablet();
-  const phone = useSyncExternalStore(subscribePhone, readPhone, () => false);
+  const { isMobile: phone } = useDeviceSettings({ mobileBreakpoint: 640, trackPWA: false });
+  useComposerCaretVisibility(textareaRef, isTouchMobileOrTablet && !hasQuestionPanel);
   const foldTools = phone || compactTools;
   const status = [
     foldTools && permissionMode !== 'default' && t(`codex.modes.${permissionMode}`, { defaultValue: permissionMode }),
@@ -647,9 +641,9 @@ export default function ChatComposer({
                 />
               )}
               {attachedFiles.length > 0 && (
-              <div className="rounded-xl bg-muted/40 p-2">
+              <div className="composer-attachments rounded-xl bg-muted/40 p-2">
                 {attachmentUploadSummary && (
-                  <div className="mb-2 px-1" aria-live="polite">
+                  <div className="mb-2 px-1" aria-live="polite" data-upload-complete={attachmentUploadSummary.allUploaded}>
                     {attachmentUploadSummary.uploadingCount > 0 ? (
                       <>
                         <div className="flex items-center justify-between gap-2 text-xs">
@@ -745,11 +739,12 @@ export default function ChatComposer({
                     ) : null}
                   </div>
                 )}
-                <div className="flex flex-wrap gap-2">
+                <div className="composer-attachment-list flex flex-wrap gap-2">
                   {attachedFiles.map((file, index) => (
                     <ComposerAttachment
                       key={`${file.name}-${file.lastModified}-${index}`}
                       file={file}
+                      projectId={projectId}
                       onRemove={() => onRemoveAttachment(index)}
                       error={fileErrors.get(file.name)}
                       uploadState={attachmentUploads?.get(file)}
@@ -769,7 +764,6 @@ export default function ChatComposer({
           )}
 
           {!phone && suggestion}
-          <input {...getInputProps()} />
 
           {fileErrors.size > 0 && (
             <div role="alert" className="px-4 py-2 text-sm text-destructive">
@@ -819,13 +813,7 @@ export default function ChatComposer({
 
         <PromptInputFooter ref={footerRef} className={isFooterOneRow ? 'flex-nowrap gap-x-2' : 'flex-wrap gap-y-1'}>
           <PromptInputTools className={isFooterOneRow ? 'min-w-0 shrink-0' : 'min-w-0'}>
-            <PromptInputButton
-              tooltip={{ content: t('input.attachFiles') }}
-              onClick={openAttachmentPicker}
-              aria-label={t('input.attachFiles')}
-            >
-              <PaperclipIcon />
-            </PromptInputButton>
+            <AttachmentPicker getInputProps={getInputProps} openFiles={openAttachmentPicker} />
 
             <ComposerMoreMenu status={status}>
               <button type="button" onClick={onToggleCommandMenu}>
@@ -921,9 +909,11 @@ export default function ChatComposer({
                 modelsLoading={modelsLoading}
               />
 
-              <span className="hidden min-w-0 sm:inline-flex">
-                <MonitorButton model />
-              </span>
+              {!phone && (
+                <span className="inline-flex min-w-0">
+                  <MonitorButton model />
+                </span>
+              )}
             </div>
 
             {!foldTools && permissions}
@@ -976,7 +966,7 @@ export default function ChatComposer({
               aria-label={submitAriaLabel}
               title={canSendWhileLoading ? t('input.followUpHint') : submitTitle}
               aria-description={canSendWhileLoading ? t('input.followUpHint') : undefined}
-              className={`h-9 w-9 rounded-full sm:h-10 sm:w-10 sm:rounded-lg${canSendWhileLoading ? ' ring-2 ring-primary/25 ring-offset-1' : ''}`}
+              className={`composer-submit h-9 w-9 rounded-full sm:h-10 sm:w-10 sm:rounded-lg${canSendWhileLoading ? ' ring-2 ring-primary/25 ring-offset-1' : ''}`}
             >
               {isTranscribing || isSubmittingUpload ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

@@ -358,7 +358,7 @@ export default function CodeEditor({
             hasUnsavedChanges={hasUnsavedChanges}
             onToggleMarkdownPreview={handleTogglePreview}
             onOpenHtmlPreview={openHtmlPreview}
-            onOpenSettings={() => paletteOps.openSettings('appearance')}
+            onOpenSettings={() => paletteOps.openSettings('appearance:preferences')}
             onDownload={handleDownload}
             onSave={handleSave}
             onToggleFullscreen={() => setIsFullscreen((previous) => !previous)}

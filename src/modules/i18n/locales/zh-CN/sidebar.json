@@ -28,6 +28,7 @@
   },
   "sessions": {
     "title": "会话",
+    "count_other": "{{count}} 个会话",
     "newSession": "新建会话",
     "deleteSession": "删除会话",
     "renameSession": "重命名会话",

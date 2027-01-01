@@ -115,11 +115,30 @@ function ProjectSidebarRegion({
     document.body.style.userSelect = '';
   }, []);
 
-  if (!isMobile) {
-    return (
+  // Keep the sidebar and its portalled settings dialog mounted when a phone
+  // rotates across the workspace breakpoint. Only the drawer layout changes.
+  return (
+    <div
+      className={isMobile
+        ? `fixed inset-0 z-50 flex transition-all duration-150 ease-out ${sidebarOpen ? 'visible opacity-100' : 'invisible opacity-0'}`
+        : 'contents'}
+    >
+      {isMobile && (
+        <button
+          className="fixed inset-0 bg-background/60 backdrop-blur-sm transition-opacity duration-150 ease-out"
+          onClick={handleBackdropClick}
+          onTouchStart={handleBackdropTouch}
+          aria-label={t('versionUpdate.ariaLabels.closeSidebar')}
+        />
+      )}
       <div
-        className="relative h-full flex-shrink-0 border-r border-border/50"
+        data-mobile-sidebar-drawer={isMobile ? 'true' : undefined}
+        className={isMobile
+          ? `relative h-full w-[85vw] max-w-sm transform border-r border-border/40 bg-card transition-transform duration-150 ease-out sm:w-80 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}`
+          : 'relative h-full flex-shrink-0 border-r border-border/50'}
         style={isSidebarResizable ? { width: sidebarWidth } : undefined}
+        onClick={isMobile ? (event) => event.stopPropagation() : undefined}
+        onTouchStart={isMobile ? (event) => event.stopPropagation() : undefined}
       >
         <Sidebar {...sidebarSharedProps} />
         {isSidebarResizable && (
@@ -140,31 +159,6 @@ function ProjectSidebarRegion({
             onKeyDown={handleResizeKeyDown}
           />
         )}
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={`fixed inset-0 z-50 flex transition-all duration-150 ease-out ${
-        sidebarOpen ? 'visible opacity-100' : 'invisible opacity-0'
-      }`}
-    >
-      <button
-        className="fixed inset-0 bg-background/60 backdrop-blur-sm transition-opacity duration-150 ease-out"
-        onClick={handleBackdropClick}
-        onTouchStart={handleBackdropTouch}
-        aria-label={t('versionUpdate.ariaLabels.closeSidebar')}
-      />
-      <div
-        data-mobile-sidebar-drawer="true"
-        className={`relative h-full w-[85vw] max-w-sm transform border-r border-border/40 bg-card transition-transform duration-150 ease-out sm:w-80 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
-        onClick={(event) => event.stopPropagation()}
-        onTouchStart={(event) => event.stopPropagation()}
-      >
-        <Sidebar {...sidebarSharedProps} />
       </div>
     </div>
   );

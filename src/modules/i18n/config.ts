@@ -110,9 +110,12 @@ export async function changeLanguage(language: string): Promise<void> {
 }
 
 void i18nReady.then(() => {
+  // Screen readers and language-specific layout rules need the active UI language.
+  if (typeof document !== 'undefined') document.documentElement.lang = i18n.language;
   // Save language preference when it changes. The language the page starts with is no choice of the user:
   // saving it would overwrite the choice made on another device.
   i18n.on('languageChanged', (lng: string) => {
+    if (typeof document !== 'undefined') document.documentElement.lang = lng;
     writeUserPreference('userLanguage', lng);
   });
 

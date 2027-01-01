@@ -53,11 +53,15 @@ test('recallSessionMessage delegates to antigravity native recall for latest and
     const originalRecallMessage = agy.recallMessage;
 
     let store: NormalizedMessage[] = [
-      makeMsg('agy-1', 'u1', 'user', 'first prompt', 'antigravity'),
+      { ...makeMsg('agy-1', 'u1', 'user', 'first prompt', 'antigravity'), images: [{ data: 'data:image/png;base64,QQ==' }] },
       makeMsg('agy-1', 'a1', 'assistant', 'first reply', 'antigravity'),
       makeMsg('agy-1', 'u2', 'user', 'second prompt', 'antigravity'),
       makeMsg('agy-1', 'a2', 'assistant', 'second reply', 'antigravity'),
-      makeMsg('agy-1', 'u3', 'user', 'third prompt', 'antigravity'),
+      {
+        ...makeMsg('agy-1', 'u3', 'user', 'third prompt', 'antigravity'),
+        images: [{ path: '/uploads/third.png' }],
+        files: [{ path: '/uploads/third.txt', name: 'notes.txt' }],
+      },
       makeMsg('agy-1', 'a3', 'assistant', 'third reply', 'antigravity'),
     ];
 
@@ -83,6 +87,8 @@ test('recallSessionMessage delegates to antigravity native recall for latest and
       // Recall latest user message
       const latest = await sessionsService.recallSessionMessage('agy-1', { userTurnFromEnd: 0 });
       assert.equal(latest.recalledContent, 'third prompt');
+      assert.deepEqual(latest.recalledImages, [{ path: '/uploads/third.png' }]);
+      assert.deepEqual(latest.recalledFiles, [{ path: '/uploads/third.txt', name: 'notes.txt' }]);
       assert.equal(latest.isLatestUserMessage, true);
       assert.equal(latest.removedCount, 2);
       assert.equal(latest.remainingCount, 4);
@@ -92,6 +98,8 @@ test('recallSessionMessage delegates to antigravity native recall for latest and
       // Recall first user message -> removes everything
       const earlier = await sessionsService.recallSessionMessage('agy-1', { anchorId: 'u1' });
       assert.equal(earlier.recalledContent, 'first prompt');
+      assert.deepEqual(earlier.recalledImages, [{ data: 'data:image/png;base64,QQ==' }]);
+      assert.equal(earlier.recalledFiles, undefined);
       assert.equal(earlier.isLatestUserMessage, false);
       assert.equal(earlier.removedCount, 4);
       assert.equal(earlier.remainingCount, 0);
@@ -100,6 +108,29 @@ test('recallSessionMessage delegates to antigravity native recall for latest and
       agy.fetchHistory = originalFetchHistory;
       agy.recallMessage = originalRecallMessage;
     }
+  });
+});
+
+test('recalling an earlier picture-only turn returns its own image when two turns have no caption', async () => {
+  await isolated(async () => {
+    const id = 'cursor-no-caption';
+    const first = { path: '/uploads/first.png', name: 'photo.png' };
+    const last = { path: '/uploads/last.png', name: 'photo.png' };
+    sessionsDb.createSession(id, 'cursor', '/tmp/project', 'Pictures');
+    sessionsDb.rewindSessionWithHandoff(id, [
+      makeMsg(id, 'intro', 'user', 'compare these', 'cursor'),
+      { ...makeMsg(id, 'photo-a', 'user', '', 'cursor'), images: [first] },
+      makeMsg(id, 'reply-a', 'assistant', 'A', 'cursor'),
+      { ...makeMsg(id, 'photo-b', 'user', '', 'cursor'), images: [last] },
+    ], '');
+    const result = await sessionsService.recallSessionMessage(id, {
+      messageId: 'photo-a', userTurnFromEnd: 1, content: '',
+    });
+    assert.equal(result.recalledContent, '');
+    assert.deepEqual(result.recalledImages, [first]);
+    assert.equal(result.remainingCount, 1);
+    assert.equal(result.removedCount, 3);
+    assert.equal(result.isLatestUserMessage, false);
   });
 });
 

@@ -1,0 +1,91 @@
+/* Use the height left after the keyboard and safe areas, including on a phone
+   wide enough to show the docked desktop sidebar. */
+.sidebar-root { container: workspace-sidebar / size; }
+.sidebar-notices:empty { display: none; }
+@media (pointer: coarse) {
+  .sidebar-actions button { min-height: 44px; }
+  .sidebar-mobile-buttons button, .sidebar-project-row button, .sidebar-session-card button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* A user can shrink the docked sidebar to 220px independently of the
+   viewport. Leave room for the name when text is enlarged. */
+@container workspace-sidebar (max-width: 17.5rem) {
+  .sidebar-project-card { margin-inline: 8px; padding: 8px; }
+  .sidebar-project-row { flex-direction: column; align-items: stretch; gap: 4px; }
+  .sidebar-project-row > :last-child { justify-content: flex-end; gap: 8px; }
+  .sidebar-project-button { gap: 4px; padding-inline: 4px; }
+  .sidebar-project-button > :first-child { gap: 4px; }
+  .sidebar-project-button > :last-child { gap: 0; }
+  .sidebar-desktop-header { padding-inline: 8px; }
+  .sidebar-desktop-bar .sidebar-logo { display: none; }
+  .sidebar-header-buttons {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    width: 100%;
+    gap: 0;
+  }
+  .sidebar-header-buttons > button { width: 100%; }
+  .sidebar-project-sessions { margin-left: 8px; padding-left: 8px; }
+  .sidebar-session-card { margin-inline: 8px; padding: 6px; }
+  .sidebar-session-card > div, .sidebar-session-title { gap: 5px; }
+}
+@container workspace-sidebar (max-width: 13rem) {
+  .sidebar-logo h1, .sidebar-shortcuts > div button > span { display: none; }
+  .sidebar-session-title { flex-direction: column; align-items: flex-start; gap: 0; }
+  .sidebar-session-title > div { flex: none; width: 100%; }
+  .sidebar-session-title > span { margin-left: 0; }
+}
+@media (pointer: coarse) {
+  .sidebar-header-buttons > button { min-height: 44px; }
+  @container workspace-sidebar (max-width: 280px) {
+    .sidebar-desktop-bar .sidebar-logo { display: flex; }
+    .sidebar-header-buttons { grid-template-columns: repeat(3, 44px); width: auto; }
+  }
+}
+
+@container workspace-sidebar (max-height: 34rem) {
+  .sidebar-browse {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .sidebar-sessions { flex: none; }
+  .sidebar-sessions > div { height: auto; overflow: visible; }
+  .sidebar-notices {
+    max-height: 30cqh;
+    padding-block: 4px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .sidebar-notices > :is(button, [role="status"]) {
+    margin-bottom: 0;
+    padding-block: 4px;
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .sidebar-actions {
+    display: flex;
+    align-items: center;
+    padding: 4px 8px;
+    gap: 4px;
+  }
+  .sidebar-shortcuts { display: contents; }
+  .sidebar-shortcuts > div { flex: none; gap: 4px; margin: 0; }
+  .sidebar-actions button {
+    justify-content: center;
+    width: 44px;
+    min-height: 44px;
+    padding: 4px;
+    border-radius: 10px;
+  }
+  .sidebar-actions .sidebar-settings { flex: 1; background: hsl(var(--muted) / .62); }
+  .sidebar-shortcuts > div button > span, .sidebar-version > span { display: none; }
+  .sidebar-version > svg { display: block; }
+}
+@container workspace-sidebar (max-height: 34rem) and (max-width: 250px) {
+  .sidebar-settings > span { display: none; }
+}

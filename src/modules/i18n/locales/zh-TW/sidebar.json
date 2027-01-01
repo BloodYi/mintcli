@@ -28,6 +28,7 @@
   },
   "sessions": {
     "title": "工作階段",
+    "count_other": "{{count}} 個工作階段",
     "newSession": "新增工作階段",
     "deleteSession": "刪除工作階段",
     "renameSession": "重新命名工作階段",

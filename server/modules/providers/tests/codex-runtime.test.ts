@@ -67,6 +67,115 @@ function createFakeAppServerSession(
   return { session, calls, ...controls };
 }
 
+const runtimeContext = (threadId: string | null): ProviderRuntimeContext => ({
+  resolveProviderSessionId: () => threadId,
+  resolveResumeModel: async () => 'test-model',
+  getProviderModels: async () => ({ OPTIONS: [], DEFAULT: 'test-model' }),
+  normalizeMessage: () => [],
+  isProviderInstalled: async () => true,
+});
+
+for (const [action, saved, originator] of [
+  ['start', null, 'mintcli'],
+  ['resume', 'openai', 'codex_exec'],
+  ['resume', 'openai', 'mintcli'],
+  ['resume', 'project_monitor', 'mintcli'],
+  ['resume', 'workspace_monitor', 'codex_sdk_ts'],
+  ['resume', 'corporate', 'codex_cli_rs'],
+  ['resume', 'external_monitor', 'codex_cli_rs'],
+  ['resume', 'configured_monitor', 'mintcli'],
+] as const) {
+  test(`Codex ${action} keeps ${saved ?? 'the native provider'} for ${originator} without changing a thread's provider`, async t => {
+    const threadId = 'original-thread';
+    const messages: any[] = [];
+    let openOptions: CodexAppServerSessionOptions | undefined;
+    const fake = createFakeAppServerSession((method, params, controls) => {
+      if (method === 'thread/read') {
+        assert.deepEqual(params, { threadId, includeTurns: false });
+        return { thread: { id: threadId, originator, modelProvider: saved } };
+      }
+      if (method === 'config/read') {
+        return { config: { model_providers: { configured_monitor: { name: 'User configured' } } } };
+      }
+      if (method === 'thread/start' || method === 'thread/resume') {
+        const input = params as Record<string, unknown>;
+        if (input.modelProvider && input.modelProvider !== saved) {
+          throw new Error("Cannot change this thread's model provider on resume.");
+        }
+        return { thread: { id: threadId, modelProvider: saved ?? 'openai' } };
+      }
+      if (method === 'turn/start') {
+        controls.emit('turn/completed', { threadId, turn: { id: 'one', status: 'completed' } });
+        return { turn: { id: 'one' } };
+      }
+      throw new Error(`Unexpected RPC: ${method}`);
+    });
+    t.mock.method(codexAppServer, 'openSession', async (options: CodexAppServerSessionOptions) => {
+      openOptions = options;
+      return fake.session;
+    });
+
+    await codexRuntime.run('one prompt', {
+      sessionId: 'app-thread', cwd: process.cwd(), fastMode: true, extraMcpServers: { tools: { command: 'tools' } },
+    }, { isWebSocketWriter: true, send: row => messages.push(row) }, runtimeContext(saved ? threadId : null));
+
+    assert.deepEqual(messages.filter(m => m.kind === 'error'), []);
+    assert.deepEqual(fake.calls.map(c => c.method).filter(method => method !== 'config/read'), saved
+      ? ['thread/read', 'thread/resume', 'turn/start']
+      : ['thread/start', 'turn/start']);
+    assert.equal(fake.session.isClosed(), true);
+    assert.equal(messages.filter(m => m.kind === 'complete' && m.exitCode === 0).length, 1);
+    const launch = openOptions!.config!;
+    assert.match(String(launch.openai_base_url), /^http:\/\/127\.0\.0\.1:\d+\//);
+    assert.equal(launch.model_providers, undefined);
+    assert.equal(launch.model_provider, undefined);
+    assert.equal(launch.service_tier, 'fast');
+    assert.deepEqual(launch.mcp_servers, { tools: { command: 'tools' } });
+
+    const args = fake.calls.find(c => c.method === 'thread/' + action)!.params as Record<string, any>;
+    assert.equal(Object.hasOwn(args, 'modelProvider'), false);
+    assert.equal(args.threadId, saved ? threadId : undefined);
+    assert.equal((fake.calls.at(-1)!.params as { threadId: string }).threadId, threadId);
+    if (!saved) {
+      assert.equal(args.config, undefined);
+    } else {
+      assert.equal(args.config.model_provider, saved);
+      if (saved === 'openai' || originator === 'codex_cli_rs' || saved === 'configured_monitor') {
+        assert.equal(args.config.model_providers, undefined);
+      } else {
+        assert.deepEqual(Object.keys(args.config.model_providers), [saved]);
+        const route = args.config.model_providers[saved];
+        assert.equal(route.base_url, launch.openai_base_url);
+        assert.equal(route.requires_openai_auth, true);
+        assert.equal(route.supports_websockets, false);
+        assert.equal(route.env_key, undefined);
+      }
+    }
+  });
+}
+
+test('Codex never replaces a failed resume with a fresh conversation or sends the prompt twice', async t => {
+  for (const failAt of ['thread/read', 'thread/resume']) {
+    const fake = createFakeAppServerSession((method) => {
+      if (method === failAt) throw new Error('test provider unavailable');
+      if (method === 'thread/read') return { thread: { id: 'original', modelProvider: 'openai' } };
+      throw new Error('Unexpected follow-up RPC');
+    });
+    const open = t.mock.method(codexAppServer, 'openSession', async () => fake.session);
+    const messages: any[] = [];
+    await codexRuntime.run('preserve me', { sessionId: 'stable-app-id', cwd: process.cwd() },
+      { isWebSocketWriter: true, send: row => messages.push(row) }, runtimeContext('original'));
+    assert.equal(open.mock.callCount(), 1);
+    open.mock.restore();
+    assert.deepEqual(fake.calls.map(c => c.method), failAt === 'thread/read'
+      ? ['thread/read'] : ['thread/read', 'thread/resume']);
+    assert.equal(fake.session.isClosed(), true);
+    assert.deepEqual(messages.filter(m => m.kind === 'error').map(m => m.content), ['test provider unavailable']);
+    assert.deepEqual(messages.filter(m => m.kind === 'complete').map(m => m.exitCode), [1]);
+    assert.ok(!messages.some(m => m.kind === 'session_created'));
+  }
+});
+
 for (const accepted of [false, true]) {
   test(`Codex ${accepted ? 'persists an accepted' : 'does not persist a rejected'} first-turn thread id`, async (t) => {
     const messages: any[] = [];
@@ -124,6 +233,7 @@ for (const resumed of [false, true]) {
       const messages: unknown[] = [];
 
       const fake = createFakeAppServerSession((method, params, controls) => {
+        if (method === 'thread/read') return { thread: { id: 'native-thread', modelProvider: 'openai' } };
         if (method === 'thread/start' || method === 'thread/resume') {
           capturedThreadParams = params as Record<string, unknown>;
           return { thread: { id: 'native-thread' } };
@@ -221,6 +331,7 @@ for (const resumed of [false, true]) {
       let capturedTurnParams: Record<string, unknown> | undefined;
 
       const fake = createFakeAppServerSession((method, params, controls) => {
+        if (method === 'thread/read') return { thread: { id: 'native-thread', modelProvider: 'openai' } };
         if (method === 'thread/start' || method === 'thread/resume') {
           return { thread: { id: 'native-thread' } };
         }
@@ -633,3 +744,63 @@ test('the output of a running command is reported at intervals, and its end only
   emit('turn/completed', { turn: { id: 'turn-1', status: 'completed' } });
   await run;
 });
+
+test('aborting while Codex reads provider metadata prevents resume and clears buffered steers', { timeout: 5000 }, async t => {
+  let startRead!: () => void;
+  let finishRead!: () => void;
+  const reading = new Promise<void>(resolve => { startRead = resolve; });
+  const release = new Promise<void>(resolve => { finishRead = resolve; });
+  const fake = createFakeAppServerSession(async method => {
+    assert.equal(method, 'thread/read');
+    startRead();
+    await release;
+    return { thread: { id: 'existing', modelProvider: 'openai' } };
+  });
+  t.mock.method(codexAppServer, 'openSession', async () => fake.session);
+  const messages: unknown[] = [];
+  const sessionId = 'cancel-during-provider-read';
+  const task = codexRuntime.run('hello', { sessionId }, {
+    isWebSocketWriter: true, send: row => messages.push(row),
+  }, runtimeContext('existing'));
+  await reading;
+  assert.equal(await codexRuntime.injectMessage(sessionId, 'more'), true);
+  assert.equal(await codexRuntime.abort(sessionId), true);
+  finishRead();
+  await task;
+  assert.deepEqual(fake.calls.map(call => call.method), ['thread/read']);
+  assert.ok(fake.session.isClosed());
+  assert.equal(await codexRuntime.injectMessage(sessionId, 'late'), false);
+  assert.deepEqual(messages, []);
+});
+
+for (const stage of ['read', 'resume', 'missing id', 'missing provider', 'thread provider', 'effective provider']) {
+  test(`Codex rejects invalid resume metadata (${stage}) before sending any input`, async t => {
+    const fake = createFakeAppServerSession(method => {
+      if (method === 'thread/read') {
+        return { thread: {
+          id: stage === 'read' ? 'wrong' : 'existing',
+          modelProvider: stage === 'missing provider' ? undefined : 'openai',
+        } };
+      }
+      if (method === 'thread/resume') {
+        return {
+          thread: {
+            id: stage === 'resume' ? 'wrong' : stage === 'missing id' ? undefined : 'existing',
+            modelProvider: stage === 'thread provider' ? 'wrong' : 'openai',
+          },
+          modelProvider: stage === 'effective provider' ? 'wrong' : 'openai',
+        };
+      }
+      throw new Error('Unexpected follow-up RPC');
+    });
+    t.mock.method(codexAppServer, 'openSession', async () => fake.session);
+    const messages: any[] = [];
+    await codexRuntime.run('do not send', { sessionId: 'original' }, {
+      isWebSocketWriter: true, send: row => messages.push(row),
+    }, runtimeContext('existing'));
+    assert.deepEqual(fake.calls.map(c => c.method), stage === 'read' || stage === 'missing provider'
+      ? ['thread/read'] : ['thread/read', 'thread/resume']);
+    assert.equal(messages.filter(m => m.kind === 'error').length, 1);
+    assert.equal(messages.at(-1).exitCode, 1);
+  });
+}

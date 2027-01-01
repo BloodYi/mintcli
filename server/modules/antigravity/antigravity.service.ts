@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+
 import { AppError } from '@/shared/index.js';
 
 type BridgeOptions = {
@@ -63,7 +64,7 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
     try { return await loginPending; } finally { loginPending = null; }
   };
 
-  const request = async (
+  const send = async (
     method: string,
     target: string,
     body?: unknown,
@@ -71,13 +72,11 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
     contentType?: string,
     extraHeaders?: Record<string, string>,
   ): Promise<Response> => {
-    if (!target.startsWith('/api/') || target.includes('..') || target.includes('\\')
-      || !/^\/api\/(?:accounts(?:\/(?:add|switch|[^/?]+(?:\/(?:verification|quota|credits))?))?|acp-info|inspect-route|quota|models|chat|upload|download|fs|agy-fast\/(?:status|check-update|update|config)|think-translate\/(?:config|translate)|conversations(?:\/search|\/[^/?]+(?:\/(?:messages|activate|pin|recall))?)?|turns\/[^/?]+(?:\/(?:events|stop|messages))?)(?:\?[^#]*)?$/.test(target)) {
-      throw new AppError('不支持的 Antigravity 操作。', { code: 'INVALID_ANTIGRAVITY_PATH', statusCode: 400 });
-    }
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        signal?.throwIfAborted();
         if (!cookie) await login();
+        signal?.throwIfAborted();
         const response = await fetcher(new URL(target, url), {
           method, redirect: 'error', signal,
           headers: {
@@ -96,6 +95,16 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
       if (signal?.aborted) throw error;
       throw unavailable(); // Never include upstream URLs, credentials or fetch bodies in public errors.
     }
+  };
+
+  // The generic proxy must never expose private background account operations.
+  const request = async (...args: Parameters<typeof send>): Promise<Response> => {
+    const [, target] = args;
+    if (!target.startsWith('/api/') || target.includes('..') || target.includes('\\')
+      || !/^\/api\/(?:accounts(?:\/(?:add|switch|[^/?]+(?:\/(?:verification|quota|credits))?))?|acp-info|inspect-route|quota|models|chat|upload|download|fs|agy-fast\/(?:status|check-update|update|config)|think-translate\/(?:config|translate)|conversations(?:\/search|\/[^/?]+(?:\/(?:messages|activate|pin|recall))?)?|turns\/[^/?]+(?:\/(?:events|stop|messages))?)(?:\?[^#]*)?$/.test(target)) {
+      throw new AppError('不支持的 Antigravity 操作。', { code: 'INVALID_ANTIGRAVITY_PATH', statusCode: 400 });
+    }
+    return send(...args);
   };
 
   const switchAccount = async (body: unknown, signal?: AbortSignal) => {
@@ -122,12 +131,32 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
         return request('POST', '/api/chat', body, signal);
       });
     },
-    async quotaForAccount(id: string, force: boolean, options?: { includeCredits?: boolean }) {
+    /** Used by agent-connections to start only the requested account's idle subscription window. */
+    async startQuotaWindow(id: string, model: string, signal: AbortSignal): Promise<void> {
+      if (!id || id.length > 256 || /[\\/\u0000-\u001f]|\.\./.test(id)
+        || !/^(?:Gemini Models|Claude and GPT models)$/i.test(model)) {
+        throw new AppError('不支持该 Antigravity 账号或额度组。', { code: 'INVALID_AGY_QUOTA_WINDOW', statusCode: 400 });
+      }
+      signal.throwIfAborted();
+      try {
+        const response = await send('POST', '/api/internal/quota-window', { account_id: id, group: model }, signal);
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw unavailable();
+        }
+        const body = await response.json() as { ok?: boolean; account_id?: string; group?: string };
+        if (body.ok !== true || body.account_id !== id || body.group !== model) throw unavailable();
+      } catch {
+        signal.throwIfAborted();
+        throw new AppError('Antigravity 未确认启动额度窗口。', { code: 'AGY_QUOTA_WINDOW_FAILED', statusCode: 502 });
+      }
+    },
+    async quotaForAccount(id: string, force: boolean, options?: { includeCredits?: boolean; signal?: AbortSignal }) {
       if (typeof id !== 'string' || !id || id.length > 256 || /[\\/\u0000-\u001f]/.test(id)) {
         throw new AppError('请选择已保存的 Antigravity 账号。', { code: 'INVALID_ANTIGRAVITY_ACCOUNT', statusCode: 400 });
       }
       const query = '?force=' + Boolean(force) + (options?.includeCredits === false ? '&credits=false' : '');
-      const response = await request('GET', '/api/accounts/' + encodeURIComponent(id) + '/quota' + query);
+      const response = await request('GET', '/api/accounts/' + encodeURIComponent(id) + '/quota' + query, undefined, options?.signal);
       if (!response.ok) return response;
       const body = await response.json() as Record<string, unknown>;
       if (typeof body.account_id === 'string' && body.account_id && body.account_id !== id) {
@@ -153,5 +182,5 @@ export function createAntigravityBridge(options: BridgeOptions = {}) {
   };
 }
 
-/** Used only by the authenticated module routes to share a server-side agy website session. */
+/** Used by authenticated routes, providers, account management and monitoring to share a private agy session. */
 export const antigravityBridge = createAntigravityBridge();

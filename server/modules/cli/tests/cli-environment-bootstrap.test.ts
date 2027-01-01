@@ -40,10 +40,6 @@ async function runCliBootstrapFixture(isPlatform: boolean): Promise<BootstrapRes
         path.join(fixtureServerDirectory, 'load-env.ts'),
       ),
       copyFile(
-        path.join(applicationRoot, 'server', 'legacy-app-data.ts'),
-        path.join(fixtureServerDirectory, 'legacy-app-data.ts'),
-      ),
-      copyFile(
         path.join(applicationRoot, 'server', 'modules', 'cli', 'cli.ts'),
         path.join(fixtureCliDirectory, 'cli.ts'),
       ),
@@ -134,7 +130,7 @@ export function createCliApplication() {
     const childEnvironment = { ...process.env };
     delete childEnvironment.VITE_IS_PLATFORM;
     delete childEnvironment.DATABASE_PATH;
-    // load-env migrates legacy data directories under HOME; keep that inside the fixture.
+    // Keep all user-level configuration isolated from the real account.
     childEnvironment.HOME = fixtureRoot;
     childEnvironment.USERPROFILE = fixtureRoot;
     const stdout = execFileSync(

@@ -151,7 +151,8 @@ describe('Mobile chat floating header, separate sheets, and popover viewport cla
 
     // Compact plugin labels avoid awkward truncation on mobile tiles.
     const tabs = screen.getAllByRole('tab');
-    expect(tabs.length).toBe(6);
+    expect(tabs.length).toBe(7);
+    expect(tabs.some((tab) => /skills/i.test(tab.textContent ?? ''))).toBe(true);
     expect(screen.getByText('GitHub')).toBeTruthy();
     expect(screen.getByText('Token Monitor')).toBeTruthy();
 

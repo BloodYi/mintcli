@@ -237,6 +237,30 @@ export function resolveCodexConnection(id?: unknown) {
   return { ...item, env: environment(item.home, item.kind === 'api' ? 'api:' + item.id : 'codex') };
 }
 
+// A failed or truncated event stream may still have HTTP status 200.
+async function quotaMessageCompleted(response: Response): Promise<boolean> {
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    return false;
+  }
+  const decoder = new TextDecoder();
+  let body = '';
+  for await (const chunk of response.body) {
+    body += decoder.decode(chunk, { stream: true });
+    if (body.length > 128 * 1024) return false;
+  }
+  body += decoder.decode();
+  for (const line of body.split('\n')) {
+    if (!line.startsWith('data:')) continue;
+    const value = line.slice(5).trim();
+    if (!value || value === '[DONE]') continue;
+    const event = JSON.parse(value);
+    if (event.type === 'response.completed') return event.response?.status === 'completed';
+    if (event.type === 'response.failed' || event.type === 'error') return false;
+  }
+  return false;
+}
+
 /** Used by the authenticated connections router for account and API workflows. */
 export const connectionService = {
   list() {
@@ -456,6 +480,43 @@ export const connectionService = {
       quotaStore.save('codex:' + item.id, 'codex', result);
     }
     return { connectionId: id, ...result };
+  },
+  /** Used by agent-connections to start a quota window without a thread, project, tools, or history. */
+  async startQuotaWindow(id: string, signal: AbortSignal): Promise<void> {
+    try {
+      signal.throwIfAborted();
+      const item = connection(id);
+      if (item.kind !== 'chatgpt' || item.id !== id || isHomeAuthExpired(item.home)) failure('需要官方账号');
+      const env = environment(item.home);
+      const catalog = await readOfficialCatalog(item.home, env);
+      signal.throwIfAborted();
+      // Spark has a separate quota. Prefer a small model and the lightest effort this account offers.
+      const options = catalog.OPTIONS.filter(row => !/(?:^|-)(?:spark|pro)(?:-|$)/i.test(row.value));
+      const model = options.find(row => /(?:^|-)(?:nano|mini)(?:-|$)/i.test(row.value)) ?? options[0];
+      if (!model || connection(id).home !== item.home || logins.get(id)?.status === 'pending') failure('无法选择模型');
+      const effort = ['none', 'minimal', 'low'].find(level => model.effort?.values.some(entry => entry.value === level));
+      const { tokens } = JSON.parse(fs.readFileSync(path.join(item.home, 'auth.json'), 'utf8'));
+      if (typeof tokens?.access_token !== 'string' || !tokens.access_token) failure('需要登录');
+      // Keep the official Responses request independent of the interactive app-server and API relays.
+      const response = await egressFetch('codex', env)('https://chatgpt.com/backend-api/codex/responses', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+        headers: {
+          'Content-Type': 'application/json', Accept: 'text/event-stream', originator: 'codex_cli_rs',
+          Authorization: 'Bearer ' + tokens.access_token,
+          ...(tokens.account_id ? { 'ChatGPT-Account-Id': tokens.account_id } : {}),
+        },
+        body: JSON.stringify({
+          model: model.value, instructions: 'Reply 1.', store: false, stream: true,
+          input: [{ role: 'user', content: [{ type: 'input_text', text: '1' }] }],
+          ...(effort ? { reasoning: { effort } } : {}),
+        }),
+      });
+      if (!await quotaMessageCompleted(response)) failure('Codex 未完成请求');
+      clearAccountQuotaCache(item.home);
+    } catch {
+      // Upstream errors and credential parsing failures can expose account details.
+      failure('Codex 额度窗口启动失败', 502);
+    }
   },
   async consumeReset(id: string, idempotencyKey: string, creditId?: string) {
     const item = connection(id);

@@ -1,5 +1,5 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Check, ChevronLeft, Settings2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { ProviderLoginModal } from '@/modules/provider-auth';
@@ -9,13 +9,16 @@ import SettingsSidebar from '@/modules/settings/SettingsSidebar';
 import AgentsSettingsTab from '@/modules/settings/tabs/agents-settings/AgentsSettingsTab';
 import { PluginSettingsTab } from '@/modules/plugins';
 import { useSettingsController } from '@/modules/settings/hooks/useSettingsController';
+import { useSettingsMedia } from '@/modules/settings/hooks/useSettingsMedia';
 import { useWebPush } from '@/modules/settings/hooks/useWebPush';
-import type { AgentSettingsProject } from '@/shared/types';
+import type { AgentSettingsProject, AppearancePage, SettingsMainTab } from '@/shared/types';
 import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
+import { readPreferenceSaveStatus, retryPreferenceSave, subscribeToPreferenceSaves } from '@/shared/userSettings';
 import { getDesktopNotificationsBridge } from '@/shared/utils';
+import '@/modules/settings/settings.css';
 
 const AppearanceSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/AppearanceSettingsTab'));
-const UiAdjustmentSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/UiAdjustmentSettingsTab'));
+const SkillsSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/SkillsSettingsTab'));
 const CredentialsSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/api-settings/CredentialsSettingsTab'));
 const VoiceSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/VoiceSettingsTab'));
 const GitSettingsTab = lazyPanel(() => import('@/modules/settings/tabs/git-settings/GitSettingsTab'));
@@ -40,14 +43,32 @@ type DesktopNotificationsState = {
 };
 
 /** Exported as the settings module's public entry point and rendered by the sidebar module as its settings dialog. */
-function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: SettingsProps) {
+export default function Settings({ isOpen, onClose, projects = [], initialTab = 'tools' }: SettingsProps) {
   const { t } = useTranslation('settings');
+  const singlePane = useSettingsMedia('(max-width: 567px), (max-width: 767px) and (min-height: 500px)');
+  // The account store debounces appearance edits while the preview changes immediately.
+  const preferenceStatus = useSyncExternalStore(subscribeToPreferenceSaves, readPreferenceSaveStatus);
+  const dialog = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef(onClose);
+  // SidebarModals mounts a fresh dialog for each open or shortcut. On phones
+  // only an explicit destination skips the index.
+  const [detailOpen, setDetailOpen] = useState(initialTab !== 'tools');
+  const detailVisible = !singlePane || detailOpen;
+  const initialPage: AppearancePage = initialTab === 'ui' ? 'layout'
+    : initialTab === 'appearance:preferences' ? 'preferences' : 'theme';
+  // Keep the user's place in Appearance when switching to another category.
+  const [appearancePage, setAppearancePage] = useState<AppearancePage>(initialPage);
+  // A new search can target the same page, so each request has its own identity.
+  const [highlight, setHighlight] = useState<{ query: string } | null>(null);
   const desktopNotificationsBridge = useMemo(() => getDesktopNotificationsBridge() as any, []);
+  // Desktop notifications are owned by the native bridge and can change outside this panel.
   const [desktopNotificationsState, setDesktopNotificationsState] = useState<DesktopNotificationsState | null>(null);
   const {
     activeTab,
     setActiveTab,
-    saveStatus,
+    saveStatus: controllerStatus,
     projectSortOrder,
     setProjectSortOrder,
     codeEditorSettings,
@@ -68,8 +89,10 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     handleLoginComplete,
   } = useSettingsController({
     isOpen,
-    initialTab
+    initialTab,
+    detailVisible,
   });
+  const saveStatus = controllerStatus === 'error' ? controllerStatus : preferenceStatus ?? controllerStatus;
 
   const {
     permission: pushPermission,
@@ -127,30 +150,59 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     });
   };
 
-  // Escape closes Settings, matching the other modals in the app. Layers that open
-  // on top of it — nested modals, dropdown menus — mark themselves with
-  // `data-escape-layer` and get the Escape first, so dismissing a menu never also
-  // pulls Settings out from under the user.
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
+  const openTab = (tab: SettingsMainTab, page?: AppearancePage, query?: string) => {
+    setActiveTab(tab);
+    if (page) setAppearancePage(page);
+    setHighlight(query ? { query } : null);
+    setDetailOpen(true);
+  };
 
+  useLayoutEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+  }, [activeTab, appearancePage, detailVisible, highlight]);
+
+  // Parent renders during streaming must not reset focus or replace the original trigger.
+  useLayoutEffect(() => { closeRef.current = onClose; }, [onClose]);
+
+  // A nested dialog or a portalled menu owns the keyboard until it closes.
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const trigger = document.activeElement;
+    const panel = dialog.current;
+    const close = () => closeRef.current();
+    panel?.focus({ preventScroll: true });
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || document.querySelector('[data-escape-layer]')) {
-        return;
+      if (!panel || event.defaultPrevented || event.isComposing || document.querySelector('[data-escape-layer]')) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
       }
-      onClose();
+      if (event.key !== 'Tab' || !panel.contains(document.activeElement)) return;
+      const focusable = Array.from(panel.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]',
+      )).filter((element) => element.tabIndex >= 0 && element.getClientRects().length);
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      if (first && last && (document.activeElement === panel ||
+        (event.shiftKey ? document.activeElement === first : document.activeElement === last))) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
     };
-
     window.addEventListener('keydown', handleKeyDown);
-    // The account manager opens over the chat, so Settings gets out of its way.
-    window.addEventListener(OPEN_ACCOUNT_MANAGER_EVENT, onClose);
+    window.addEventListener(OPEN_ACCOUNT_MANAGER_EVENT, close);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener(OPEN_ACCOUNT_MANAGER_EVENT, onClose);
+      window.removeEventListener(OPEN_ACCOUNT_MANAGER_EVENT, close);
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
+
+  useLayoutEffect(() => {
+    if (!singlePane || !isOpen) return;
+    if (detailOpen) back.current?.focus({ preventScroll: true });
+    else dialog.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus({ preventScroll: true });
+  }, [singlePane, detailOpen, isOpen]);
 
   // A click only counts as "outside" when it both started and ended on the backdrop:
   // releasing on the backdrop after selecting text inside the panel must not close it.
@@ -175,11 +227,12 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
     return null;
   }
 
+  const currentLabel = t(`mainTabs.${activeTab === 'api' ? 'apiTokens' : activeTab}`);
   const isAuthenticated = Boolean(loginProvider && providerAuthStatus[loginProvider].authenticated);
 
   return (
     <div
-      className="modal-backdrop fixed inset-0 z-[9999] flex items-center justify-center bg-background/80 backdrop-blur-sm md:p-4"
+      className="settings-backdrop modal-backdrop fixed inset-0 z-[9999] flex items-center justify-center"
       onMouseDown={handleBackdropMouseDown}
       onClick={handleBackdropClick}
     >
@@ -188,94 +241,119 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
         role="dialog"
         aria-modal="true"
         aria-label={t('title')}
-        className="flex h-full w-full flex-col overflow-hidden border border-border bg-background shadow-2xl md:h-[90vh] md:max-w-4xl md:rounded-xl"
+        ref={dialog}
+        tabIndex={-1}
+        className="settings-shell"
+        data-single-pane={singlePane}
+        data-detail={detailVisible}
       >
-        {/* Header */}
-        <div className="flex flex-shrink-0 items-center justify-between border-b border-border px-4 py-3 md:px-5">
-          <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
-          <div className="flex items-center gap-2">
+        <header className="settings-header">
+          {singlePane && detailVisible ? (
+            <button
+              ref={back}
+              type="button" className="settings-header-action"
+              aria-label={t('navigation.back')} onClick={() => setDetailOpen(false)}
+            ><ChevronLeft size={20} aria-hidden /></button>
+          ) : <span className="settings-mark"><Settings2 size={18} aria-hidden /></span>}
+          <h2>{singlePane && detailVisible ? currentLabel : t('title')}</h2>
+          <div className="settings-header-end">
+            {saveStatus === 'saving' && <span role="status" className="text-xs text-muted-foreground">{t('saveStatus.saving')}</span>}
             {saveStatus === 'success' && (
-              <span className="animate-in fade-in text-xs text-muted-foreground">{t('saveStatus.success')}</span>
+              <span role="status" className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <Check size={14} aria-hidden />{t('saveStatus.success')}
+              </span>
+            )}
+            {saveStatus === 'error' && (
+              <span role="alert" className="inline-flex items-center gap-1 text-xs text-destructive">
+                {t('saveStatus.error')}
+                {preferenceStatus === 'error' && (
+                  <button type="button" className="min-h-11 min-w-11 underline underline-offset-2" onClick={retryPreferenceSave}>
+                    {t('common:buttons.retry')}
+                  </button>
+                )}
+              </span>
             )}
             <Button
-              variant="ghost"
-              size="sm"
-              onClick={onClose}
-              className="h-10 w-10 touch-manipulation p-0 text-muted-foreground hover:text-foreground active:bg-accent/50"
-            >
-              <X className="h-5 w-5" />
-            </Button>
+              variant="ghost" size="sm" onClick={onClose}
+              aria-label={t('navigation.close')} className="settings-header-action"
+            ><X size={19} aria-hidden /></Button>
           </div>
-        </div>
+        </header>
 
-        {/* Body: sidebar + content */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row">
-          <SettingsSidebar activeTab={activeTab} onChange={setActiveTab} />
+        <div className="settings-body">
+          <SettingsSidebar activeTab={activeTab} onChange={openTab} />
+          {detailVisible && (
+            <main key={activeTab} ref={content} aria-label={currentLabel} className="settings-main settings-pane-enter">
+              <div className="settings-panel min-w-0 p-4 md:p-6">
+                {!singlePane && <h2 className="settings-panel-title">{currentLabel}</h2>}
+                <Suspense fallback={<div role="status">{t('common:status.loading')}</div>}>
+                  {activeTab === 'appearance' && (
+                    <AppearanceSettingsTab
+                      page={appearancePage}
+                      onPageChange={(page) => {
+                        setHighlight(null);
+                        setAppearancePage(page);
+                      }}
+                      highlight={highlight}
+                      projectSortOrder={projectSortOrder}
+                      onProjectSortOrderChange={setProjectSortOrder}
+                      codeEditorSettings={codeEditorSettings}
+                      onCodeEditorWordWrapChange={(value) => updateCodeEditorSetting('wordWrap', value)}
+                      onCodeEditorShowMinimapChange={(value) => updateCodeEditorSetting('showMinimap', value)}
+                      onCodeEditorLineNumbersChange={(value) => updateCodeEditorSetting('lineNumbers', value)}
+                      onCodeEditorFontSizeChange={(value) => updateCodeEditorSetting('fontSize', value)}
+                    />
+                  )}
 
-          {/* Content */}
-          <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
-            <div key={activeTab} className="settings-content-enter min-w-0 space-y-6 overflow-x-hidden p-4 pb-safe-area-inset-bottom md:space-y-8 md:p-6">
-              <Suspense fallback={<div role="status">{t('common:status.loading')}</div>}>
-                {activeTab === 'appearance' && (
-                  <AppearanceSettingsTab
-                    projectSortOrder={projectSortOrder}
-                    onProjectSortOrderChange={setProjectSortOrder}
-                    codeEditorSettings={codeEditorSettings}
-                    onCodeEditorWordWrapChange={(value) => updateCodeEditorSetting('wordWrap', value)}
-                    onCodeEditorShowMinimapChange={(value) => updateCodeEditorSetting('showMinimap', value)}
-                    onCodeEditorLineNumbersChange={(value) => updateCodeEditorSetting('lineNumbers', value)}
-                    onCodeEditorFontSizeChange={(value) => updateCodeEditorSetting('fontSize', value)}
-                  />
-                )}
+                  {activeTab === 'git' && <GitSettingsTab />}
 
-                {activeTab === 'ui' && <UiAdjustmentSettingsTab />}
+                  {activeTab === 'agents' && (
+                    <AgentsSettingsTab
+                      providerAuthStatus={providerAuthStatus}
+                      onProviderLogin={openLoginForProvider}
+                      claudePermissions={claudePermissions}
+                      onClaudePermissionsChange={setClaudePermissions}
+                      cursorPermissions={cursorPermissions}
+                      onCursorPermissionsChange={setCursorPermissions}
+                      codexPermissionMode={codexPermissionMode}
+                      onCodexPermissionModeChange={setCodexPermissionMode}
+                      projects={projects}
+                    />
+                  )}
 
-                {activeTab === 'git' && <GitSettingsTab />}
+                  {activeTab === 'skills' && <SkillsSettingsTab projects={projects} />}
 
-                {activeTab === 'agents' && (
-                  <AgentsSettingsTab
-                    providerAuthStatus={providerAuthStatus}
-                    onProviderLogin={openLoginForProvider}
-                    claudePermissions={claudePermissions}
-                    onClaudePermissionsChange={setClaudePermissions}
-                    cursorPermissions={cursorPermissions}
-                    onCursorPermissionsChange={setCursorPermissions}
-                    codexPermissionMode={codexPermissionMode}
-                    onCodexPermissionModeChange={setCodexPermissionMode}
-                    projects={projects}
-                  />
-                )}
+                  {activeTab === 'tasks' && <TasksSettingsTab />}
 
-                {activeTab === 'tasks' && <TasksSettingsTab />}
+                  {activeTab === 'browser' && <BrowserUseSettingsTab />}
 
-                {activeTab === 'browser' && <BrowserUseSettingsTab />}
+                  {activeTab === 'notifications' && (
+                    <NotificationsSettingsTab
+                      notificationPreferences={notificationPreferences}
+                      onNotificationPreferencesChange={setNotificationPreferences}
+                      pushPermission={pushPermission}
+                      isPushSubscribed={isPushSubscribed}
+                      isPushLoading={isPushLoading}
+                      onEnablePush={() => updatePush(true)}
+                      onDisablePush={() => updatePush(false)}
+                      isDesktop={Boolean(desktopNotificationsBridge)}
+                      desktopNotifications={desktopNotificationsState}
+                      onEnableDesktopNotifications={handleEnableDesktopNotifications}
+                      onDisableDesktopNotifications={handleDisableDesktopNotifications}
+                    />
+                  )}
 
-                {activeTab === 'notifications' && (
-                  <NotificationsSettingsTab
-                    notificationPreferences={notificationPreferences}
-                    onNotificationPreferencesChange={setNotificationPreferences}
-                    pushPermission={pushPermission}
-                    isPushSubscribed={isPushSubscribed}
-                    isPushLoading={isPushLoading}
-                    onEnablePush={() => updatePush(true)}
-                    onDisablePush={() => updatePush(false)}
-                    isDesktop={Boolean(desktopNotificationsBridge)}
-                    desktopNotifications={desktopNotificationsState}
-                    onEnableDesktopNotifications={handleEnableDesktopNotifications}
-                    onDisableDesktopNotifications={handleDisableDesktopNotifications}
-                  />
-                )}
+                  {activeTab === 'api' && <CredentialsSettingsTab />}
 
-                {activeTab === 'api' && <CredentialsSettingsTab />}
+                  {activeTab === 'voice' && <VoiceSettingsTab />}
 
-                {activeTab === 'voice' && <VoiceSettingsTab />}
+                  {activeTab === 'plugins' && <PluginSettingsTab />}
 
-                {activeTab === 'plugins' && <PluginSettingsTab />}
-
-                {activeTab === 'about' && <AboutTab />}
-              </Suspense>
-            </div>
-          </main>
+                  {activeTab === 'about' && <AboutTab />}
+                </Suspense>
+              </div>
+            </main>
+          )}
         </div>
       </div>
 
@@ -292,4 +370,3 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
   );
 }
 
-export default Settings;

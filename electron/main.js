@@ -931,7 +931,8 @@ async function bootstrap() {
   app.setAboutPanelOptions({
     applicationName: APP_NAME,
     applicationVersion: app.getVersion(),
-    copyright: 'mintcli (modified from CloudCLI UI, AGPL-3.0-or-later)',
+    credits: 'MintCLI brings AI coding CLIs and compatible APIs together in one interface.',
+    copyright: 'AGPL-3.0-or-later · See LICENSE and NOTICE for attribution',
   });
 
   localServer = new LocalServerController({

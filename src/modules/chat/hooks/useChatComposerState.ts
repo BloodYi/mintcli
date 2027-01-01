@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { api, readApiJson } from '@/shared/api';
 import { shouldSubmitOnEnterKey, useIsTouchMobileOrTablet } from '@/shared/hooks/useDeviceSettings';
 import type { ChatAttachment, ChatMessage, LLMProvider, MarkSessionProcessing, PendingPermissionRequest, PermissionMode, Project, ProjectSession, QueuedDraft, SessionActivityMap, SessionEstablishedContext, SlashCommand } from '@/shared/types';
+import { chatDraftFiles } from '@/shared/chatDraftFiles';
 import { draftGeneration, readDraftText, subscribeToChatDrafts, writeDraftText } from '@/shared/chatDrafts';
 import { describeBackgroundTask, ownBackgroundTasks } from '@/modules/chat/utils/backgroundTasks';
 import { createFakeSubmitEvent } from '@/modules/chat/utils/composerSubmit';
@@ -91,7 +92,8 @@ type UseChatComposerStateArgs = {
 
 const isImageAttachment = (attachment: ChatAttachment) => {
   if (attachment.mimeType?.startsWith('image/')) return true;
-  return /\.(gif|jpe?g|png|svg|webp)$/i.test(attachment.path || attachment.name || '');
+  const image = /\.(avif|gif|jpe?g|png|svg|webp)$/i;
+  return image.test(attachment.path ?? '') || image.test(attachment.name ?? '');
 };
 
 export function useChatComposerState({
@@ -128,39 +130,29 @@ export function useChatComposerState({
 }: UseChatComposerStateArgs) {
   const { t } = useTranslation('chat');
   const isTouchMobileOrTablet = useIsTouchMobileOrTablet();
-  // The composer text together with the chat scope it belongs to. They are one
-  // state rather than a value plus a ref because they have to move in lockstep:
-  // on a session switch there is one commit where the scope has already changed
-  // while the text has not, and anything that persisted the text in that commit
-  // would write the previous session's message into the new session's draft.
-  // A ref cannot express this — React evaluates a state updater eagerly, so a
-  // ref set inside one is already ahead by the time the effects run.
-  //
-  // Restored synchronously from the draft mirror so a reload shows what was
-  // being typed on the first paint rather than after the drafts request lands.
-  /**
-   * The already-sent message the composer is currently replacing, or null.
-   *
-   * Holds the anchor rather than the message, because that is all the send
-   * needs and it keeps a stale message object from being captured while the
-   * transcript refreshes underneath the composer. The scope is there because
-   * the composer outlives a chat switch, and what is sent in another chat
-   * replaces nothing.
-   */
+  const selectedProjectId = selectedProject?.projectId;
+  // Prefer the stable backend-allocated id (selectedSession.id) but fall back
+  // to currentSessionId for a just-established session that hasn't been
+  // handed back to the parent's `selectedSession` prop yet.
+  const sessionKey = selectedSession?.id || currentSessionId || null;
+  // The chat scope a draft belongs to: the open session, or the project for a
+  // chat that has not been sent yet and so has no session id. Drafts used to be
+  // keyed by project alone, so every session in a project shared one draft.
+  const draftScope = sessionKey ?? (selectedProjectId ? `project:${selectedProjectId}` : null);
+  // An edit replaces a transcript row only in the conversation where it began.
   const [editing, setEditing] = useState<{ scope: string | null; anchorId: string } | null>(null);
 
+  // The scope travels with its text so the persistence effect can never write
+  // the previous chat's draft under a new session ID during navigation.
   const [inputState, setInputState] = useState<{ scope: string | null; value: string }>(() => {
     if (typeof window === 'undefined') {
       return { scope: null, value: '' };
     }
-    const initialScope = selectedSession?.id || currentSessionId
-      || (selectedProject ? `project:${selectedProject.projectId}` : null);
-    return {
-      scope: initialScope,
-      value: initialScope ? readDraftText(initialScope) : '',
-    };
+    return { scope: draftScope, value: draftScope ? readDraftText(draftScope) : '' };
   });
-  const input = inputState.value;
+  // A navigation render already displays the new files, so use its text on that same paint.
+  const input = inputState.scope === draftScope ? inputState.value : draftScope ? readDraftText(draftScope) : '';
+  // Expand a long prompt without changing its draft.
   const [isTextareaExpanded, setIsTextareaExpanded] = useState(false);
   const reviewComments = useProjectReviewComments(selectedProject?.projectId);
   const reviewCommentsRef = useRef(reviewComments);
@@ -174,15 +166,6 @@ export function useChatComposerState({
   const lastAutosizedInputRef = useRef<string | null>(null);
   const handleSubmitRef = useRef<ComposerSubmit | null>(null);
   const inputValueRef = useRef(input);
-  const selectedProjectId = selectedProject?.projectId;
-  // Prefer the stable backend-allocated id (selectedSession.id) but fall back
-  // to currentSessionId for a just-established session that hasn't been
-  // handed back to the parent's `selectedSession` prop yet.
-  const sessionKey = selectedSession?.id || currentSessionId || null;
-  // The chat scope a draft belongs to: the open session, or the project for a
-  // chat that has not been sent yet and so has no session id. Drafts used to be
-  // keyed by project alone, so every session in a project shared one draft.
-  const draftScope = sessionKey ?? (selectedProjectId ? `project:${selectedProjectId}` : null);
   const draftScopeRef = useRef(draftScope);
   draftScopeRef.current = draftScope;
   // Keep the submitted draft's choice live through uploads and session creation.
@@ -200,9 +183,12 @@ export function useChatComposerState({
   const { isComposing } = useImeComposition();
 
   const setInput = useCallback<Dispatch<SetStateAction<string>>>((next) => {
+    const scope = draftScopeRef.current;
     setInputState((previous) => ({
-      scope: draftScopeRef.current,
-      value: typeof next === 'function' ? next(previous.value) : next,
+      scope,
+      value: typeof next === 'function'
+        ? next(previous.scope === scope ? previous.value : scope ? readDraftText(scope) : '')
+        : next,
     }));
   }, []);
   const sessionKeyRef = useRef(sessionKey);
@@ -310,13 +296,12 @@ export function useChatComposerState({
   const {
     attachedFiles,
     setAttachedFiles,
-    attachedFilesRef,
     attachmentUploads,
     isSubmittingUpload,
     fileErrors,
     pasteNotice,
     forceRawPasteUntilRef,
-    seedUploadedAttachmentStates,
+    consumeAttachments,
     clearAttachedFiles,
     ensureAttachmentsUploaded,
     removeAttachment,
@@ -327,7 +312,7 @@ export function useChatComposerState({
     getInputProps,
     isDragActive,
     openAttachmentPicker,
-  } = useComposerAttachments(selectedProjectRef);
+  } = useComposerAttachments(selectedProjectRef, draftScope);
 
   const buildSendOptions = useSendOptions({
     connectionId,
@@ -354,19 +339,6 @@ export function useChatComposerState({
     loadingRef.current = isLoading;
   }, [processingSessions, isLoading]);
 
-  const consumeAttachments = useCallback((submitted: File[]) => {
-    if (!submitted.length) return;
-    if (attachedFilesRef.current === submitted) {
-      clearAttachedFiles();
-      return;
-    }
-    // The attachment hook keys upload records by File, including same-name files.
-    for (const file of submitted) {
-      const index = attachedFilesRef.current.indexOf(file);
-      if (index >= 0) removeAttachment(index);
-    }
-  }, [attachedFilesRef, clearAttachedFiles, removeAttachment]);
-
   const { backgroundSendPrompt, askBeforeSendingOverBackgroundWork, resolveBackgroundSendPrompt } = useBackgroundSendPrompt();
 
   // An old composer may finish uploading after its account has signed out.
@@ -374,7 +346,6 @@ export function useChatComposerState({
   const {
     queuedDraft,
     setQueuedDraft,
-    queuedDraftSessionRef,
     queueMessage,
     editQueuedDraft,
     deleteQueuedDraft,
@@ -388,10 +359,8 @@ export function useChatComposerState({
     textareaRef,
     setIsTextareaExpanded,
     resetCommandMenuState,
-    attachedFilesRef,
     setAttachedFiles,
-    clearAttachedFiles,
-    seedUploadedAttachmentStates,
+    consumeAttachments,
     recordSentMessage,
     addMessage,
     t,
@@ -491,7 +460,7 @@ export function useChatComposerState({
           recordSentMessage(currentInput);
           setInput('');
           inputValueRef.current = '';
-          clearAttachedFiles({ abortInFlight: true });
+          clearAttachedFiles();
           resetCommandMenuState();
           setIsTextareaExpanded(false);
           if (textareaRef.current) {
@@ -595,7 +564,6 @@ export function useChatComposerState({
         }
         if (choice === 'queue') {
           if (queuedSubmission) {
-            queuedDraftSessionRef.current = sessionKey;
             setQueuedDraft(queuedSubmission);
             return;
           }
@@ -606,7 +574,6 @@ export function useChatComposerState({
             uploadedAttachments,
             options: buildSendOptions(messageContent),
           }, targetSessionId, currentInput);
-          if (persisted && submittedScope === draftScopeRef.current) consumeAttachments(currentAttachments);
           if (persisted && activeReviewComments.length) {
             consumeReviewComments(selectedProject.projectId, activeReviewComments);
           }
@@ -676,6 +643,7 @@ export function useChatComposerState({
       if (!queuedSubmission && submittedScope && readDraftText(submittedScope) === submittedText) {
         writeDraftText(submittedScope, '');
       }
+      if (!queuedSubmission) consumeAttachments(currentAttachments);
       setEditing((current) => (current?.scope === submittedScope ? null : current));
       if (stillOpen) {
         if (createdSessionName !== undefined) {
@@ -685,7 +653,6 @@ export function useChatComposerState({
             summary: createdSessionName,
           });
         }
-        if (!queuedSubmission) consumeAttachments(currentAttachments);
         addMessage(userMessage);
         setIsUserScrolledUp(false);
         setTimeout(() => scrollToBottom(), 100);
@@ -725,13 +692,11 @@ export function useChatComposerState({
       onOpenSideChat,
       provider,
       queueMessage,
-      queuedDraftSessionRef,
       recordSentMessage,
       resetCommandMenuState,
       scrollToBottom,
       selectedProject,
       sendMessage,
-      sessionKey,
       setQueuedDraft,
       addMessage,
       setIsUserScrolledUp,
@@ -783,9 +748,9 @@ export function useChatComposerState({
     if (send) handleSubmitRef.current?.(createFakeSubmitEvent());
   }, [setInput]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     inputValueRef.current = input;
-  }, [input]);
+  }, [draftScope, input]);
 
   // Swap in the open scope's draft, and pick up one that arrives from another
   // device with the hydrated drafts.
@@ -997,16 +962,25 @@ export function useChatComposerState({
     inputValueRef.current = '';
   }, [setInput]);
 
-  const loadRecalledInput = useCallback((value: string) => {
-    setEditing(null);
-    setInput(value);
-    inputValueRef.current = value;
+  const loadRecalledInput = useCallback((scope: string, value: string, attachments: unknown[]) => {
+    if (composerGeneration.current !== draftGeneration()) return;
+    const visible = draftScopeRef.current === scope;
+    const pending = visible ? inputValueRef.current : readDraftText(scope);
+    // Keep an unsent draft, including edits made while the server was rewinding.
+    const restored = pending && pending !== value ? [value, pending].filter(Boolean).join('\n\n') : value;
+    const files = chatDraftFiles.fromHistory(attachments);
+    if (files.length) chatDraftFiles.write(scope, [...files, ...chatDraftFiles.read(scope)]);
+    writeDraftText(scope, restored);
+    setEditing((current) => current?.scope === scope ? null : current);
+    if (!visible) return;
+    setInput(restored);
+    inputValueRef.current = restored;
     // Double rAF ensures focus lands on the composer even after a confirmation
     // dialog unmounts and runs its focus-restoration effect.
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
         const textarea = textareaRef.current;
-        if (!textarea) return;
+        if (!textarea || draftScopeRef.current !== scope || composerGeneration.current !== draftGeneration()) return;
         textarea.focus();
         const caretPosition = textarea.value.length;
         textarea.setSelectionRange(caretPosition, caretPosition);

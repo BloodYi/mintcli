@@ -558,6 +558,8 @@ export const api = {
     overage: (id: string, force = false, signal?: AbortSignal) => get('/api/agent-connections/' + encodeURIComponent(id) + '/overage' + query({ force }), { signal }),
     setOverage: (id: string, body: { enabled: boolean; hardLimitDollars?: number }) =>
       post('/api/agent-connections/' + encodeURIComponent(id) + '/overage', body),
+    setQuotaAutoStart: (id: string, enabled: boolean) =>
+      post('/api/agent-connections/' + encodeURIComponent(id) + '/quota-auto-start', { enabled }),
     select: (id: string, sessionId?: string | null) => post('/api/agent-connections/' + encodeURIComponent(id) + '/select', sessionId ? { sessionId } : {}),
     quota: (id: string, force = false, signal?: AbortSignal) => get('/api/agent-connections/' + encodeURIComponent(id) + '/quota' + query({ force }), { signal }),
     saveClaude: (body: unknown) => post('/api/agent-connections/claude/accounts', body),
@@ -984,6 +986,8 @@ export const api = {
       get(`/api/providers/${encodeURIComponent(provider)}/skills${query({ workspacePath })}`),
     saveSkills: (provider: string, payload: unknown) =>
       post(`/api/providers/${provider}/skills`, payload),
+    translateSkills: (items: Array<{ key: string; name: string; description: string }>, options?: { cacheOnly?: boolean }) =>
+      post('/api/providers/skills/translate', { items, cacheOnly: options?.cacheOnly === true }),
   },
 
   // Slash commands

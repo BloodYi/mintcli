@@ -77,6 +77,7 @@ export default function SidebarModals({
         ReactDOM.createPortal(
           <Suspense fallback={loading(onCloseSettings)}>
             <Settings
+              key={settingsInitialTab}
               isOpen={showSettings}
               onClose={onCloseSettings}
               projects={settingsProjects}

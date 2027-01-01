@@ -9,7 +9,7 @@ import http from 'http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import { codexConnectionsRoutes } from './modules/codex-connections/index.js';
-import { agentConnectionsRoutes, warmCliAccounts } from './modules/agent-connections/index.js';
+import { agentConnectionsRoutes, quotaAutoStart, warmCliAccounts } from './modules/agent-connections/index.js';
 import { egressRoutes } from './modules/egress/index.js';
 import { tokenMonitorRoutes, tokenMonitorService } from './modules/token-monitor/index.js';
 import { githubRoutes, prWatchService } from './modules/github/index.js';
@@ -267,8 +267,7 @@ function isAllowedCorsOrigin(origin: string, req: Request): boolean {
     if (configuredCorsOrigins.includes(origin)) {
         return true;
     }
-    // cloudcli:// is the scheme of desktop builds made before the rename.
-    if (origin.startsWith('app://') || origin.startsWith('mintcli://') || origin.startsWith('cloudcli://')) {
+    if (origin.startsWith('app://') || origin.startsWith('mintcli://')) {
         return true;
     }
     if (origin === 'null') {
@@ -279,6 +278,11 @@ function isAllowedCorsOrigin(origin: string, req: Request): boolean {
     try {
         parsedOrigin = new URL(origin);
     } catch {
+        return false;
+    }
+
+    // Only web origins can qualify via the host or loopback checks below.
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
         return false;
     }
 
@@ -673,6 +677,7 @@ async function startServer() {
             secretRequestsService.startCleanupTimer();
             restartContinuationService.scheduleStartupRecovery();
             warmCliAccounts();
+            quotaAutoStart.start();
 
             // Start server-side plugin processes for enabled plugins
             startEnabledPluginServers().catch(err => {
@@ -745,6 +750,7 @@ async function startServer() {
             }, 15_000);
             forceExitTimer.unref();
 
+            quotaAutoStart.close();
             closeScheduledMessageDispatcher();
             restartContinuationService.close();
             prWatchService.stopPoller();

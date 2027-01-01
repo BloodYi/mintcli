@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 
+import { SHORT_TOUCH_SCREEN_QUERY } from '@/shared/constants';
+
 type UseDeviceSettingsOptions = {
   mobileBreakpoint?: number;
   trackMobile?: boolean;
@@ -11,7 +13,7 @@ const getIsMobile = (mobileBreakpoint: number): boolean => {
     return false;
   }
 
-  return window.innerWidth < mobileBreakpoint;
+  return window.innerWidth < mobileBreakpoint || Boolean(window.matchMedia?.(SHORT_TOUCH_SCREEN_QUERY).matches);
 };
 
 const getIsPWA = (): boolean => {
@@ -173,6 +175,7 @@ export function useDeviceSettings(options: UseDeviceSettingsOptions = {}) {
     trackPWA = true
   } = options;
 
+  // Keep the workspace, drawer and composer in sync as the device rotates.
   const [isMobile, setIsMobile] = useState<boolean>(() => (
     trackMobile ? getIsMobile(mobileBreakpoint) : false
   ));
@@ -189,11 +192,14 @@ export function useDeviceSettings(options: UseDeviceSettingsOptions = {}) {
       setIsMobile(getIsMobile(mobileBreakpoint));
     };
 
+    const shortTouch = window.matchMedia?.(SHORT_TOUCH_SCREEN_QUERY);
     checkMobile();
     window.addEventListener('resize', checkMobile);
+    shortTouch?.addEventListener?.('change', checkMobile);
 
     return () => {
       window.removeEventListener('resize', checkMobile);
+      shortTouch?.removeEventListener?.('change', checkMobile);
     };
   }, [mobileBreakpoint, trackMobile]);
 

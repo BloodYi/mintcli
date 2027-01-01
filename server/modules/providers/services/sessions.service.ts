@@ -593,8 +593,8 @@ export const sessionsService = {
 
   /**
    * Immediately recalls a user message (and every turn after it) from any
-   * point in a conversation across all providers, returning the recalled text
-   * so the frontend can restore it into the composer for editing and resending.
+   * point in a conversation across all providers. Return the original prompt
+   * and its own attachments before that row disappears from history.
    */
   async recallSessionMessage(
     sessionId: string,
@@ -607,6 +607,8 @@ export const sessionsService = {
   ): Promise<{
     sessionId: string;
     recalledContent: string;
+    recalledImages?: unknown[];
+    recalledFiles?: unknown[];
     removedCount: number;
     remainingCount: number;
     isLatestUserMessage: boolean;
@@ -795,6 +797,8 @@ export const sessionsService = {
       return {
         sessionId,
         recalledContent: recalledMessage.content || '',
+        ...(Array.isArray(recalledMessage.images) ? { recalledImages: recalledMessage.images } : {}),
+        ...(Array.isArray(recalledMessage.files) ? { recalledFiles: recalledMessage.files } : {}),
         removedCount: allMessages.length - cutIndex,
         remainingCount: keptMessages.length,
         isLatestUserMessage,

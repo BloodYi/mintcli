@@ -10,8 +10,17 @@ function responseCapturePath(sessionId: string): string {
   return path.join(os.homedir(), '.mintcli', 'token-monitor', encodeURIComponent(sessionId) + '.jsonl');
 }
 
-/** Used by Codex runtime to observe response model labels without persisting prompts, headers or reasoning. */
-export async function startResponseCapture(upstream: string, sessionId: string | undefined, fetchUpstream: typeof globalThis.fetch = globalThis.fetch) {
+/**
+ * The Codex runtime uses a per-turn loopback endpoint to observe model labels.
+ * For an API connection, only the fixed upstream receives its selected key.
+ * Prompts, credentials and reasoning are never written to the monitor log.
+ */
+export async function startResponseCapture(
+  upstream: string,
+  sessionId: string | undefined,
+  fetchUpstream: typeof globalThis.fetch = globalThis.fetch,
+  apiKey?: string,
+) {
   const secret = randomUUID();
   const prefix = '/' + secret;
   const turnId = randomUUID();
@@ -27,9 +36,17 @@ export async function startResponseCapture(upstream: string, sessionId: string |
   const server = createServer(async (request, reply) => {
     if (!request.url?.startsWith(prefix + '/')) { reply.writeHead(404).end(); return; }
     const suffix = request.url.slice(prefix.length);
+    // Codex probes WebSockets on its built-in route. A 426 response selects
+    // SSE immediately, before any upgrade request can reach the upstream.
+    if (request.headers.upgrade) {
+      const probe = request.method === 'GET' && request.headers.upgrade.toLowerCase() === 'websocket'
+        && suffix.split('?')[0] === '/responses';
+      reply.writeHead(probe ? 426 : 404, { connection: 'close' }).end();
+      return;
+    }
     // This listener is a per-turn relay to one fixed endpoint, never an open proxy.
     const isModelsRequest = request.method === 'GET' && /^\/models(?:\?|$)/.test(suffix);
-    const isResponsesRequest = /^\/responses(?:\/(?:compact|input_tokens))?(?:\?|$)/.test(suffix);
+    const isResponsesRequest = request.method === 'POST' && /^\/responses(?:\/(?:compact|input_tokens))?(?:\?|$)/.test(suffix);
     const isImagesRequest = request.method === 'POST' && /^\/images\/(?:generations|edits)(?:\?|$)/.test(suffix);
     if (!isModelsRequest && !isResponsesRequest && !isImagesRequest) { reply.writeHead(404).end(); return; }
     const controller = new AbortController();
@@ -38,6 +55,11 @@ export async function startResponseCapture(upstream: string, sessionId: string |
       const headers = new Headers();
       for (const [key, value] of Object.entries(request.headers)) {
         if (!['host', 'connection', 'transfer-encoding', 'accept-encoding'].includes(key) && value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
+      }
+      if (apiKey) {
+        headers.set('authorization', 'Bearer ' + apiKey);
+        headers.delete('chatgpt-account-id');
+        headers.delete('cookie');
       }
       const response = await fetchUpstream(upstream.replace(/\/$/, '') + suffix, {
         method: request.method, headers, body: request.method === 'GET' ? undefined : request,

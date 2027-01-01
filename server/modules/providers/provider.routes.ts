@@ -10,6 +10,7 @@ import { providerMcpService } from '@/modules/providers/services/mcp.service.js'
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { providerTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 import { providerSkillsService } from '@/modules/providers/services/skills.service.js';
+import { skillTranslationsService, type SkillTranslationInput } from '@/modules/providers/services/skill-translations.service.js';
 import { sessionConversationsSearchService } from '@/modules/providers/services/session-conversations-search.service.js';
 import { sessionsService } from '@/modules/providers/services/sessions.service.js';
 import type {
@@ -771,6 +772,24 @@ router.post('/codex/sessions/:sessionId/fast-mode', asyncHandler(async (req: Req
 }));
 
 // ----------------- Skills routes -----------------
+router.post(
+  '/skills/translate',
+  asyncHandler(async (req: Request, res: Response) => {
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    const items: SkillTranslationInput[] = rawItems
+      .slice(0, 200)
+      .filter((entry: unknown): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
+      .map((entry: Record<string, unknown>) => ({
+        key: typeof entry.key === 'string' ? entry.key : '',
+        name: typeof entry.name === 'string' ? entry.name : '',
+        description: typeof entry.description === 'string' ? entry.description : '',
+      }));
+    const cacheOnly = req.body?.cacheOnly === true;
+    const result = await skillTranslationsService.translateSkills(items, { cacheOnly });
+    res.json(createApiSuccessResponse(result));
+  }),
+);
+
 router.get(
   '/:provider/skills',
   asyncHandler(async (req: Request, res: Response) => {

@@ -435,7 +435,8 @@ export function useProjectsState({
   const [isLoadingProjects, setIsLoadingProjects] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState<LoadingProgress | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState('agents');
+  // The generic entry opens the phone index. A shortcut may explicitly request one detail.
+  const [settingsInitialTab, setSettingsInitialTab] = useState('tools');
   const [externalMessageUpdate, setExternalMessageUpdate] = useState(0);
   /**
    * `newSessionTrigger` is an explicit, monotonic intent signal for user-driven
@@ -1267,7 +1268,7 @@ export function useProjectsState({
       isLoading: isLoadingProjects,
       loadingProgress,
       onRefresh: handleSidebarRefresh,
-      onShowSettings: () => setShowSettings(true),
+      onShowSettings: () => openSettings(),
       showSettings,
       settingsInitialTab,
       onCloseSettings: () => setShowSettings(false),
@@ -1285,6 +1286,7 @@ export function useProjectsState({
       isLoadingProjects,
       isMobile,
       loadingProgress,
+      openSettings,
       projects,
       settingsInitialTab,
       selectedProject,

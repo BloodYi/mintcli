@@ -54,10 +54,8 @@ const getServerKey = (server: ProviderMcpServer): string => (
   `${server.provider}:${server.scope}:${server.workspacePath || 'global'}:${server.name}`
 );
 
-// Servers prefixed with `mintcli-` (or `cloudcli-`, from before the rename) are written and removed automatically by a
-// mintcli feature toggle (e.g. the Browser tab), not added by the user. They are
-// shown read-only so users don't edit/delete them out of sync with the feature.
-const isManagedServer = (server: ProviderMcpServer): boolean => server.name.startsWith('mintcli-') || server.name.startsWith('cloudcli-');
+// Only servers owned by MintCLI feature toggles are managed here.
+const isManagedServer = (server: ProviderMcpServer): boolean => server.name.startsWith('mintcli-');
 
 function ConfigLine({ label, children }: { label: string; children: string }) {
   if (!children) {

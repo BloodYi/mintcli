@@ -3,7 +3,6 @@ import { FolderPlus, Layers, Plus, RefreshCw, Search, Sparkles, X, PanelLeftClos
 import type { TFunction } from 'i18next';
 
 import { AccessRoutesButton } from '@/modules/access-routes';
-
 import { api } from '@/shared/api';
 import { Button, Input } from '@/shared/ui';
 import { MINTCLI_WORDMARK_FONT_FAMILY } from '@/shared/constants';
@@ -40,7 +39,7 @@ type SidebarHeaderProps = {
 /** Module-level, not a nested render function, so the wordmark is not remounted on every SidebarHeader render. */
 function LogoBlock({ t }: { t: TFunction }) {
   return (
-    <div className="flex min-w-0 items-center gap-2.5">
+    <div className="sidebar-logo flex min-w-0 items-center gap-2.5">
       <img src="/logo.svg" alt="" aria-hidden="true" className="h-7 w-7 flex-shrink-0 rounded-lg shadow-sm" />
       <h1
         className="truncate text-sm font-bold tracking-tight text-foreground"
@@ -101,14 +100,11 @@ export default function SidebarHeader({
   return (
     <div className="flex-shrink-0">
       {/* Desktop header */}
-      <div
-        className="hidden px-3 pb-2 pt-3 md:block"
-        style={{}}
-      >
-        <div className="flex items-center justify-between gap-2">
+      <div hidden={isMobile} className="sidebar-desktop-header px-3 pb-2 pt-3">
+        <div className="sidebar-desktop-bar flex items-center justify-between gap-2">
           <LogoBlock t={t} />
 
-          <div className="flex flex-shrink-0 items-center gap-0.5">
+          <div className="sidebar-header-buttons flex flex-shrink-0 items-center gap-0.5">
             <AccessRoutesButton />
             <Button
               variant="ghost"
@@ -224,20 +220,19 @@ export default function SidebarHeader({
         onSelectProject={onSelectProject}
       />
 
-      {/* Desktop divider */}
-      <div className="nav-divider hidden md:block" />
-
       {/* Mobile header */}
       <div
-        className="p-3 pb-2 md:hidden"
+        hidden={!isMobile}
+        className="p-3 pb-2"
         style={isPWA && isMobile ? { paddingTop: '16px' } : {}}
       >
         <div className="flex items-center justify-between">
           <LogoBlock t={t} />
 
-          <div className="flex flex-shrink-0 gap-1.5">
+          <div className="sidebar-mobile-buttons flex flex-shrink-0 gap-1.5">
             <AccessRoutesButton />
             <button
+              aria-label={t('tooltips.refresh')}
               className="flex h-8 w-8 items-center justify-center rounded-lg bg-muted/50 transition-all active:scale-95"
               onClick={onRefresh}
               disabled={isRefreshing}
@@ -245,6 +240,7 @@ export default function SidebarHeader({
               <RefreshCw className={`h-4 w-4 text-muted-foreground ${isRefreshing ? 'animate-spin' : ''}`} />
             </button>
             <button
+              aria-label={t('tooltips.createProject')}
               className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/90 text-primary-foreground transition-all active:scale-95"
               onClick={onCreateProject}
             >
@@ -285,8 +281,7 @@ export default function SidebarHeader({
         )}
       </div>
 
-      {/* Mobile divider */}
-      <div className="nav-divider md:hidden" />
+      <div className="nav-divider" />
     </div>
   );
 }

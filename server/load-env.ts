@@ -4,8 +4,6 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-import { migrateLegacyAppDataDirs } from './legacy-app-data.js';
-
 // This bootstrap cannot import shared/utils.ts: that module reads environment
 // defaults during evaluation, before this file has loaded `.env`.
 function getBootstrapApplicationRoot(importMetaUrl: string) {
@@ -42,16 +40,6 @@ try {
     console.error('Failed to read .env:', error);
   }
 }
-
-// Legacy CLOUDCLI_* settings keep working: each one fills its MINTCLI_* name unless that is set.
-for (const [key, value] of Object.entries(process.env)) {
-  if (key.startsWith('CLOUDCLI_') && value !== undefined) {
-    const current = 'MINTCLI_' + key.slice('CLOUDCLI_'.length);
-    if (process.env[current] === undefined) process.env[current] = value;
-  }
-}
-
-migrateLegacyAppDataDirs(os.homedir());
 
 // Keep the default database in a stable user-level location so rebuilding dist-server
 // never changes where the backend stores auth.db when DATABASE_PATH is not set explicitly.

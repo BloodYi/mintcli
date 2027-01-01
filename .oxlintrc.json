@@ -103,6 +103,7 @@
           "src/shared/codeEditorSettings.ts",
           "src/shared/userSettings.ts",
           "src/shared/chatDrafts.ts",
+          "src/shared/chatDraftFiles.ts",
           "src/shared/syntaxHighlighter.ts",
           "src/shared/reviewComments.ts"
         ],

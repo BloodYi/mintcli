@@ -18,6 +18,7 @@ const saved: SavedPayload[] = [];
 let serverPreferences: Record<string, unknown> = {};
 let preferencesRequestFailed = false;
 let responseStatus = 200;
+let saveResponse: (() => Promise<Response>) | undefined;
 
 vi.mock('@/shared/api', () => ({
   api: {
@@ -33,7 +34,7 @@ vi.mock('@/shared/api', () => ({
       },
       savePreferences: async (updates: SavedPayload) => {
         saved.push(updates);
-        return new Response('{}', { status: 200 });
+        return saveResponse?.() ?? new Response('{}', { status: 200 });
       },
     },
   },
@@ -50,6 +51,7 @@ beforeEach(() => {
   serverPreferences = {};
   preferencesRequestFailed = false;
   responseStatus = 200;
+  saveResponse = undefined;
   vi.useFakeTimers();
 });
 
@@ -78,6 +80,63 @@ test('a burst of writes collapses into one request carrying every change', async
 
   await vi.advanceTimersByTimeAsync(500);
   assert.deepEqual(saved, [{ theme: 'dark', userLanguage: 'de', tasksEnabled: true }]);
+});
+
+test('a failed color save is visible until retried and does not resend unrelated settings', async () => {
+  const store = await loadStore();
+  const statuses: (string | null)[] = [];
+  const unsubscribe = store.subscribeToPreferenceSaves(() => statuses.push(store.readPreferenceSaveStatus()));
+  const color = { textTone: 'warm' };
+  saveResponse = async () => new Response(null, { status: 503 });
+  store.writeUserPreference('uiAppearance', color);
+  assert.equal(store.readPreferenceSaveStatus(), 'saving');
+  await vi.advanceTimersByTimeAsync(500);
+  assert.equal(store.readPreferenceSaveStatus(), 'error');
+  assert.deepEqual(store.readUserPreference('uiAppearance', {}), color);
+  saveResponse = undefined;
+  store.writeUserPreference('userLanguage', 'zh-CN');
+  await vi.advanceTimersByTimeAsync(3000);
+  assert.equal(store.readPreferenceSaveStatus(), 'error');
+  store.retryPreferenceSave();
+  await vi.advanceTimersByTimeAsync(500);
+  assert.equal(store.readPreferenceSaveStatus(), 'success');
+  assert.deepEqual(saved, [{ uiAppearance: color }, { userLanguage: 'zh-CN' }, { uiAppearance: color }]);
+  await vi.advanceTimersByTimeAsync(2000);
+  unsubscribe();
+  assert.deepEqual(statuses, ['saving', 'error', 'saving', 'success', null]);
+});
+
+test('a slow color write finishes before the latest one is sent and cannot restore a previous value', async () => {
+  const store = await loadStore();
+  let release!: (response: Response) => void;
+  saveResponse = () => new Promise(resolve => { release = resolve; });
+  store.writeUserPreference('uiAppearance', { textTone: 'warm' });
+  await vi.advanceTimersByTimeAsync(500);
+  store.writeUserPreference('uiAppearance', { textTone: 'blue' });
+  await vi.advanceTimersByTimeAsync(500);
+  assert.equal(saved.length, 1);
+  saveResponse = undefined;
+  release(new Response(null, { status: 503 }));
+  await vi.advanceTimersByTimeAsync(1);
+  assert.equal(store.readPreferenceSaveStatus(), 'success');
+  store.retryPreferenceSave();
+  await vi.advanceTimersByTimeAsync(500);
+  assert.deepEqual(saved, [{ uiAppearance: { textTone: 'warm' } }, { uiAppearance: { textTone: 'blue' } }]);
+});
+
+test('a failed request from before sign-out cannot be retried under the next account', async () => {
+  const store = await loadStore();
+  let reject!: (error: Error) => void;
+  saveResponse = () => new Promise((_, failure) => { reject = failure; });
+  store.writeUserPreference('uiAppearance', { textTone: 'plum' });
+  await vi.advanceTimersByTimeAsync(500);
+  store.resetUserPreferences();
+  reject(new Error('offline'));
+  await vi.advanceTimersByTimeAsync(1);
+  store.retryPreferenceSave();
+  await vi.advanceTimersByTimeAsync(500);
+  assert.equal(saved.length, 1);
+  assert.equal(store.readPreferenceSaveStatus(), null);
 });
 
 test('writing the value a preference already has sends nothing and notifies nobody', async () => {

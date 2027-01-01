@@ -15,7 +15,14 @@ export type ApiProtocol = 'responses' | 'anthropic' | 'gemini' | 'chat_completio
 export type CodexConnectionChoice = { id: string; kind: 'chatgpt' | 'api'; model: string };
 /** Safe native credential choice for a turn; no credential values reach this view. */
 export type AccountVerification = { required: boolean; blocked: boolean; message?: string };
-export type AgentConnectionChoice = { id: string; accountId: string; provider: LLMProvider; kind: string; agent?: ApiAgent; model?: string; name: string; email?: string; subscriptionTier?: string; verification?: AccountVerification; authorized: boolean; authExpired?: boolean; current?: boolean; baseUrl?: string; protocol?: string };
+/** Server-managed five-hour quota preference and most recent attempt (Unix milliseconds). */
+export type QuotaAutoStart = {
+  enabled: boolean;
+  lastAttemptAt?: number;
+  lastResult?: 'pending' | 'sent' | 'failed';
+};
+/** Account details for the switcher and manager. Only supported subscriptions expose quotaAutoStart. */
+export type AgentConnectionChoice = { id: string; accountId: string; provider: LLMProvider; kind: string; agent?: ApiAgent; model?: string; name: string; email?: string; subscriptionTier?: string; verification?: AccountVerification; authorized: boolean; authExpired?: boolean; current?: boolean; baseUrl?: string; protocol?: string; quotaAutoStart?: QuotaAutoStart };
 /** One common catalog for the account selector and manager; `entitlementCheck` is when plan tiers were last re-checked (daily on first open, or manually). */
 export type AgentConnectionsCatalog = { activeId: string; connections: AgentConnectionChoice[]; warning?: string; /** The logins are being checked again; what was last known can lack one or still show one. */ isOutdated?: boolean; entitlementCheck?: { day: string; checkedAt: number; trigger: 'daily' | 'manual' } | null };
 
@@ -81,7 +88,7 @@ export type ProviderModelActions = {
 //----------------- PROJECTS AND SESSIONS ------------
 
 /** Identifies the workspace pane the user is looking at; plugin panes are namespaced by plugin id. */
-export type AppTab = 'chat' | 'files' | 'shell' | 'git' | 'tasks' | 'browser' | `plugin:${string}`;
+export type AppTab = 'chat' | 'files' | 'shell' | 'git' | 'skills' | 'tasks' | 'browser' | `plugin:${string}`;
 
 /** A message queued to be sent to a session at a future time. */
 export type ScheduledMessage = {
@@ -1466,13 +1473,22 @@ export type AgentContext = {
 };
 
 /** Identifier of a top-level section in the settings dialog; use it whenever a tab is stored, compared or requested so deep links, the sidebar and the command palette all agree on the same set of names. */
-export type SettingsMainTab = 'agents' | 'appearance' | 'ui' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about';
+export type SettingsMainTab = 'agents' | 'skills' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about';
+
+/** Page within the single Appearance panel, shared by search and the keyboard tab list. */
+export type AppearancePage = 'theme' | 'text' | 'motion' | 'layout' | 'preferences';
+
+/** A readable text palette, or the user's own pair of light and dark colors. */
+export type UiTextTone = 'theme' | 'contrast' | 'soft' | 'warm' | 'blue' | 'green' | 'plum' | 'custom';
+
+/** Hue in degrees and saturation/lightness percentages for a single text color. */
+export type UiTextColor = { hue: number; saturation: number; lightness: number };
 
 /** The coding-agent integration configured by Settings, including native bridge providers such as agy. */
 export type AgentProvider = LLMProvider;
 
 /** One category of per-agent configuration in the agents settings tab (account, permissions, MCP servers or skills); use it to key which panel the tab renders. */
-export type AgentCategory = 'account' | 'permissions' | 'mcp' | 'skills';
+export type AgentCategory = 'account' | 'permissions' | 'mcp';
 
 /** How much Codex may do without asking, from prompting on every edit to bypassing permission checks entirely; persisted as the Codex agent's permission setting. */
 export type CodexPermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions';
@@ -1826,7 +1842,7 @@ type SnippetHighlight = {
 //----------------- PROVIDER SKILLS ------------
 
 /** The LLM provider whose skills are being listed, uploaded or deleted; use it to target the provider-specific skills endpoints. */
-export type SkillsProvider = Exclude<LLMProvider, 'antigravity'>;
+export type SkillsProvider = LLMProvider;
 
 /** Where a skill was discovered - the user's home directory, a project, a plugin, the repository, an admin location, or the built-in system set - used to group, order and label skills and to decide whether one can be deleted. */
 export type SkillsScope = 'user' | 'project' | 'plugin' | 'repo' | 'admin' | 'system';

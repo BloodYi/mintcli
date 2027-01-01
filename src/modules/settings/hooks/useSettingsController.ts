@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useTheme } from '@/shared/context/ThemeContext';
 import { api } from '@/shared/api';
+import { SETTINGS_MAIN_TABS } from '@/shared/constants';
 import { setNotificationSoundEnabled } from '@/shared/utils';
 import {
   readCodeEditorSettings,
@@ -28,6 +29,7 @@ type ThemeContextValue = {
 type UseSettingsControllerArgs = {
   isOpen: boolean;
   initialTab: string;
+  detailVisible?: boolean;
 };
 
 type ClaudeSettingsStorage = {
@@ -54,15 +56,10 @@ type NotificationPreferencesResponse = {
 
 type ActiveLoginProvider = AgentProvider | '';
 
-const KNOWN_MAIN_TABS: SettingsMainTab[] = ['agents', 'appearance', 'ui', 'git', 'api', 'voice', 'tasks', 'browser', 'notifications', 'plugins', 'about'];
-
 const normalizeMainTab = (tab: string): SettingsMainTab => {
-  // Keep backwards compatibility with older callers that still pass "tools".
-  if (tab === 'tools') {
-    return 'agents';
-  }
-
-  return KNOWN_MAIN_TABS.includes(tab as SettingsMainTab) ? (tab as SettingsMainTab) : 'agents';
+  // Existing deep links to the old layout panel still reach Appearance.
+  if (tab === 'ui' || tab === 'appearance:preferences') return 'appearance';
+  return SETTINGS_MAIN_TABS.find(({ id }) => id === tab)?.id ?? 'agents';
 };
 
 const toCodexPermissionMode = (value: unknown): CodexPermissionMode => {
@@ -119,7 +116,7 @@ const normalizeNotificationPreferences = (
   };
 };
 
-export function useSettingsController({ isOpen, initialTab }: UseSettingsControllerArgs) {
+export function useSettingsController({ isOpen, initialTab, detailVisible = true }: UseSettingsControllerArgs) {
   const { isDarkMode, toggleDarkMode } = useTheme() as ThemeContextValue;
   // Only edits may schedule writes. A late notification read must never undo an edit.
   const dirty = useRef({ local: false, notifications: false });
@@ -204,8 +201,6 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
   }, [checkProviderAuthStatus, loginProvider]);
 
   const saveSettings = useCallback(async () => {
-    setSaveStatus(null);
-
     try {
       const changes = dirty.current;
       dirty.current = { local: false, notifications: false };
@@ -218,11 +213,11 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
         });
       }
       if (changes.notifications) {
+        setSaveStatus(null);
         const response = await api.settings.saveNotificationPreferences(notificationPreferences);
         if (!response.ok) throw new Error('Failed to save notification preferences');
+        setSaveStatus('success');
       }
-
-      setSaveStatus('success');
     } catch (error) {
       console.error('Error saving settings:', error);
       setSaveStatus('error');
@@ -268,11 +263,11 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
   useEffect(() => {
     if (!isOpen) {
       checkedProviders.current = false;
-    } else if (activeTab === 'agents' && !checkedProviders.current) {
+    } else if (detailVisible && activeTab === 'agents' && !checkedProviders.current) {
       checkedProviders.current = true;
       void refreshProviderAuthStatuses();
     }
-  }, [activeTab, isOpen, refreshProviderAuthStatuses]);
+  }, [activeTab, detailVisible, isOpen, refreshProviderAuthStatuses]);
 
   useEffect(() => {
     setNotificationSoundEnabled(notificationPreferences.channels.sound);
@@ -295,9 +290,9 @@ export function useSettingsController({ isOpen, initialTab }: UseSettingsControl
     pendingSave.current = null;
   }, []);
 
-  // Clear save status after 2 seconds
+  // Keep failed saves visible until the next attempt.
   useEffect(() => {
-    if (saveStatus === null) {
+    if (saveStatus !== 'success') {
       return;
     }
 

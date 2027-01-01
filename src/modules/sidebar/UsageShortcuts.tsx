@@ -698,7 +698,7 @@ function Shortcut({ quota, compact }: { quota: boolean; compact: boolean }) {
   return <Dialog open={open} onOpenChange={setOpen}>
     <DialogTrigger aria-label={title} title={quota ? title : '累计 Token 与 API 费用'}
       className={'flex items-center justify-center gap-1.5 rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ' + (compact ? 'h-8 w-8' : 'min-h-10 border text-xs')}>
-      <Icon className="h-4 w-4" />{!compact && title}
+      <Icon className="h-4 w-4" />{!compact && <span>{title}</span>}
     </DialogTrigger>
     <DialogContent aria-label={title} wrapperClassName="z-[200]" className="flex max-h-[85dvh] w-[calc(100%-2rem)] flex-col overflow-hidden">
       <Dashboard quota={quota} close={() => setOpen(false)} />

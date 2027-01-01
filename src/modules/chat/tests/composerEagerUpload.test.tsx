@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { i18n } from '@/modules/i18n';
 import ComposerAttachment, { type AttachmentUploadState } from '@/modules/chat/composer/ComposerAttachment';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
+import { resetChatDrafts } from '@/shared/chatDrafts';
 import { getStoredAuthToken, storeAuthToken } from '@/shared/authToken';
 import type { PermissionMode, Project, ProjectSession } from '@/shared/types';
 
@@ -115,11 +116,11 @@ const installFakeXhr = () => {
 const renderComposer = () => {
   const sent: Array<{ type: string; sessionId?: string; content?: string; options?: Record<string, unknown> }> = [];
   const errors: string[] = [];
-  const view = renderHook(() =>
+  const view = renderHook(({ session }) =>
     useChatComposerState({
       selectedProject: PROJECT,
-      selectedSession: SESSION,
-      currentSessionId: SESSION.id,
+      selectedSession: session,
+      currentSessionId: session.id,
       provider: 'antigravity',
       permissionMode: 'default',
       cyclePermissionMode: () => undefined,
@@ -138,7 +139,7 @@ const renderComposer = () => {
       },
       setIsUserScrolledUp: () => undefined,
       setPendingPermissionRequests: () => undefined,
-    }),
+    }), { initialProps: { session: SESSION } },
   );
   return {
     view,
@@ -157,6 +158,7 @@ const pasteFiles = (view: ReturnType<typeof renderComposer>['view'], files: File
 };
 
 beforeEach(() => {
+  resetChatDrafts();
   installFakeXhr();
   vi.stubGlobal('fetch', vi.fn(async () => new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })));
   localStorage.clear();
@@ -414,5 +416,131 @@ describe('ComposerAttachment progress bar UI', () => {
     } finally {
       await i18n.changeLanguage(previousLanguage);
     }
+  });
+});
+
+describe('the attachment draft belongs to the conversation', () => {
+  const other = { id: 'other' };
+  const makeFile = (content: string) => new File([content], 'same.png', { type: 'image/png' });
+
+  test('navigation separates text, same-name files and progress without cancelling the other chat', async () => {
+    const { view } = renderComposer();
+    const [a, b] = [makeFile('A'), makeFile('B')];
+    act(() => {
+      view.result.current.setInput('text A');
+      pasteFiles(view, [a]);
+    });
+    view.rerender({ session: other });
+    expect(view.result.current.attachedFiles).toHaveLength(0);
+    expect(view.result.current.input).toBe('');
+    act(() => {
+      view.result.current.setInput('text B');
+      pasteFiles(view, [b]);
+      xhrInstances[0].emitProgress(63, 100);
+    });
+    expect(view.result.current.attachmentUploads.has(a)).toBe(false);
+    expect(view.result.current.attachedFiles[0]).toBe(b);
+    view.rerender({ session: SESSION });
+    expect(view.result.current.input).toBe('text A');
+    expect(view.result.current.attachedFiles[0]).toBe(a);
+    expect(view.result.current.attachmentUploads.get(a)?.progress).toBe(63);
+    act(() => view.result.current.removeAttachment(0));
+    expect(xhrInstances[0].aborted).toBe(true);
+    expect(xhrInstances[1].aborted).toBe(false);
+    view.rerender({ session: other });
+    expect(view.result.current.input).toBe('text B');
+    expect(view.result.current.attachedFiles[0]).toBe(b);
+    expect(xhrInstances).toHaveLength(2);
+  });
+
+  test('an upload completing after navigation sends once and only consumes the original draft', async () => {
+    const { view, chatSends } = renderComposer();
+    const [a, b] = [makeFile('A'), makeFile('B')];
+    act(() => {
+      view.result.current.setInput('text A');
+      pasteFiles(view, [a]);
+    });
+    let pending!: Promise<void>;
+    act(() => { pending = view.result.current.handleSubmit({ preventDefault() {} } as never); });
+    view.rerender({ session: other });
+    expect(view.result.current.isSubmittingUpload).toBe(false);
+    act(() => {
+      view.result.current.setInput('text B');
+      pasteFiles(view, [b]);
+    });
+    const asset = { path: '/uploads/a.png', name: a.name, mimeType: a.type };
+    await act(async () => {
+      xhrInstances[0].respond(200, { attachments: [asset] });
+      await pending;
+    });
+    expect(chatSends()).toMatchObject([{ sessionId: SESSION.id, content: 'text A', options: { attachments: [asset] } }]);
+    expect(view.result.current.attachedFiles[0]).toBe(b);
+    expect(view.result.current.input).toBe('text B');
+    view.rerender({ session: SESSION });
+    expect(view.result.current.attachedFiles).toHaveLength(0);
+    expect(view.result.current.input).toBe('');
+  });
+
+  test('a late recall keeps the other chat untouched and restores images and documents without uploading placeholders', async () => {
+    const { view, chatSends } = renderComposer();
+    const restore = view.result.current.loadRecalledInput;
+    const image = { path: '/uploads/timestamp-photo.png', name: 'photo.png' };
+    const file = { path: '/uploads/notes.pdf', size: 2048 };
+    view.rerender({ session: other });
+    act(() => {
+      view.result.current.setInput('text B');
+      restore(SESSION.id, 'restored', [image, file]);
+    });
+    expect(view.result.current.input).toBe('text B');
+    expect(view.result.current.attachedFiles).toHaveLength(0);
+    view.rerender({ session: SESSION });
+    const { attachedFiles, attachmentUploads, input } = view.result.current;
+    expect(input).toBe('restored');
+    expect(attachedFiles.map((item) => item.name)).toEqual(['photo.png', 'notes.pdf']);
+    expect(attachedFiles[0].type).toBe('image/png');
+    expect(attachmentUploads.get(attachedFiles[1])?.total).toBe(2048);
+    const chip = render(<ComposerAttachment
+      file={attachedFiles[0]} onRemove={() => {}} uploadState={attachmentUploads.get(attachedFiles[0])}
+    />);
+    expect(chip.getByRole('img').getAttribute('src')).toContain('/api/assets/images/timestamp-photo.png');
+    await act(async () => view.result.current.handleSubmit({ preventDefault() {} } as never));
+    expect(xhrInstances).toHaveLength(0);
+    expect(chatSends()[0].options?.attachments).toEqual([image, file]);
+    expect(view.result.current.attachedFiles).toHaveLength(0);
+  });
+
+  test('an image-only inline recall restores real bytes, uploads once and survives a composer remount', async () => {
+    const { view } = renderComposer();
+    act(() => view.result.current.loadRecalledInput(SESSION.id, '', [{ data: 'data:image/png;base64,QUJD' }]));
+    const recovered = view.result.current.attachedFiles[0];
+    expect(recovered.size).toBe(3);
+    expect(recovered.type).toBe('image/png');
+    expect(xhrInstances[0].body?.get('files')).toBe(recovered);
+    const asset = { path: '/uploads/recovered.png' };
+    await act(async () => xhrInstances[0].respond(200, { attachments: [asset] }));
+    view.unmount();
+    const next = renderComposer();
+    expect(next.view.result.current.attachedFiles[0]).toBe(recovered);
+    await act(async () => next.view.result.current.handleSubmit({ preventDefault() {} } as never));
+    expect(xhrInstances).toHaveLength(1);
+    expect(next.chatSends()[0].options?.attachments).toEqual([asset]);
+  });
+
+  test('recall preserves unsent changes and a signed-out callback cannot replace another account’s draft', () => {
+    const { view } = renderComposer();
+    const restore = view.result.current.loadRecalledInput;
+    act(() => {
+      view.result.current.setInput('new draft');
+      pasteFiles(view, [makeFile('B')]);
+    });
+    act(() => restore(SESSION.id, 'original', [{ path: '/uploads/a.png' }]));
+    expect(view.result.current.input).toBe('original\n\nnew draft');
+    expect(view.result.current.attachedFiles.map((item) => item.name)).toEqual(['a.png', 'same.png']);
+    view.unmount();
+    resetChatDrafts();
+    restore(SESSION.id, 'private', [{ path: '/uploads/private.png' }]);
+    const next = renderComposer();
+    expect(next.view.result.current.input).toBe('');
+    expect(next.view.result.current.attachedFiles).toHaveLength(0);
   });
 });

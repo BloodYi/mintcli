@@ -24,7 +24,7 @@ const BUILTIN_BROWSER_TOOL_NAMES = new Set([
 ]);
 
 const EXTERNAL_BROWSER_SERVER_RE =
-  /^(?:mcp_ide-tools_)?(?:mcp__)?(?:mintcli[-_]browser|cloudcli[-_]browser(?:[-_]use)?|playwright|chrome[-_]devtools|puppeteer|browser[-_]use)(?:__|[:/])/i;
+  /^(?:mcp_ide-tools_)?(?:mcp__)?(?:mintcli[-_]browser|playwright|chrome[-_]devtools|puppeteer|browser[-_]use)(?:__|[:/])/i;
 
 export function extractBareBrowserToolName(toolName?: string | null): string {
   if (!toolName) return '';

@@ -129,6 +129,10 @@
     "placeholderDefault": "输入您的消息...",
     "disabled": "输入已禁用",
     "attachFiles": "附加文件",
+    "gallery": "图库",
+    "fileManager": "文件管理",
+    "pickFiles": "文件",
+    "managerUnavailable": "无法打开文件管理器，请使用“文件”。",
     "attachImages": "附加图片",
     "attachments": {
       "dropFilesHere": "松开以上传文件",
@@ -144,7 +148,9 @@
       "failedShort": "上传失败",
       "retry": "重试",
       "retryAll": "重试失败项",
-      "sendAfterUpload": "附件上传中 ({{percent}}%)，点击将在上传完成后发送"
+      "sendAfterUpload": "附件上传中 ({{percent}}%)，点击将在上传完成后发送",
+      "expand": "放大 {{name}}",
+      "remove": "移除 {{name}}"
     },
     "send": "发送",
     "stop": "停止",
@@ -288,8 +294,8 @@
     "answeredBy": "由 {{model}} 回答",
     "recall": "撤回",
     "recallConfirmTitle": "确定要撤回这条消息吗？",
-    "recallConfirmLatest": "将撤回这条最新消息及其回复，内容会放回输入框，方便修改后重新发送。",
-    "recallConfirmEarlier": "将删除这条消息以及其后的全部对话，并把这条消息放回输入框，方便修改后重新发送。",
+    "recallConfirmLatest": "将撤回这条最新消息及其回复，文字和附件会放回原对话的输入框，方便修改后重新发送。",
+    "recallConfirmEarlier": "将删除这条消息以及其后的全部对话，并把文字和附件放回原对话的输入框，方便修改后重新发送。",
     "recallConfirmButton": "确定撤回",
     "recallRecalling": "正在撤回...",
     "recallCancel": "取消",

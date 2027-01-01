@@ -375,6 +375,49 @@ async function sendSteerToActiveTurn(
 }
 
 /**
+ * A thread owns its provider. Read only the header, never replay messages or
+ * fall back to thread/start. Older app servers silently switch to the current
+ * default on resume unless the config carries the provider saved by the thread.
+ */
+async function resumeProviderConfig(
+  appServer: CodexAppServerSession,
+  threadId: string,
+  cwd: string,
+  baseUrl: string,
+  chatgpt: boolean,
+): Promise<{ model_provider: string; model_providers?: Record<string, unknown> }> {
+  const result = readObjectRecord(await appServer.call('thread/read', { threadId, includeTurns: false }));
+  const thread = readObjectRecord(result?.thread);
+  const provider = thread?.modelProvider;
+  if (!thread || thread.id !== threadId || typeof provider !== 'string' || !provider.trim()) {
+    throw new Error('Codex returned invalid provider metadata for this thread.');
+  }
+
+  // Session-specific relays have no persistent endpoint. Rebind only one
+  // created by our clients, using its exact saved name. Leave user-configured
+  // providers and providers from other clients under Codex's control.
+  const managed = thread.originator === 'mintcli' || thread.originator === 'codex_sdk_ts';
+  if (!managed || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*_monitor$/.test(provider)) {
+    return { model_provider: provider };
+  }
+  const settings = readObjectRecord(await appServer.call('config/read', { cwd, includeLayers: false }));
+  const configured = readObjectRecord(settings?.config?.model_providers);
+  if (configured && Object.hasOwn(configured, provider)) return { model_provider: provider };
+  return {
+    model_provider: provider,
+    model_providers: {
+      [provider]: {
+        name: 'mintcli Codex',
+        base_url: baseUrl,
+        wire_api: 'responses',
+        requires_openai_auth: chatgpt,
+        supports_websockets: false,
+      },
+    },
+  };
+}
+
+/**
  * Execute a Codex turn over `codex app-server` with live `turn/steer` support.
  */
 async function queryCodex(
@@ -443,6 +486,9 @@ async function queryCodex(
   };
 
   try {
+    if (selectedConnection.kind === 'api' && !selectedConnection.apiKey?.trim()) {
+      throw new Error('请先为当前 API 连接配置密钥。');
+    }
     const requestedModel = selectedConnection.kind === 'api' && selectedConnection.model
       ? model || selectedConnection.model
       : await context.resolveResumeModel(sessionId, model);
@@ -476,6 +522,7 @@ async function queryCodex(
       apiRelay ? apiRelay.baseUrl + '/v1' : selectedConnection.kind === 'api' ? selectedConnection.baseUrl! : 'https://chatgpt.com/backend-api/codex',
       sessionId,
       egressFetch(selectedConnection.kind === 'api' ? 'api:' + selectedConnection.id : 'codex', selectedConnection.env),
+      selectedConnection.kind === 'api' ? apiRelay?.apiKey || selectedConnection.apiKey : undefined,
     );
 
     const extraMcpServers =
@@ -483,28 +530,14 @@ async function queryCodex(
         ? (options.extraMcpServers as Record<string, { command: string; args: string[]; env?: Record<string, string> }>)
         : null;
 
-    const appServerEnv: NodeJS.ProcessEnv = selectedConnection.kind === 'api'
-      ? { ...selectedConnection.env, CODEX_API_KEY: apiRelay?.apiKey || selectedConnection.apiKey! }
-      : selectedConnection.env;
-
     const appServerConfig: Record<string, unknown> = {
       ...(selectedConnection.kind !== 'api' ? {
         service_tier: options.fastMode === true ? 'fast' : 'default',
         features: { fast_mode: options.fastMode === true },
       } : {}),
       ...(extraMcpServers && Object.keys(extraMcpServers).length > 0 ? { mcp_servers: extraMcpServers } : {}),
-      // Legacy id kept on purpose: Codex stores it in every session's metadata and filters history by it.
-      model_provider: 'cloudcli_monitor',
-      model_providers: {
-        cloudcli_monitor: {
-          name: selectedConnection.kind === 'api' ? selectedConnection.name : 'mintcli Codex',
-          base_url: responseCapture.baseUrl,
-          ...(selectedConnection.kind === 'api' ? { env_key: 'CODEX_API_KEY' } : {}),
-          wire_api: 'responses',
-          requires_openai_auth: selectedConnection.kind !== 'api',
-          supports_websockets: false,
-        },
-      },
+      // Observe the native Responses endpoint without giving new threads a proxy identity.
+      openai_base_url: responseCapture.baseUrl,
     };
 
     if (abortController.signal.aborted || session.status === 'aborted') {
@@ -513,32 +546,45 @@ async function queryCodex(
 
     appServer = await codexAppServer.openSession({
       cwd: workingDirectory,
-      env: appServerEnv,
+      env: selectedConnection.env,
       config: appServerConfig,
       signal: abortController.signal,
     });
     session.appServer = appServer;
 
     const threadMethod = providerSessionId ? 'thread/resume' : 'thread/start';
+    // A selected API connection uses the built-in Responses route, even if its
+    // local CLI home has a different default. A saved thread always wins.
+    const threadConfig = providerSessionId
+      ? await resumeProviderConfig(appServer, providerSessionId, workingDirectory, responseCapture.baseUrl, selectedConnection.kind !== 'api')
+      : selectedConnection.kind === 'api' ? { model_provider: 'openai' } : undefined;
+    if (isCodexSessionAborted(session)) return;
     const threadParams: AnyRecord = {
       ...(providerSessionId ? { threadId: providerSessionId } : {}),
       cwd: workingDirectory,
       sandbox: sandboxMode,
       approvalPolicy,
       model: resolvedModel ?? null,
-      modelProvider: 'cloudcli_monitor',
+      ...(threadConfig ? { config: threadConfig } : {}),
       ...(selectedConnection.kind !== 'api' ? { serviceTier: options.fastMode === true ? 'fast' : 'default' } : {}),
     };
 
     const threadResponse = readObjectRecord(await appServer.call(threadMethod, threadParams));
     const threadObj = readObjectRecord(threadResponse?.thread);
-    const discoveredThreadId = typeof threadObj?.id === 'string' && threadObj.id
-      ? threadObj.id
-      : providerSessionId;
+    const discoveredThreadId = typeof threadObj?.id === 'string' ? threadObj.id : null;
 
     if (!discoveredThreadId) {
       throw new Error(`Codex app-server ${threadMethod} did not return a thread id.`);
     }
+    if (providerSessionId && discoveredThreadId !== providerSessionId) {
+      throw new Error('Codex resumed a different thread. No message was sent.');
+    }
+    if (threadConfig && [threadResponse?.modelProvider, threadObj?.modelProvider].some(
+      provider => provider != null && provider !== threadConfig.model_provider,
+    )) {
+      throw new Error('Codex selected a different provider. No message was sent.');
+    }
+    if (isCodexSessionAborted(session)) return;
 
     if (!capturedSessionId) {
       capturedSessionId = discoveredThreadId;

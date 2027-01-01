@@ -58,8 +58,8 @@ const LINE_CLASSES = {
     text: 'bg-red-50/50 text-red-800 dark:bg-red-950/20 dark:text-red-200',
   },
   context: {
-    gutter: 'text-gray-400 dark:text-gray-500',
-    text: 'text-gray-600 dark:text-gray-400',
+    gutter: 'text-muted-foreground',
+    text: 'text-muted-foreground',
   },
 } as const;
 
@@ -235,7 +235,7 @@ function BashEditDiffLine({ line }: { line: string }) {
   // `\ No newline at end of file` annotates the line above it rather than
   // being part of the file, so it gets no gutter sign or colour.
   if (marker === '\\') {
-    return <div className="px-2 italic text-gray-400 dark:text-gray-500">{line}</div>;
+    return <div className="px-2 italic text-muted-foreground">{line}</div>;
   }
 
   const kind = marker === '+' ? 'added' : marker === '-' ? 'removed' : 'context';
@@ -284,7 +284,7 @@ function BashEditDiffFileSection({ file, onFileOpen }: BashEditDiffFileSectionPr
     >
       <div className="overflow-hidden rounded border border-gray-200/60 dark:border-gray-700/50">
         <div className="border-b border-gray-200/60 bg-gray-50/80 px-2.5 py-1 dark:border-gray-700/50 dark:bg-gray-800/40">
-          <span className="block truncate font-mono text-[11px] text-gray-600 dark:text-gray-400">
+          <span className="block truncate font-mono text-[11px] text-muted-foreground">
             {file.filePath}
           </span>
         </div>
@@ -292,7 +292,7 @@ function BashEditDiffFileSection({ file, onFileOpen }: BashEditDiffFileSectionPr
         <div className="font-mono text-[11px] leading-[18px]">
           {hunks.map((hunk, hunkIndex) => (
             <Fragment key={hunkIndex}>
-              <div className="select-none bg-gray-50/80 px-2 text-gray-500 dark:bg-gray-800/40 dark:text-gray-400">
+              <div className="select-none bg-gray-50/80 px-2 text-muted-foreground dark:bg-gray-800/40">
                 {formatHunkHeader(hunk, file)}
               </div>
               {hunk.lines.map((line, lineIndex) => (
@@ -301,12 +301,12 @@ function BashEditDiffFileSection({ file, onFileOpen }: BashEditDiffFileSectionPr
             </Fragment>
           ))}
           {hunks.length === 0 && (
-            <div className="px-2 py-0.5 italic text-gray-400 dark:text-gray-500">
+            <div className="px-2 py-0.5 italic text-muted-foreground">
               {t('bashEditDiff.emptyFile')}
             </div>
           )}
           {hiddenLines > 0 && (
-            <div className="px-2 py-0.5 text-gray-500 dark:text-gray-400">
+            <div className="px-2 py-0.5 text-muted-foreground">
               {t('bashEditDiff.moreLines', { count: hiddenLines })}
             </div>
           )}

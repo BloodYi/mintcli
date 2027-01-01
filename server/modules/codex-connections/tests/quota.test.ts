@@ -26,15 +26,20 @@ test('real RPC transport isolates accounts, deduplicates probes, and preserves u
       const home = path.join(directory, name); fs.mkdirSync(home);
       return { PATH: process.env.PATH!, CODEX_HOME: home, CODEX_QUOTA_BIN: executable, FAKE_QUOTA: JSON.stringify(fixture) };
     };
-    const first = make('a', {rateLimits:{primary:{usedPercent:99}},rateLimitsByLimitId:{codex:{primary:{usedPercent:25,windowDurationMins:300,resetsAt:1800000000}},future_lane:{primary:{usedPercent:null,windowDurationMins:75,resetsAt:null},secondary:{usedPercent:80,windowDurationMins:10080,resetsAt:1800000001}}}});
+    const first = make('a', {rateLimits:{primary:{usedPercent:99}},rateLimitsByLimitId:{codex:{limitName:'ChatGPT',primary:{usedPercent:25,windowDurationMins:300,resetsAt:1800000000}},future_lane:{primary:{usedPercent:null,windowDurationMins:75,resetsAt:null},secondary:{usedPercent:80,windowDurationMins:10080,resetsAt:1800000001}}}});
     const pending = readAccountQuota(first); assert.equal(readAccountQuota(first), pending);
     const a = await pending;
     assert.equal(a.status, 'available'); assert.equal(a.planType, 'business');
     assert.deepEqual(a.windows.map(window => window.remainingPercent), [75,null,20]);
+    assert.equal(a.windows[0].limitId, 'codex'); assert.equal(a.windows[0].bucket, 'ChatGPT');
     assert.equal(a.windows[2].minutes, 10080); assert.equal(a.windows[0].resetsAt, 1800000000);
     assert.equal(fs.readFileSync(path.join(first.CODEX_HOME,'spawns'),'utf8'),'1');
     const b = await readAccountQuota(make('b',{rateLimits:{primary:{usedPercent:60,windowDurationMins:300}}}));
     assert.equal(b.windows[0].remainingPercent,40); assert.equal(a.windows[0].remainingPercent,75);
+    const fractional = await readAccountQuota(make('fractional', {
+      rateLimits: { primary: { usedPercent: 0.01 }, secondary: { usedPercent: -1 } },
+    }));
+    assert.deepEqual(fractional.windows.map(window => window.remainingPercent), [99.99, null]);
     const failed = await readAccountQuota(make('c',{failure:true}));
     assert.equal(failed.status,'unavailable'); assert.deepEqual(failed.windows,[]);
     assert.ok(!JSON.stringify(failed).includes('secret-should-not-leak'));

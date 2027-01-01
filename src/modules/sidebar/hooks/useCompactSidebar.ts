@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from 'react';
 
-/** Tailwind's `md` breakpoint — the width the sidebar swaps layouts at. */
-const COMPACT_QUERY = '(max-width: 767px)';
+import { SHORT_TOUCH_SCREEN_QUERY } from '@/shared/constants';
+
+/** Match the workspace drawer so a session tap also closes it in landscape. */
+const COMPACT_QUERY = `(max-width: 767px), ${SHORT_TOUCH_SCREEN_QUERY}`;
 
 let query: MediaQueryList | null = null;
 const readQuery = (): MediaQueryList => (query ??= window.matchMedia(COMPACT_QUERY));

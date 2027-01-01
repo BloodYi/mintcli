@@ -12,6 +12,7 @@ import type { AnyRecord, LLMProvider } from '@/shared/types.js';
 
 import { cliAccounts, type Freshness } from './cli-accounts.service.js';
 import { setCursorOnDemandSpend } from './cursor-quota.service.js';
+import { createQuotaAutoStart } from './quota-auto-start.service.js';
 import { entitlementCheck } from './entitlement-check.service.js';
 import {
   assertOverageAllowedForTurn,
@@ -75,6 +76,7 @@ async function catalog(freshness: Freshness = 'current') {
       quotaAuthExpired.delete(row.id);
     }
   }
+  const autoStartStatus = quotaAutoStart.forCatalog();
   const connections = [
     ...cliRows,
     ...codex.connections.map(item => {
@@ -87,12 +89,14 @@ async function catalog(freshness: Freshness = 'current') {
         quotaLastErrors.delete(id);
         quotaFailedAt.delete(id);
       }
-      return { ...item, id, accountId: (api ? 'api:' : '') + item.id, provider,
+      return { ...item, id, ...(api ? {} : { quotaAutoStart: autoStartStatus(id, item.email) }), accountId: (api ? 'api:' : '') + item.id, provider,
         current: ['claude', 'antigravity'].includes(provider) ? codex.apiSelections[provider as 'claude' | 'antigravity'] === item.id : item.id === codex.activeId };
     }),
-    ...claude.accounts.map(item => ({ ...item, id: 'claude:' + item.id, accountId: item.id, current: !codex.apiSelections.claude && item.id === claude.activeId })),
+    ...claude.accounts.map(item => ({ ...item, id: 'claude:' + item.id, accountId: item.id,
+      quotaAutoStart: autoStartStatus('claude:' + item.id, item.email), current: !codex.apiSelections.claude && item.id === claude.activeId })),
     ...(agy?.accounts || []).map((item: AnyRecord) => ({
       id: 'antigravity:' + item.id,
+      quotaAutoStart: autoStartStatus('antigravity:' + item.id, item.email),
       accountId: item.id,
       provider: 'antigravity',
       kind: 'antigravity',
@@ -185,7 +189,16 @@ export const agentConnectionsService = {
     else await selectAccount();
     return catalog();
   },
-  async quota(id: string, force: boolean, userId?: number, options?: { includeCredits?: boolean; bypassSavedCache?: boolean }) {
+  async setQuotaAutoStart(id: string, enabled: boolean) {
+    const { provider, api } = parse(id);
+    if (api || !['codex', 'claude', 'antigravity'].includes(provider)) {
+      throw new AppError('仅支持 Codex、Claude 和 AGY 官方账号', { code: 'UNSUPPORTED_QUOTA_AUTO_START', statusCode: 400 });
+    }
+    // An expired login or offline bridge must never prevent turning automation off.
+    const email = enabled ? await autoStartLogin(id, AbortSignal.timeout(10_000)) : undefined;
+    return quotaAutoStart.configure(id, enabled, email);
+  },
+  async quota(id: string, force: boolean, userId?: number, options?: { includeCredits?: boolean; bypassSavedCache?: boolean; signal?: AbortSignal }) {
     const { provider, account, api } = parse(id);
     if (provider === 'opencode') return cliAccounts.quota(provider, force);
     if (api) return { ...(await connectionService.quota(account, force)), connectionId: id };
@@ -209,7 +222,7 @@ export const agentConnectionsService = {
       else if (provider === 'claude') value = await claudeAccounts.quota(account, force);
       else if (provider === 'cursor') value = await cliAccounts.quota('cursor', force);
       else {
-        const quota = await nativeJson(await antigravityBridge.quotaForAccount(account, force, { includeCredits: options?.includeCredits }));
+        const quota = await nativeJson(await antigravityBridge.quotaForAccount(account, force, { includeCredits: options?.includeCredits, signal: options?.signal }));
         value = antigravityQuotaSnapshot({
           timestamp: quota.timestamp,
           quotas: quota.quotas,
@@ -223,6 +236,8 @@ export const agentConnectionsService = {
           use_g1_credits: quota.use_g1_credits,
           credits_billing_url: quota.credits_billing_url,
         });
+        if (quota.cached) value.cached = true;
+        if (quota.stale) value.stale = true;
       }
     } catch (error) {
       fetchErrorReason = error instanceof Error ? error.message : '暂时无法读取额度';
@@ -582,3 +597,29 @@ export const agentConnectionsService = {
     };
   },
 };
+
+// Validate only the selected account. A background check must not trigger the catalog's
+// daily entitlement refresh for unrelated providers.
+async function autoStartLogin(id: string, signal: AbortSignal): Promise<string> {
+  const { provider, account, api } = parse(id);
+  if (!api && provider === 'codex') {
+    const row = connectionService.list().connections.find(item => item.id === account && item.kind === 'chatgpt');
+    if (row?.authorized && !row.authExpired) return row.email || '';
+  } else if (!api && provider === 'claude') {
+    const row = claudeAccounts.list().accounts.find(item => item.id === account);
+    if (row?.authorized) return row.email || '';
+  } else if (!api && provider === 'antigravity') {
+    const response = await antigravityBridge.request('GET', '/api/accounts', undefined,
+      AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+    const { accounts } = await nativeJson(response);
+    const row = accounts?.find((item: AnyRecord) => item.id === account);
+    if (row && !row.verification_blocked) return row.email || '';
+  }
+  throw new AppError('请先登录并验证该账号', { code: 'QUOTA_AUTO_START_UNAUTHORIZED', statusCode: 400 });
+}
+
+/** The server entrypoint starts and stops the background five-hour quota checks. */
+export const quotaAutoStart = createQuotaAutoStart((id, signal) =>
+  agentConnectionsService.quota(id, true, undefined, {
+    includeCredits: false, bypassSavedCache: true, signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+  }), autoStartLogin);

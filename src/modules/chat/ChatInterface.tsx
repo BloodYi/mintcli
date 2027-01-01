@@ -507,16 +507,24 @@ function ChatInterface({
       );
       lastSeqRef.current.delete(activeSessionId);
 
+      // Recover directly from the selected row for local echoes and servers
+      // that predate attachment metadata. A history refresh may fail or arrive late.
+      const recalled = payload?.data;
+      const images = Array.isArray(recalled?.recalledImages) && recalled.recalledImages.length
+        ? recalled.recalledImages : message.images ?? [];
+      const files = Array.isArray(recalled?.recalledFiles) && recalled.recalledFiles.length
+        ? recalled.recalledFiles : message.files ?? [];
+      setRecallTarget(null);
+      loadRecalledInput(
+        activeRecallTarget.sessionId,
+        typeof recalled?.recalledContent === 'string' ? recalled.recalledContent : message.content || '',
+        [...images, ...files],
+      );
+
       await sessionStore.resetAndFetchFromServer(activeSessionId, {
         limit: SESSION_MESSAGES_PAGE_SIZE,
         offset: 0,
       });
-
-      const recalledContent = typeof payload?.data?.recalledContent === 'string'
-        ? payload.data.recalledContent
-        : (message.content || '');
-      setRecallTarget(null);
-      loadRecalledInput(recalledContent);
     } catch (error) {
       console.error('Error recalling message:', error);
       setRecallError(
@@ -717,7 +725,7 @@ function ChatInterface({
           </>
         )}
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="chat-column flex min-h-0 min-w-0 flex-1 flex-col">
             {delegated.parentTask && onNavigateToSession && (
               <ParentSessionBanner
                 parentTask={delegated.parentTask}

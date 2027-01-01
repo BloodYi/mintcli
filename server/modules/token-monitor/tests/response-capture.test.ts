@@ -248,3 +248,51 @@ test('the service tier a response reports prices its turn, and a later turn with
     await rm(path.join(os.homedir(), '.mintcli/token-monitor', sessionId + '.jsonl'), { force: true });
   }
 });
+
+test('only the private Responses WebSocket probe selects SSE and never contacts the upstream', async () => {
+  const { request } = await import('node:http');
+  const probe = (url: string) => new Promise<number | undefined>((resolve, reject) => {
+    const req = request(url, { headers: { connection: 'Upgrade', upgrade: 'websocket' } }, res => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  let calls = 0;
+  const capture = await startResponseCapture('https://example.invalid/v1', undefined, async () => {
+    calls++;
+    return Response.json({});
+  });
+  try {
+    assert.equal(await probe(capture.baseUrl + '/responses?test=true'), 426);
+    assert.equal(await probe(capture.baseUrl + '/responses/compact'), 404);
+    assert.equal(await probe(capture.baseUrl + '/models'), 404);
+    assert.equal(await probe(new URL('/responses', capture.baseUrl).href), 404);
+    assert.equal((await fetch(capture.baseUrl + '/responses')).status, 404);
+    assert.equal(calls, 0);
+  } finally {
+    await capture.close();
+  }
+});
+
+test('API relay selects only the API credential and drops account-specific headers', async () => {
+  let sent: Headers | undefined;
+  const capture = await startResponseCapture('https://example.invalid/v1', undefined, async (_url, init) => {
+    sent = new Headers(init?.headers);
+    return Response.json({});
+  }, 'selected-api-key');
+  try {
+    const result = await fetch(capture.baseUrl + '/responses', {
+      method: 'POST', body: '{}',
+      headers: { authorization: 'Bearer another-account', 'chatgpt-account-id': 'another-account', cookie: 'private=1' },
+    });
+    await result.text();
+    assert.equal(result.status, 200);
+    assert.equal(sent?.get('authorization'), 'Bearer selected-api-key');
+    assert.equal(sent?.has('chatgpt-account-id'), false);
+    assert.equal(sent?.has('cookie'), false);
+  } finally {
+    await capture.close();
+  }
+});

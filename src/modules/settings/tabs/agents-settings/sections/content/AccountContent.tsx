@@ -100,9 +100,9 @@ function SubscriptionOverrideNotice({ override }: SubscriptionOverrideNoticeProp
 /** Closes settings and opens the chat's account manager, where every account is added, signed in and switched. */
 function OpenAccountManagerButton({ description }: { description: string }) {
   return <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/30 p-3">
-    <p className="min-w-0 flex-1 text-sm text-muted-foreground">{description}</p>
+    <p className="min-w-0 flex-[1_1_15rem] text-sm text-muted-foreground">{description}</p>
     <button type="button" onClick={() => window.dispatchEvent(new Event(OPEN_ACCOUNT_MANAGER_EVENT))}
-      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90">
+      className="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 [@media(pointer:coarse)]:min-h-[44px]">
       <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />打开账号管理
     </button>
   </div>;

@@ -226,3 +226,16 @@ test('defers provider checks until the agents tab and checks once per opening', 
   act(() => result.current.setActiveTab('agents'));
   assert.equal(refresh.mock.calls.length, 1);
 });
+
+test('legacy UI links open Appearance and a phone index does not probe agent accounts', async () => {
+  const { useSettingsController } = await import('@/modules/settings/hooks/useSettingsController');
+  const view = renderHook(({ tab, visible }) => useSettingsController({
+    isOpen: true, initialTab: tab, detailVisible: visible,
+  }), { initialProps: { tab: 'ui', visible: true } });
+  assert.equal(view.result.current.activeTab, 'appearance');
+  view.rerender({ tab: 'tools', visible: false });
+  assert.equal(view.result.current.activeTab, 'agents');
+  assert.equal(refresh.mock.calls.length, 0);
+  view.rerender({ tab: 'tools', visible: true });
+  assert.equal(refresh.mock.calls.length, 1);
+});

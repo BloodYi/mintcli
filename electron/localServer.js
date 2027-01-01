@@ -17,16 +17,11 @@ const SERVER_MARKER_PATH = path.join(os.homedir(), '.mintcli', 'local-server.jso
 const LOCAL_SERVER_URL_ENV_KEYS = [
   'MINTCLI_DESKTOP_LOCAL_SERVER_URL',
   'MINTCLI_LOCAL_SERVER_URL',
-  // Legacy names, still honored.
-  'CLOUDCLI_DESKTOP_LOCAL_SERVER_URL',
-  'CLOUDCLI_LOCAL_SERVER_URL',
   'ELECTRON_LOCAL_SERVER_URL',
 ];
 const LOCAL_SERVER_PORT_ENV_KEYS = [
   'MINTCLI_DESKTOP_LOCAL_SERVER_PORT',
   'MINTCLI_SERVER_PORT',
-  'CLOUDCLI_DESKTOP_LOCAL_SERVER_PORT',
-  'CLOUDCLI_SERVER_PORT',
   'SERVER_PORT',
   'PORT',
 ];
@@ -383,7 +378,7 @@ export class LocalServerController {
     }
 
     const bundledEntry = path.join(this.appRoot, 'dist-server', 'server', 'index.js');
-    if ((process.env.MINTCLI_USE_INSTALLED_SERVER || process.env.CLOUDCLI_USE_INSTALLED_SERVER) !== '1' && await pathExists(bundledEntry)) {
+    if (process.env.MINTCLI_USE_INSTALLED_SERVER !== '1' && await pathExists(bundledEntry)) {
       return bundledEntry;
     }
 

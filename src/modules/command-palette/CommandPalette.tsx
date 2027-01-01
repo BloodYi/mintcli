@@ -276,11 +276,11 @@ function CommandPalette({
                 {SETTINGS_MAIN_TABS.map(({ id, label, keywords, icon: Icon }) => (
                   <CommandItem
                     key={id}
-                    value={`Settings ${label} ${keywords}`}
+                    value={`Settings ${label} ${t(`settings:mainTabs.${id === 'api' ? 'apiTokens' : id}`)} ${keywords}`}
                     onSelect={() => run(() => onOpenSettings(id))}
                   >
                     <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
-                    <span className="flex-1">{t('commandPalette.settingsItem', { label })}</span>
+                    <span className="flex-1">{t('commandPalette.settingsItem', { label: t(`settings:mainTabs.${id === 'api' ? 'apiTokens' : id}`, { defaultValue: label }) })}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>

@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ClipboardEvent, MutableRefObject } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { ClipboardEvent, MutableRefObject, SetStateAction } from 'react';
 import { useDropzone } from 'react-dropzone';
 
 import { api } from '@/shared/api';
+import { chatDraftFiles } from '@/shared/chatDraftFiles';
+import { draftGeneration } from '@/shared/chatDrafts';
 import { MAX_FILE_UPLOAD_SIZE_BYTES, MAX_FILE_UPLOAD_SIZE_LABEL } from '@/shared/constants';
 import type { AttachmentUploadState } from '@/modules/chat/composer/ComposerAttachment';
 import type { ChatAttachment, Project } from '@/shared/types';
@@ -26,44 +28,66 @@ const isAbortError = (error: unknown): boolean =>
  * by pasting, uploaded while the user still types, and kept for an edit or a
  * second try. Used by useChatComposerState.
  */
-export function useComposerAttachments(selectedProjectRef: MutableRefObject<Project | null>) {
-  // The files in the order they were added, and the same list for callbacks.
-  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
-  const attachedFilesRef = useRef<File[]>(attachedFiles);
-  attachedFilesRef.current = attachedFiles;
+export function useComposerAttachments(selectedProjectRef: MutableRefObject<Project | null>, draftScope: string | null) {
+  // Before any project is selected a file belongs to this composer alone.
+  const instanceId = useId();
+  const scope = draftScope ?? instanceId;
+  const generation = useRef(draftGeneration());
+  const attachedFiles = useSyncExternalStore(chatDraftFiles.subscribe, () => chatDraftFiles.read(scope));
+  // Uploads can finish in a hidden conversation. Only expose the visible files to the UI.
+  const [uploadStates, setUploadStates] = useState<Map<File, AttachmentUploadState>>(() => new Map());
+  const attachmentUploads = useMemo(() => {
+    const visible = new Map<File, AttachmentUploadState>();
+    for (const file of attachedFiles) {
+      const state = uploadStates.get(file);
+      const cached = chatDraftFiles.uploaded(file);
+      if (state) visible.set(file, state);
+      else if (cached) visible.set(file, {
+        status: 'uploaded', progress: 100, loaded: cached.size ?? file.size,
+        total: cached.size ?? file.size, attachment: cached,
+      });
+    }
+    return visible;
+  }, [attachedFiles, uploadStates]);
 
-  // How far each file's upload is.
-  const [attachmentUploads, setAttachmentUploads] = useState<Map<File, AttachmentUploadState>>(() => new Map());
-  // Whether a send is waiting for uploads to finish.
-  const [isSubmittingUpload, setIsSubmittingUpload] = useState(false);
-  // Why a file was refused, by its name.
-  const [fileErrors, setFileErrors] = useState<Map<string, string>>(new Map());
-  // Tells the user that a long paste became a file.
-  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  // A slow send must not disable Send in a different chat.
+  const [waitingScopes, setWaitingScopes] = useState(() => new Set<string>());
+  const isSubmittingUpload = waitingScopes.has(scope);
+  // A rejection or paste notice is only relevant to the composer where it happened.
+  const [errors, setErrors] = useState(() => ({ scope, value: new Map<string, string>() }));
+  const fileErrors = errors.scope === scope ? errors.value : new Map<string, string>();
+  const setFileErrors = useCallback((update: SetStateAction<Map<string, string>>) => {
+    setErrors((previous) => ({
+      scope,
+      value: typeof update === 'function' ? update(previous.scope === scope ? previous.value : new Map()) : update,
+    }));
+  }, [scope]);
+  // The notice expires independently of chat navigation.
+  const [notice, setNotice] = useState<{ scope: string; text: string } | null>(null);
+  const pasteNotice = notice?.scope === scope ? notice.text : null;
   // Until when a paste stays text however long it is; set by Cmd/Ctrl+Shift+V.
   const forceRawPasteUntilRef = useRef<number>(0);
   const uploadRecordsRef = useRef<Map<File, AttachmentUploadRecord>>(new Map());
-  // Retains already-uploaded descriptors by File object reference so editing a
-  // queued draft or recovering from a refused send does not re-upload them.
-  const uploadedCacheRef = useRef<WeakMap<File, ChatAttachment>>(new WeakMap());
   const isMountedRef = useRef(true);
 
   useEffect(() => {
+    const records = uploadRecordsRef.current;
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      for (const record of uploadRecordsRef.current.values()) {
+      for (const record of records.values()) {
         record.abortController?.abort();
       }
-      uploadRecordsRef.current.clear();
+      records.clear();
+      if (chatDraftFiles.read(instanceId).length) chatDraftFiles.write(instanceId, []);
     };
-  }, []);
+  }, [instanceId]);
 
   const setUploadStateForFile = useCallback((file: File, nextState: AttachmentUploadState | null) => {
     if (!isMountedRef.current) {
       return;
     }
-    setAttachmentUploads((previous) => {
+    setUploadStates((previous) => {
       if (nextState === null) {
         if (!previous.has(file)) {
           return previous;
@@ -88,46 +112,30 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
     });
   }, []);
 
-  const seedUploadedAttachmentStates = useCallback((files: File[], descriptors?: unknown[]) => {
-    files.forEach((file, index) => {
-      const cached = uploadedCacheRef.current.get(file);
-      const matchedDescriptor = cached ?? (
-        descriptors && descriptors.length === files.length
-          ? (descriptors[index] as ChatAttachment | undefined)
-          : undefined
-      );
-      if (!matchedDescriptor) {
-        return;
-      }
-      uploadedCacheRef.current.set(file, matchedDescriptor);
-      const readyState: AttachmentUploadState = {
-        status: 'uploaded',
-        progress: 100,
-        loaded: file.size,
-        total: file.size,
-        attachment: matchedDescriptor,
-      };
-      uploadRecordsRef.current.set(file, {
-        state: readyState,
-        promise: Promise.resolve(matchedDescriptor),
-        abortController: null,
-      });
-      setUploadStateForFile(file, readyState);
-    });
-  }, [setUploadStateForFile]);
-
-  const clearAttachedFiles = useCallback((options?: { abortInFlight?: boolean }) => {
-    if (options?.abortInFlight) {
-      for (const record of uploadRecordsRef.current.values()) {
-        record.abortController?.abort();
-      }
+  // Bind these callbacks to the scope at dispatch, even if a send finishes
+  // while a different conversation is visible. Compare File identity, not names.
+  const setAttachedFiles = useCallback((update: SetStateAction<File[]>) => {
+    if (generation.current !== draftGeneration()) return;
+    const previous = chatDraftFiles.read(scope);
+    const next = typeof update === 'function' ? update(previous) : update;
+    if (previous === next) return;
+    for (const file of previous) {
+      if (next.includes(file)) continue;
+      uploadRecordsRef.current.get(file)?.abortController?.abort();
+      uploadRecordsRef.current.delete(file);
+      setUploadStateForFile(file, null);
     }
-    uploadRecordsRef.current.clear();
-    attachedFilesRef.current = [];
+    chatDraftFiles.write(scope, next);
+  }, [scope, setUploadStateForFile]);
+
+  const consumeAttachments = useCallback((submitted: File[]) => {
+    if (submitted.length) setAttachedFiles((files) => files.filter((file) => !submitted.includes(file)));
+  }, [setAttachedFiles]);
+
+  const clearAttachedFiles = useCallback(() => {
     setAttachedFiles([]);
-    setAttachmentUploads(new Map());
     setFileErrors(new Map());
-  }, []);
+  }, [setAttachedFiles, setFileErrors]);
 
   const startFileUpload = useCallback((file: File): Promise<ChatAttachment> => {
     const existing = uploadRecordsRef.current.get(file);
@@ -138,23 +146,8 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
       return existing.promise;
     }
 
-    const cached = uploadedCacheRef.current.get(file);
-    if (cached) {
-      const readyState: AttachmentUploadState = {
-        status: 'uploaded',
-        progress: 100,
-        loaded: file.size,
-        total: file.size,
-        attachment: cached,
-      };
-      uploadRecordsRef.current.set(file, {
-        state: readyState,
-        promise: Promise.resolve(cached),
-        abortController: null,
-      });
-      setUploadStateForFile(file, readyState);
-      return Promise.resolve(cached);
-    }
+    const cached = chatDraftFiles.uploaded(file);
+    if (cached) return Promise.resolve(cached);
 
     const abortController = new AbortController();
     const initialState: AttachmentUploadState = {
@@ -208,7 +201,8 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
       }
 
       const uploaded = result.attachments[0] as ChatAttachment;
-      uploadedCacheRef.current.set(file, uploaded);
+      if (generation.current !== draftGeneration()) throw new DOMException('Draft session ended', 'AbortError');
+      chatDraftFiles.rememberUpload(file, uploaded);
 
       if (uploadRecordsRef.current.get(file) === record) {
         const doneState: AttachmentUploadState = {
@@ -251,6 +245,15 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
     return promise;
   }, [setUploadStateForFile]);
 
+  useEffect(() => {
+    if (!selectedProjectRef.current || generation.current !== draftGeneration()) return;
+    for (const file of attachedFiles) {
+      if (!chatDraftFiles.uploaded(file) && !uploadRecordsRef.current.has(file)) {
+        void startFileUpload(file).catch(() => {});
+      }
+    }
+  }, [attachedFiles, selectedProjectRef, startFileUpload]);
+
   const ensureAttachmentsUploaded = useCallback(async (files: File[]): Promise<ChatAttachment[]> => {
     if (files.length === 0) {
       return [];
@@ -262,7 +265,7 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
       const record = uploadRecordsRef.current.get(file);
       const readyAttachment = record?.state.status === 'uploaded'
         ? record.state.attachment
-        : uploadedCacheRef.current.get(file);
+        : chatDraftFiles.uploaded(file);
       if (readyAttachment) {
         readyDescriptors.push(readyAttachment);
       } else {
@@ -275,45 +278,34 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
     }
 
     if (isMountedRef.current) {
-      setIsSubmittingUpload(true);
+      setWaitingScopes((previous) => new Set(previous).add(scope));
     }
     try {
       return await Promise.all(files.map((file) => startFileUpload(file)));
     } finally {
       if (isMountedRef.current) {
-        setIsSubmittingUpload(false);
+        setWaitingScopes((previous) => {
+          const next = new Set(previous);
+          next.delete(scope);
+          return next;
+        });
       }
     }
-  }, [startFileUpload]);
+  }, [scope, startFileUpload]);
 
   const removeAttachment = useCallback((index: number) => {
-    const targetFile = attachedFilesRef.current[index];
-    const nextFiles = attachedFilesRef.current.filter((_, currentIndex) => currentIndex !== index);
-    attachedFilesRef.current = nextFiles;
-    setAttachedFiles(nextFiles);
-
-    if (!targetFile) {
-      return;
-    }
-
-    if (!nextFiles.includes(targetFile)) {
-      const record = uploadRecordsRef.current.get(targetFile);
-      record?.abortController?.abort();
-      uploadRecordsRef.current.delete(targetFile);
-      setUploadStateForFile(targetFile, null);
-      setFileErrors((previous) => {
-        if (!previous.has(targetFile.name)) {
-          return previous;
-        }
-        const next = new Map(previous);
-        next.delete(targetFile.name);
-        return next;
-      });
-    }
-  }, [setUploadStateForFile]);
+    const targetFile = chatDraftFiles.read(scope)[index];
+    if (!targetFile) return;
+    setAttachedFiles((files) => files.filter((_, currentIndex) => currentIndex !== index));
+    setFileErrors((previous) => {
+      const next = new Map(previous);
+      next.delete(targetFile.name);
+      return next;
+    });
+  }, [scope, setAttachedFiles, setFileErrors]);
 
   const retryAttachmentUpload = useCallback((index: number) => {
-    const file = attachedFilesRef.current[index];
+    const file = chatDraftFiles.read(scope)[index];
     if (!file) {
       return;
     }
@@ -322,16 +314,16 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
       return;
     }
     void startFileUpload(file).catch(() => {});
-  }, [startFileUpload]);
+  }, [scope, startFileUpload]);
 
   const retryFailedAttachments = useCallback(() => {
-    attachedFilesRef.current.forEach((file) => {
+    chatDraftFiles.read(scope).forEach((file) => {
       const existing = uploadRecordsRef.current.get(file);
       if (!existing || existing.state.status === 'error') {
         void startFileUpload(file).catch(() => {});
       }
     });
-  }, [startFileUpload]);
+  }, [scope, startFileUpload]);
 
   const handleAttachmentFiles = useCallback((files: File[]) => {
     const validFiles = files.filter((file) => {
@@ -365,12 +357,11 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
         return next;
       });
 
-      const currentFiles = attachedFilesRef.current;
+      const currentFiles = chatDraftFiles.read(scope);
       const remainingSlots = Math.max(0, MAX_ATTACHMENT_COUNT - currentFiles.length);
       const acceptedFiles = validFiles.slice(0, remainingSlots);
 
       if (acceptedFiles.length > 0) {
-        attachedFilesRef.current = [...currentFiles, ...acceptedFiles];
         setAttachedFiles((previous) => [...previous, ...acceptedFiles].slice(0, MAX_ATTACHMENT_COUNT));
 
         if (selectedProjectRef.current) {
@@ -380,7 +371,7 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
         }
       }
     }
-  }, [selectedProjectRef, startFileUpload]);
+  }, [scope, selectedProjectRef, setAttachedFiles, setFileErrors, startFileUpload]);
 
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -425,11 +416,12 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
         const txtFile = new File([pastedText], `pasted-text-${stamp}.txt`, { type: 'text/plain' });
         handleAttachmentFiles([txtFile]);
         const sizeKb = Math.max(1, Math.round(pastedText.length / 1024));
-        setPasteNotice(`已将大段粘贴文本（${sizeKb} KB）转为 .txt 附件（Cmd/Ctrl+Shift+V 可强制原样粘贴）`);
-        window.setTimeout(() => setPasteNotice(null), 5000);
+        const nextNotice = { scope, text: `已将大段粘贴文本（${sizeKb} KB）转为 .txt 附件（Cmd/Ctrl+Shift+V 可强制原样粘贴）` };
+        setNotice(nextNotice);
+        window.setTimeout(() => setNotice((current) => current === nextNotice ? null : current), 5000);
       }
     },
-    [handleAttachmentFiles, selectedProjectRef],
+    [handleAttachmentFiles, scope, selectedProjectRef],
   );
 
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
@@ -451,13 +443,12 @@ export function useComposerAttachments(selectedProjectRef: MutableRefObject<Proj
   return {
     attachedFiles,
     setAttachedFiles,
-    attachedFilesRef,
     attachmentUploads,
     isSubmittingUpload,
     fileErrors,
     pasteNotice,
     forceRawPasteUntilRef,
-    seedUploadedAttachmentStates,
+    consumeAttachments,
     clearAttachedFiles,
     ensureAttachmentsUploaded,
     removeAttachment,

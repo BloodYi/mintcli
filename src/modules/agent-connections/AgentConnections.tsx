@@ -6,12 +6,13 @@ import { api, readApiJson } from '@/shared/api';
 import { OPEN_ACCOUNT_MANAGER_EVENT } from '@/shared/constants';
 import { Dialog, DialogContent, DialogTitle, LLMProviderLogo } from '@/shared/ui';
 import { cn } from '@/shared/utils';
-import type { AgentConnectionChoice, AgentConnectionsCatalog, ApiAgent, ApiProtocol, LLMProvider, OfficialAccountLogin } from '@/shared/types';
+import type { AgentConnectionChoice, AgentConnectionsCatalog, ApiAgent, ApiProtocol, LLMProvider, OfficialAccountLogin, QuotaAutoStart } from '@/shared/types';
 import { CliAccountAccess } from '@/modules/agent-connections/CliAccountAccess';
 import { AccountAuthorization } from '@/modules/agent-connections/AccountAuthorization';
 import { NativeOfficialLogin } from '@/modules/agent-connections/NativeOfficialLogin';
 import { useAuthorizationPopup } from '@/modules/agent-connections/hooks/useAuthorizationPopup';
 import { AccountQuota } from '@/modules/agent-connections/AccountQuota';
+import { QuotaAutoStartToggle } from '@/modules/agent-connections/QuotaAutoStartToggle';
 import { ApiModelPicker } from '@/modules/agent-connections/ApiModelPicker';
 import { DesktopAccountSwitcher } from '@/modules/agent-connections/DesktopAccountSwitcher';
 import { AgyAccountPanel } from '@/modules/agent-connections/AgyAccountPanel';
@@ -186,6 +187,21 @@ export const AgentConnections = memo(function AgentConnections({
   const nativeCli = form.kind === 'cursor' || form.kind === 'opencode' ? form.kind : null;
   const onNativeChanged = useCallback(async () => { await reload('new'); window.dispatchEvent(new Event('codex-account-updated')); }, [reload]);
   const selectedForm = catalog.connections.find(item => rawAccountId(item) === form.id && item.kind === form.kind);
+  const saveQuotaAutoStart = async (id: string, enabled: boolean) => {
+    setPending(true);
+    try {
+      const quotaAutoStart = await readApiJson<QuotaAutoStart>(await api.agentConnections.setQuotaAutoStart(id, enabled));
+      if (typeof quotaAutoStart?.enabled !== 'boolean') throw new Error('未能确认设置，请刷新后重试');
+      // A catalog poll started before the save may still carry the previous switch value.
+      ++requestId.current;
+      setCatalog(current => ({
+        ...current,
+        connections: current.connections.map(item => item.id === id ? { ...item, quotaAutoStart } : item),
+      }));
+    } finally {
+      setPending(false);
+    }
+  };
   const beginOfficialLogin = (method: 'browser' | 'device' = 'browser') => {
     openAuthorization(); setLogin(null); setCode('');
     void run(async () => {
@@ -643,6 +659,9 @@ export const AgentConnections = memo(function AgentConnections({
         <button type="button" className={button} onClick={() => edit()}>＋ 添加账号 / API</button>
         {!form.id && <label className="block text-sm">账号类型<select className={input} disabled={Boolean(form.id)} value={form.kind} onChange={event => { field('kind', event.target.value); setLogin(null); setCode(''); }}><option value="chatgpt">Codex / ChatGPT</option><option value="claude">Claude 官方账号</option><option value="cursor">Cursor 原生账号</option><option value="opencode">OpenCode 原生账号</option><option value="antigravity">Antigravity · agy</option><option value="api">第三方模型 API</option></select></label>}
         {selectedForm && ['chatgpt', 'claude'].includes(selectedForm.kind) && <AccountQuota id={selectedForm.id} />}
+        {selectedForm?.quotaAutoStart && (
+          <QuotaAutoStartToggle key={selectedForm.id} account={selectedForm} pending={pending} onSave={saveQuotaAutoStart} />
+        )}
         {form.kind === 'antigravity' && form.id ? (selectedForm ? <AgyAccountPanel item={selectedForm} isActive={active?.id === selectedForm.id || Boolean(selectedForm.current)} disabled={pending || disabled}
           onUse={() => select(selectedForm.id)}
           onChanged={async () => { await reload(); }}

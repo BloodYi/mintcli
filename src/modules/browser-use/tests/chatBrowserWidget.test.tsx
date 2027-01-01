@@ -95,7 +95,8 @@ describe('browserToolUtils', () => {
   it('detects built-in and external MCP browser tool names', () => {
     expect(isBrowserToolName('browser_navigate')).toBe(true);
     expect(isBrowserToolName('mcp__mintcli-browser__browser_click')).toBe(true);
-    expect(isBrowserToolName('mcp__cloudcli-browser__browser_create_session')).toBe(true);
+    expect(isBrowserToolName('mcp__mintcli_browser__custom_action')).toBe(true);
+    expect(isBrowserToolName('mcp__other-browser__custom_action')).toBe(false);
     expect(isBrowserToolName('mcp_ide-tools_mcp__mintcli-browser__browser_snapshot')).toBe(true);
     expect(isBrowserToolName('mcp__playwright__browser_navigate')).toBe(true);
     expect(isBrowserToolName('Read')).toBe(false);

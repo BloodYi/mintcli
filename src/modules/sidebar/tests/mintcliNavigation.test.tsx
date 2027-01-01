@@ -15,6 +15,9 @@ vi.mock('@/shared/constants', async importOriginal => ({
   APP_SERVER_VERSION: '1.0.8',
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/shared/hooks/useHostResources', () => ({
+  useHostResources: () => ({ snapshot: { pressure: 'critical', warnings: ['CPU busy'] } }),
+}));
 
 const t = ((key: string) => key) as TFunction;
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -28,6 +31,26 @@ it('mintcli does not render community, issue or upstream update links even if st
   expect(screen.getByText('mintcli v1.0.0')).toBeTruthy();
   expect(screen.queryByText('actions.reportIssue')).toBeNull();
   expect(screen.queryByText('actions.joinCommunity')).toBeNull();
+});
+
+it('keeps named footer controls separate from scrollable host and restart warnings on short screens', () => {
+  const onShowSettings = vi.fn();
+  const onShowVersionModal = vi.fn();
+  render(<SidebarFooter updateAvailable={false} restartRequired currentVersion="1.0.9"
+    onShowSettings={onShowSettings} onShowVersionModal={onShowVersionModal} t={t} />);
+
+  const notices = screen.getByRole('status').parentElement;
+  expect(notices?.textContent).toContain('version.restartRequired');
+  expect(notices?.textContent).toContain('CPU busy');
+  const settings = screen.getByRole('button', { name: 'actions.settings' });
+  const version = screen.getByRole('button', { name: 'mintcli v1.0.9 · version.check' });
+  for (const control of [settings, version, ...['总额度', '累计用量'].map(name => screen.getByRole('button', { name }))]) {
+    expect(notices?.contains(control)).toBe(false);
+  }
+  fireEvent.click(settings);
+  fireEvent.click(version);
+  expect(onShowSettings).toHaveBeenCalledTimes(1);
+  expect(onShowVersionModal).toHaveBeenCalledTimes(1);
 });
 
 const publishedUrl = 'https://api.github.com/repos/BloodYi/mintcli/contents/server/version.json?ref=main';

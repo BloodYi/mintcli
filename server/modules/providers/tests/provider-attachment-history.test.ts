@@ -81,7 +81,7 @@ test('claude history: file reference blocks restore non-image attachments', () =
       content: [{
         type: 'text',
         text: appendFilesInputTag('Summarize this', [
-          { path: 'C:/Users/x/.cloudcli/assets/brief.pdf', name: 'brief.pdf' },
+          { path: 'C:/Users/x/.mintcli/assets/brief.pdf', name: 'brief.pdf' },
         ]),
       }],
     },
@@ -90,7 +90,7 @@ test('claude history: file reference blocks restore non-image attachments', () =
   const messages = provider.normalizeMessage(entry, SESSION_ID);
   assert.equal(messages[0].content, 'Summarize this');
   assert.deepEqual(messages[0].files, [
-    { path: 'C:/Users/x/.cloudcli/assets/brief.pdf', name: 'brief.pdf' },
+    { path: 'C:/Users/x/.mintcli/assets/brief.pdf', name: 'brief.pdf' },
   ]);
 });
 
@@ -104,9 +104,9 @@ test('codex history: user_message payload images become path attachments', () =>
       type: 'user_message',
       message: 'can u see attached image?',
       images: [],
-      local_images: ['C:\\proj\\.cloudcli\\assets\\a.png'],
+      local_images: ['C:\\proj\\.mintcli\\assets\\a.png'],
     }),
-    [{ path: 'C:/proj/.cloudcli/assets/a.png' }],
+    [{ path: 'C:/proj/.mintcli/assets/a.png' }],
   );
   assert.deepEqual(
     extractCodexUserImages({ type: 'user_message', message: 'hi', images: ['/proj/b.jpg'] }),
@@ -135,7 +135,7 @@ test('codex history: normalized user entries keep their images', () => {
     {
       timestamp: '2026-07-03T10:00:00.000Z',
       message: { role: 'user', content: 'Look at this' },
-      images: [{ path: '.cloudcli/assets/a.png' }],
+      images: [{ path: '.mintcli/assets/a.png' }],
     },
     SESSION_ID,
   );
@@ -143,7 +143,7 @@ test('codex history: normalized user entries keep their images', () => {
   assert.equal(messages.length, 1);
   assert.equal(messages[0].role, 'user');
   assert.equal(messages[0].content, 'Look at this');
-  assert.deepEqual(messages[0].images, [{ path: '.cloudcli/assets/a.png' }]);
+  assert.deepEqual(messages[0].images, [{ path: '.mintcli/assets/a.png' }]);
 });
 
 test('codex history: normalized user entries restore file reference blocks', () => {
@@ -154,7 +154,7 @@ test('codex history: normalized user entries restore file reference blocks', () 
       message: {
         role: 'user',
         content: appendFilesInputTag('Review this', [
-          { path: 'C:/Users/x/.cloudcli/assets/spec.docx', name: 'spec.docx' },
+          { path: 'C:/Users/x/.mintcli/assets/spec.docx', name: 'spec.docx' },
         ]),
       },
     },
@@ -163,7 +163,7 @@ test('codex history: normalized user entries restore file reference blocks', () 
 
   assert.equal(messages[0].content, 'Review this');
   assert.deepEqual(messages[0].files, [
-    { path: 'C:/Users/x/.cloudcli/assets/spec.docx', name: 'spec.docx' },
+    { path: 'C:/Users/x/.mintcli/assets/spec.docx', name: 'spec.docx' },
   ]);
 });
 
@@ -171,7 +171,7 @@ test('codex history: normalized user entries restore file reference blocks', () 
 
 test('cursor history: <images_input> inside user_query is stripped and attached', () => {
   const provider = new CursorSessionsProvider();
-  const taggedPrompt = appendImagesInputTag('Fix the layout bug', [{ path: '.cloudcli/assets/shot.png' }]);
+  const taggedPrompt = appendImagesInputTag('Fix the layout bug', [{ path: '.mintcli/assets/shot.png' }]);
   const blobs = [
     {
       id: 'blob1',
@@ -198,7 +198,7 @@ test('cursor history: <images_input> inside user_query is stripped and attached'
   assert.equal(messages.length, 2);
   assert.equal(messages[0].role, 'user');
   assert.equal(messages[0].content, 'Fix the layout bug');
-  assert.deepEqual(messages[0].images, [{ path: '.cloudcli/assets/shot.png' }]);
+  assert.deepEqual(messages[0].images, [{ path: '.mintcli/assets/shot.png' }]);
   assert.equal(messages[1].role, 'assistant');
   assert.equal(messages[1].images, undefined);
 });
@@ -226,7 +226,7 @@ test('cursor history: user text without a tag keeps existing behavior', () => {
 test('cursor history: file reference blocks are stripped and attached', () => {
   const provider = new CursorSessionsProvider();
   const taggedPrompt = appendFilesInputTag('Check the data', [
-    { path: 'C:/Users/x/.cloudcli/assets/data.csv', name: 'data.csv' },
+    { path: 'C:/Users/x/.mintcli/assets/data.csv', name: 'data.csv' },
   ]);
   const messages = provider.normalizeCursorBlobs([
     {
@@ -242,6 +242,6 @@ test('cursor history: file reference blocks are stripped and attached', () => {
 
   assert.equal(messages[0].content, 'Check the data');
   assert.deepEqual(messages[0].files, [
-    { path: 'C:/Users/x/.cloudcli/assets/data.csv', name: 'data.csv' },
+    { path: 'C:/Users/x/.mintcli/assets/data.csv', name: 'data.csv' },
   ]);
 });

@@ -5,7 +5,6 @@ import AccountContent from '@/modules/settings/tabs/agents-settings/sections/con
 
 // The category pane provides Suspense. Account is the only initial category.
 const McpServers = lazyPanel(async () => ({ default: (await import('@/modules/mcp')).McpServers }), props => props.selectedProvider);
-const ProviderSkills = lazyPanel(async () => ({ default: (await import('@/modules/skills')).ProviderSkills }), props => props.selectedProvider);
 const PermissionsContent = lazyPanel(() => import('@/modules/settings/tabs/agents-settings/sections/content/PermissionsContent'));
 
 type AgentCategoryContentSectionProps = {
@@ -34,7 +33,7 @@ export default function AgentCategoryContentSection({
   onCodexPermissionModeChange,
   projects,
 }: AgentCategoryContentSectionProps) {
-  const categoryProjects: McpProject[] = selectedCategory === 'mcp' || selectedCategory === 'skills'
+  const categoryProjects: McpProject[] = selectedCategory === 'mcp'
     ? projects.map(({ name, displayName, fullPath, path }) => ({ projectId: name, displayName, fullPath, path }))
     : [];
 
@@ -94,13 +93,6 @@ export default function AgentCategoryContentSection({
 
       {selectedCategory === 'mcp' && selectedAgent !== 'antigravity' && (
         <McpServers
-          selectedProvider={selectedAgent}
-          currentProjects={categoryProjects}
-        />
-      )}
-
-      {selectedCategory === 'skills' && selectedAgent !== 'opencode' && selectedAgent !== 'antigravity' && (
-        <ProviderSkills
           selectedProvider={selectedAgent}
           currentProjects={categoryProjects}
         />

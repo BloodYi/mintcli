@@ -1,3 +1,4 @@
+import { chatDraftFiles } from '@/shared/chatDraftFiles';
 import { api, ApiRequestError, readApiErrorMessage } from '@/shared/api';
 import type { QueuedSendOptions } from '@/shared/types';
 
@@ -422,6 +423,7 @@ export function subscribeToChatDrafts(listener: () => void): () => void {
  */
 export async function hydrateChatDrafts(userKey?: string): Promise<void> {
   if (userKey && !dirtyKey) {
+    chatDraftFiles.hydrate(userKey);
     dirtyKey = 'mintcli-dirty:' + userKey;
   try {
     const saved = JSON.parse(sessionStorage.getItem(dirtyKey) || '[]');
@@ -519,6 +521,7 @@ export async function hydrateChatDrafts(userKey?: string): Promise<void> {
 export function resetChatDrafts(): void {
   drafts = new Map();
   generation++;
+  chatDraftFiles.reset();
   latestRead++;
   saving.clear();
   hydrated = false;

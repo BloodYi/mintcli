@@ -82,6 +82,15 @@ type PreferenceRecord = Partial<Record<UserPreferenceKey, unknown>>;
 
 const listeners = new Set<() => void>();
 
+// Persistence receipts must not retrigger subscribers to the preference values.
+const saveListeners = new Set<() => void>();
+// Retain only failed keys. A retry always uses the latest value from the mirror.
+const failedKeys = new Set<UserPreferenceKey>();
+let saveStatus: 'saving' | 'success' | 'error' | null = null;
+let successTimer: ReturnType<typeof setTimeout> | null = null;
+// Serializing saves prevents an older, slower request from undoing a later edit.
+let saving = false;
+let accountGeneration = 0;
 let preferences: PreferenceRecord = {};
 let pendingServerWrites: PreferenceRecord = {};
 let serverWriteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -125,29 +134,68 @@ function notifyListeners(): void {
   }
 }
 
-function flushServerWrites(): void {
+function setSaveStatus(status: typeof saveStatus) {
+  if (successTimer !== null) clearTimeout(successTimer);
+  successTimer = status === 'success' ? setTimeout(() => setSaveStatus(null), 2000) : null;
+  if (status === saveStatus) return;
+  saveStatus = status;
+  for (const listener of saveListeners) listener();
+}
+
+/** Settings shows the result of the actual server write, independently of local previews. */
+export function readPreferenceSaveStatus() {
+  return saveStatus;
+}
+
+/** Subscribe the settings dialog to save receipts without re-rendering the rest of the app. */
+export function subscribeToPreferenceSaves(listener: () => void) {
+  saveListeners.add(listener);
+  return () => { saveListeners.delete(listener); };
+}
+
+/** Retry just the failed preferences. Already confirmed fields may have changed on another device. */
+export function retryPreferenceSave() {
+  if (!failedKeys.size) return;
+  const updates: PreferenceRecord = {};
+  for (const key of failedKeys) updates[key] = preferences[key];
+  queueServerWrite(updates);
+}
+
+async function flushServerWrites(): Promise<void> {
   serverWriteTimer = null;
+  if (saving) return;
   const updates = pendingServerWrites;
   pendingServerWrites = {};
-
-  if (Object.keys(updates).length === 0) {
+  const keys = Object.keys(updates) as UserPreferenceKey[];
+  if (!keys.length) {
+    setSaveStatus(failedKeys.size ? 'error' : null);
     return;
   }
 
-  // A save that fails must never surface as an unhandled rejection out of a
-  // timer callback: the mirror already holds the value, and the next write
-  // re-sends it.
+  const generation = accountGeneration;
+  saving = true;
   try {
-    void api.user.savePreferences(updates as Record<string, unknown>).catch((error: unknown) => {
-      console.error('Failed to save user preferences:', error);
-    });
+    const response = await api.user.savePreferences(updates);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
   } catch (error) {
+    if (generation !== accountGeneration) return;
+    for (const key of keys) {
+      if (!(key in pendingServerWrites) && preferences[key] === updates[key]) failedKeys.add(key);
+    }
     console.error('Failed to save user preferences:', error);
   }
+  if (generation !== accountGeneration) return;
+  saving = false;
+  const pending = Object.keys(pendingServerWrites).length > 0;
+  setSaveStatus(failedKeys.size ? 'error' : pending ? 'saving' : 'success');
+  // The debounce may already have expired during a slow request.
+  if (pending && serverWriteTimer === null) void flushServerWrites();
 }
 
 function queueServerWrite(updates: PreferenceRecord): void {
+  for (const key of Object.keys(updates) as UserPreferenceKey[]) failedKeys.delete(key);
   pendingServerWrites = { ...pendingServerWrites, ...updates };
+  setSaveStatus(failedKeys.size ? 'error' : 'saving');
 
   if (serverWriteTimer !== null) {
     clearTimeout(serverWriteTimer);
@@ -324,7 +372,9 @@ export async function hydrateUserPreferences(): Promise<void> {
   // shape of a preference silently resetting itself on a second device.
   for (const key of Object.keys(serverPreferences) as UserPreferenceKey[]) {
     delete pendingServerWrites[key];
+    failedKeys.delete(key);
   }
+  if (saveStatus === 'error' && !failedKeys.size) setSaveStatus(null);
 
   preferences = { ...serverPreferences, ...migrated };
   hasHydrated = true;
@@ -348,6 +398,10 @@ export function hasHydratedUserPreferences(): boolean {
  */
 export function resetUserPreferences(): void {
   latestRead++;
+  accountGeneration++;
+  saving = false;
+  failedKeys.clear();
+  setSaveStatus(null);
   preferences = {};
   pendingServerWrites = {};
   hasHydrated = false;

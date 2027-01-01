@@ -6,6 +6,7 @@ import {
   FileText,
   FileUp,
   FolderUp,
+  Languages,
   Loader2,
   Plus,
   RefreshCw,
@@ -25,6 +26,7 @@ import {
   Input,
 } from '@/shared/ui';
 import { useProviderSkills } from '@/modules/skills/hooks/useProviderSkills';
+import { useSkillTranslations } from '@/modules/skills/hooks/useSkillTranslations';
 import type { ProviderSkill, ProviderSkillCreateEntryPayload, SkillsProject, SkillsProvider, SkillsScope } from '@/shared/types';
 
 type ProviderSkillsProps = {
@@ -52,6 +54,7 @@ const MAX_SKILL_FOLDER_BYTES = 30 * 1024 * 1024;
 const PROVIDER_NAMES: Record<SkillsProvider, string> = {
   claude: 'Claude',
   codex: 'Codex',
+  antigravity: 'Antigravity',
   cursor: 'Cursor',
   opencode: 'OpenCode',
 };
@@ -59,6 +62,7 @@ const PROVIDER_NAMES: Record<SkillsProvider, string> = {
 const PROVIDER_SKILL_PATHS: Record<Exclude<SkillsProvider, 'opencode'>, string> = {
   claude: '~/.claude/skills/<skill-name>/SKILL.md',
   codex: '~/.agents/skills/<skill-name>/SKILL.md',
+  antigravity: '~/antigravity-home/.gemini/config/skills/<skill-name>/SKILL.md',
   cursor: '~/.cursor/skills/<skill-name>/SKILL.md',
 };
 
@@ -228,26 +232,48 @@ export default function ProviderSkills({ selectedProvider, currentProjects }: Pr
     node.setAttribute('directory', '');
   }, []);
 
+  const translatableItems = useMemo(
+    () =>
+      skills.map((skill) => ({
+        key: `${skill.command}:${skill.sourcePath}:${skill.projectPath || 'global'}`,
+        name: skill.name,
+        description: skill.description || '',
+      })),
+    [skills],
+  );
+
+  const {
+    langMode,
+    setLangMode,
+    translatingCount,
+    getTranslation,
+    isShowingOriginal,
+    toggleItemOriginal,
+  } = useSkillTranslations(translatableItems);
+
   const filteredSkills = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLocaleLowerCase();
     if (!normalizedQuery) {
       return skills;
     }
 
-    return skills.filter((skill) => (
-      [
+    return skills.filter((skill) => {
+      const tr = getTranslation(skill.name, skill.description || '');
+      return [
         skill.command,
         skill.name,
         skill.description,
+        tr?.titleZh,
+        tr?.descriptionZh,
         skill.scope,
         skill.pluginName,
         skill.projectDisplayName,
         skill.sourcePath,
       ]
         .filter(Boolean)
-        .some((value) => value?.toLocaleLowerCase().includes(normalizedQuery))
-    ));
-  }, [searchQuery, skills]);
+        .some((value) => value?.toLocaleLowerCase().includes(normalizedQuery));
+    });
+  }, [getTranslation, searchQuery, skills]);
 
   const groupedSkills = useMemo(() => groupSkillsByScope(filteredSkills), [filteredSkills]);
 
@@ -535,6 +561,43 @@ export default function ProviderSkills({ selectedProvider, currentProjects }: Pr
               </button>
             )}
           </div>
+          <div
+            role="group"
+            aria-label="技能说明语言切换"
+            className="inline-flex items-center rounded-lg border border-border/60 bg-muted/40 p-0.5"
+          >
+            <button
+              type="button"
+              onClick={() => setLangMode('zh')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                langMode === 'zh'
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <Languages className="h-3 w-3" />
+              中文
+            </button>
+            <button
+              type="button"
+              onClick={() => setLangMode('original')}
+              className={cn(
+                'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                langMode === 'original'
+                  ? 'bg-background text-foreground shadow-sm'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              原文
+            </button>
+          </div>
+          {translatingCount > 0 && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              自动翻译 {translatingCount} 项…
+            </span>
+          )}
           <Button
             type="button"
             size="sm"
@@ -697,18 +760,44 @@ export default function ProviderSkills({ selectedProvider, currentProjects }: Pr
             </div>
 
             <div className="grid min-w-0 gap-3 lg:grid-cols-2">
-              {group.skills.map((skill) => (
+              {group.skills.map((skill) => {
+                const itemKey = `${skill.command}:${skill.sourcePath}:${skill.projectPath || 'global'}`;
+                const translation = getTranslation(skill.name, skill.description || '');
+                const showOriginal = isShowingOriginal(itemKey) || !translation;
+                const displayTitle = !showOriginal && translation?.titleZh ? translation.titleZh : skill.name;
+                const displayDescription = !showOriginal && translation?.descriptionZh
+                  ? translation.descriptionZh
+                  : (skill.description || t('skillsPage.noDescription'));
+
+                return (
                 <div
-                  key={`${skill.command}:${skill.sourcePath}:${skill.projectPath || 'global'}`}
+                  key={itemKey}
                   className="min-w-0 rounded-lg border border-border bg-card/50 p-4"
                 >
-                  <div className="min-w-0 space-y-1">
-                    <div className="break-all font-mono text-sm font-semibold text-foreground">{skill.command}</div>
-                    <div className="text-sm text-muted-foreground">{skill.name}</div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="break-all font-mono text-sm font-semibold text-foreground">{skill.command}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
+                        <span>{displayTitle}</span>
+                        {!showOriginal && translation?.titleZh && (
+                          <span className="font-mono text-xs text-muted-foreground/75">({skill.name})</span>
+                        )}
+                      </div>
+                    </div>
+                    {translation && (
+                      <button
+                        type="button"
+                        onClick={() => toggleItemOriginal(itemKey)}
+                        className="shrink-0 rounded border border-border/60 px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        title={showOriginal ? '切换为中文译文' : '查看原版英文'}
+                      >
+                        {showOriginal ? '译文' : '原文'}
+                      </button>
+                    )}
                   </div>
 
                   <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-                    {skill.description || t('skillsPage.noDescription')}
+                    {displayDescription}
                   </p>
 
                   <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -729,7 +818,8 @@ export default function ProviderSkills({ selectedProvider, currentProjects }: Pr
                     <code className="mt-1 block whitespace-normal break-all text-xs text-foreground">{skill.sourcePath}</code>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         ))}

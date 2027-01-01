@@ -495,23 +495,15 @@ export function formatCompactAccountLabel(account: { name?: string; email?: stri
 
 //----------------- APP DATA PATHS ------------
 
-/**
- * True when a path points into the server's global chat-attachment store. New uploads live under
- * `/.mintcli/assets/`; transcripts written before the rename still say `/.cloudcli/assets/`, which the
- * server keeps resolving through a symlink. Used by the markdown image, video and download renderers.
- */
+/** Used by markdown media and download renderers to recognize global MintCLI attachments. */
 export function isAppAssetPath(path: string): boolean {
-  return path.includes('/.mintcli/assets/') || path.includes('/.cloudcli/assets/');
+  return path.includes('/.mintcli/assets/');
 }
 
-/**
- * The desktop app's notification bridge. Desktop builds made before the rename expose it as
- * `cloudcliDesktopNotifications`, newer ones as `mintcliDesktopNotifications`; either is accepted.
- */
+/** Used by Settings and web push to detect the desktop app's notification bridge. */
 export function getDesktopNotificationsBridge(): unknown {
   if (typeof window === 'undefined') return null;
-  const host = window as unknown as { mintcliDesktopNotifications?: unknown; cloudcliDesktopNotifications?: unknown };
-  return host.mintcliDesktopNotifications || host.cloudcliDesktopNotifications || null;
+  return (window as Window & { mintcliDesktopNotifications?: unknown }).mintcliDesktopNotifications ?? null;
 }
 
 // ---------------------------

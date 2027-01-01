@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertCircleIcon, CheckIcon, FileIcon, Loader2Icon, RotateCwIcon, XIcon } from 'lucide-react';
 
 import { ImageLightbox } from '@/modules/chat/transcript/ChatMessageImages';
+import { api } from '@/shared/api';
 import type { ChatAttachment } from '@/shared/types';
 
 export type AttachmentUploadStatus = 'uploading' | 'uploaded' | 'error';
@@ -19,6 +20,7 @@ export type AttachmentUploadState = {
 
 type ComposerAttachmentProps = {
   file: File;
+  projectId?: string;
   onRemove: () => void;
   error?: string;
   uploadState?: AttachmentUploadState;
@@ -35,14 +37,29 @@ const formatFileSize = (size: number) => {
  * Rendered by chat's ChatComposer for each pending attachment, showing its
  * thumbnail or file chip, upload progress and remove control.
  */
-const ComposerAttachment = ({ file, onRemove, error, uploadState, onRetry }: ComposerAttachmentProps) => {
+export default function ComposerAttachment({ file, projectId, onRemove, error, uploadState, onRetry }: ComposerAttachmentProps) {
   const { t } = useTranslation('chat');
   // Object URL retained until this attachment changes or is removed.
-  const [preview, setPreview] = useState<string | undefined>(undefined);
-  // Tracks whether the image lightbox is open.
-  const [expanded, setExpanded] = useState(false);
+  const [local, setLocal] = useState<{ file: File; url: string } | null>(null);
+  // Keep the open lightbox and fallback tied to file identity across same-name replacements.
+  const [expanded, setExpanded] = useState<File | null>(null);
+  // Imported project images may not be in the global asset folder.
+  const [fallback, setFallback] = useState<File | null>(null);
   const isImage = file.type.startsWith('image/');
   const isVideo = file.type.startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv|avi|mpeg|mpg|3gp|ogv)$/i.test(file.name);
+
+  const storedPath = !file.size ? uploadState?.attachment?.path : undefined;
+  const storedName = storedPath?.split(/[\\/]/).pop();
+  const fileSize = storedPath ? uploadState?.attachment?.size : file.size;
+  const previewOptions = { preview: true, width: 240 };
+  const imageUrl = (options?: typeof previewOptions) => storedPath && storedName && (
+    fallback === file && projectId
+      ? api.fileContentUrl(projectId, storedPath, options)
+      : api.assets.imageUrl(storedName, options)
+  );
+  const preview = storedName
+    ? isImage ? imageUrl(previewOptions) : isVideo ? api.assets.fileUrl(storedName) : undefined
+    : local?.file === file ? local.url : undefined;
 
   const isUploading = uploadState?.status === 'uploading';
   const isUploaded = uploadState?.status === 'uploaded';
@@ -56,14 +73,11 @@ const ComposerAttachment = ({ file, onRemove, error, uploadState, onRetry }: Com
   const retryLabel = t('input.attachments.retry', { defaultValue: 'Retry' });
 
   useEffect(() => {
-    if (!isImage && !isVideo) {
-      setPreview(undefined);
-      return;
-    }
+    if (storedPath || (!isImage && !isVideo)) return;
     const url = URL.createObjectURL(file);
-    setPreview(url);
+    setLocal({ file, url });
     return () => URL.revokeObjectURL(url);
-  }, [file, isImage, isVideo]);
+  }, [file, isImage, isVideo, storedPath]);
 
   return (
     <div className="group relative max-w-full">
@@ -71,14 +85,15 @@ const ComposerAttachment = ({ file, onRemove, error, uploadState, onRetry }: Com
         <div className="relative overflow-hidden rounded-xl border border-border/50 shadow-sm">
           <button
             type="button"
-            onClick={() => preview && setExpanded(true)}
-            aria-label={`Expand ${file.name}`}
-            className="block focus:outline-none focus:ring-2 focus:ring-primary/60"
+            onClick={() => preview && setExpanded(file)}
+            aria-label={t('input.attachments.expand', { name: file.name, defaultValue: 'Expand {{name}}' })}
+            className="composer-image-preview block focus:outline-none focus:ring-2 focus:ring-primary/60"
           >
             {preview
               ? (
                   <img
                     src={preview}
+                    onError={() => setFallback(file)}
                     alt={file.name}
                     className={`h-20 w-20 cursor-zoom-in object-cover transition-opacity ${isUploading ? 'opacity-75' : ''}`}
                   />
@@ -126,9 +141,9 @@ const ComposerAttachment = ({ file, onRemove, error, uploadState, onRetry }: Com
           <div className="px-3 pb-2 pt-1.5">
             <p className="truncate text-sm font-medium" title={file.name}>{file.name}</p>
             <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span className="shrink-0">{formatFileSize(file.size)}</span>
+              <span className="shrink-0">{fileSize !== undefined && formatFileSize(fileSize)}</span>
               {isUploading && (
-                <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-primary tabular-nums">
+                <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium tabular-nums text-primary">
                   <Loader2Icon className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
                   <span className="truncate">{uploadingLabel}</span>
                 </span>
@@ -179,16 +194,16 @@ const ComposerAttachment = ({ file, onRemove, error, uploadState, onRetry }: Com
           </div>
         </div>
       ) : (
-        <div className="flex min-h-20 w-56 max-w-full items-center gap-3 rounded-xl border border-border/50 bg-background/80 px-3 py-2 shadow-sm">
+        <div className="composer-file-preview flex min-h-20 w-56 max-w-full items-center gap-3 rounded-xl border border-border/50 bg-background/80 px-3 py-2 shadow-sm">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
             <FileIcon className="h-5 w-5" aria-hidden />
           </div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium text-foreground" title={file.name}>{file.name}</p>
             <div className="mt-0.5 flex items-center justify-between gap-1.5 text-xs text-muted-foreground">
-              <span className="shrink-0">{formatFileSize(file.size)}</span>
+              <span className="shrink-0">{fileSize !== undefined && formatFileSize(fileSize)}</span>
               {isUploading && (
-                <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-primary tabular-nums">
+                <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium tabular-nums text-primary">
                   <Loader2Icon className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
                   <span className="truncate">{uploadingLabel}</span>
                 </span>
@@ -260,16 +275,14 @@ const ComposerAttachment = ({ file, onRemove, error, uploadState, onRetry }: Com
       <button
         type="button"
         onClick={onRemove}
-        className="absolute -right-1.5 -top-1.5 rounded-full border border-border/40 bg-background/90 p-1 text-foreground shadow-sm backdrop-blur transition-opacity hover:bg-background focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-        aria-label={`Remove ${file.name}`}
+        className="absolute -right-1.5 -top-1.5 rounded-full border border-border/40 bg-background/90 p-1 text-foreground shadow-sm backdrop-blur transition-opacity hover:bg-background focus:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 [@media(pointer:coarse)]:p-2 [@media(pointer:coarse)]:opacity-100 [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-2"
+        aria-label={t('input.attachments.remove', { name: file.name, defaultValue: 'Remove {{name}}' })}
       >
         <XIcon className="h-3 w-3" aria-hidden />
       </button>
-      {expanded && preview && (
-        <ImageLightbox src={preview} alt={file.name} onClose={() => setExpanded(false)} />
+      {expanded === file && preview && (
+        <ImageLightbox src={imageUrl() || preview} previewSrc={preview} alt={file.name} onClose={() => setExpanded(null)} />
       )}
     </div>
   );
-};
-
-export default ComposerAttachment;
+}

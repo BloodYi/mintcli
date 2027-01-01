@@ -154,11 +154,6 @@ export async function resolveClaudeMcpServers(
   sessionServers: AnyRecord | null,
 ): Promise<AnyRecord | null> {
   const servers = await readUserMcpServers(cwd);
-  // The session's own browser server replaces the ones registered globally under older names.
-  if (sessionServers && 'mintcli-browser' in sessionServers) {
-    delete servers['cloudcli-browser'];
-    delete servers['cloudcli-browser-use'];
-  }
   const all = { ...servers, ...sessionServers };
   return Object.keys(all).length > 0 ? all : null;
 }

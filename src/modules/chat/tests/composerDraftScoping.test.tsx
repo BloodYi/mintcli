@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, test, vi } from 'vitest';
 
+import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { readDraftText, resetChatDrafts, writeDraftText } from '@/shared/chatDrafts';
 import type { PermissionMode, Project, ProjectSession } from '@/shared/types';
@@ -101,6 +102,25 @@ test('a chat with no session yet is stored under its project', async () => {
   assert.equal(readDraftText(`project:${PROJECT.projectId}`), 'not sent yet');
 });
 
+test('a project draft keeps its own picture and text when an existing session opens', () => {
+  const view = renderComposer(null);
+  const image = { path: '/assets/pending.png' };
+  act(() => view.result.current.loadRecalledInput(`project:${PROJECT.projectId}`, 'unsent', [image]));
+  const original = view.result.current.attachedFiles[0];
+  assert.equal(original.name, 'pending.png');
+  view.rerender({ session: { id: 'existing' } });
+  assert.equal(view.result.current.input, '');
+  assert.equal(view.result.current.attachedFiles.length, 0);
+  act(() => view.result.current.loadRecalledInput('existing', 'existing text', [{ path: '/assets/other.png' }]));
+  view.rerender({ session: null });
+  assert.equal(view.result.current.input, 'unsent');
+  assert.equal(view.result.current.attachedFiles.length, 1);
+  assert.equal(view.result.current.attachedFiles[0], original);
+  view.rerender({ session: { id: 'existing' } });
+  assert.equal(view.result.current.input, 'existing text');
+  assert.equal(view.result.current.attachedFiles[0].name, 'other.png');
+});
+
 test('switching sessions swaps the draft instead of carrying it across', async () => {
   writeDraftText('session-b', 'for session B');
   const view = renderComposer({ id: 'session-a' });
@@ -183,7 +203,8 @@ test('a refused send leaves the draft ready to retry without a false activity in
   const echo = vi.fn();
   const send = vi.fn(() => false);
   const view = renderComposer({ id: 'session-a' }, send, processing, echo);
-  await act(async () => { view.result.current.setInput('retry me'); });
+  const asset = { path: '/assets/retry.png', name: 'retry.png' };
+  await act(async () => { view.result.current.loadRecalledInput('session-a', 'retry me', [asset]); });
   await act(async () => {
     await view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
   });
@@ -192,4 +213,10 @@ test('a refused send leaves the draft ready to retry without a false activity in
   assert.equal(echo.mock.calls.length, 0);
   assert.equal(view.result.current.input, 'retry me');
   assert.equal(readDraftText('session-a'), 'retry me');
+  const [file] = view.result.current.attachedFiles;
+  assert.deepEqual(view.result.current.attachmentUploads.get(file)?.attachment, asset);
+  view.rerender({ session: { id: 'other' } });
+  assert.equal(view.result.current.attachedFiles.length, 0);
+  view.rerender({ session: { id: 'session-a' } });
+  assert.equal(view.result.current.attachedFiles[0], file);
 });

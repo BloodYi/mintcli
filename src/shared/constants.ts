@@ -8,15 +8,23 @@ import {
   MonitorPlay,
   Palette,
   Plug,
-  SlidersHorizontal,
+  Mic,
+  Sparkles,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
 
-import type { FileStatusCode, LLMProvider, McpProvider, McpScope, McpTransport, SettingsMainTab, ThemeSkin } from '@/shared/types';
+import type { AppearancePage, FileStatusCode, LLMProvider, McpProvider, McpScope, McpTransport, SettingsMainTab, ThemeSkin, UiTextTone } from '@/shared/types';
 import type { UserPreferenceKey } from '@/shared/userSettings';
 
 /** The four buckets the git changes view sorts working-tree files into. */
 type GitStatusFileGroup = 'modified' | 'added' | 'deleted' | 'untracked';
+
+//----------------- DEVICE LAYOUT ------------
+
+/** Keep the workspace, sidebar rows and composer in touch layout on wide landscape phones. */
+export const SHORT_TOUCH_SCREEN_QUERY = '(max-height: 499px) and (pointer: coarse)';
+
+// ---------------------------
 
 //----------------- APPEARANCE SKINS ------------
 
@@ -78,17 +86,37 @@ type SettingsMainTabMeta = {
  * the command palette turns each entry into an "open settings" command, so both stay in sync.
  */
 export const SETTINGS_MAIN_TABS: SettingsMainTabMeta[] = [
-  { id: 'agents', label: 'Agents', keywords: 'agents subagents claude code', icon: Bot },
-  { id: 'appearance', label: 'Appearance', keywords: 'appearance theme dark light language', icon: Palette },
-  { id: 'ui', label: 'UI 调整', keywords: 'ui layout density font scale width sidebar quota drawer minimap', icon: SlidersHorizontal },
-  { id: 'git', label: 'Git', keywords: 'git github commits', icon: GitBranch },
-  { id: 'api', label: 'API Tokens', keywords: 'api tokens auth keys', icon: KeyRound },
-  { id: 'tasks', label: 'Tasks', keywords: 'tasks taskmaster', icon: ListChecks },
-  { id: 'browser', label: 'Browser', keywords: 'browser playwright chromium automation', icon: MonitorPlay },
-  { id: 'notifications', label: 'Notifications', keywords: 'notifications alerts push', icon: Bell },
-  { id: 'plugins', label: 'Plugins', keywords: 'plugins extensions integrations', icon: Plug },
-  { id: 'about', label: 'About', keywords: 'about version info', icon: Info },
+  { id: 'appearance', label: 'Appearance', keywords: 'appearance ui theme dark light language layout density font color motion scale width sidebar quota drawer minimap 外观 布局 字号 字体 颜色 主题 渐变 动效 壁纸', icon: Palette },
+  { id: 'voice', label: 'Voice', keywords: 'voice audio speech microphone 语音 麦克风 朗读', icon: Mic },
+  { id: 'agents', label: 'Agents', keywords: 'agents subagents claude code codex cursor antigravity opencode 引擎 账号 模型 权限', icon: Bot },
+  { id: 'skills', label: 'Skills', keywords: 'skills skill rea claude codex cursor antigravity opencode 技能 能力 逆向 扩展', icon: Sparkles },
+  { id: 'api', label: 'API Tokens', keywords: 'api tokens auth keys 密钥 令牌', icon: KeyRound },
+  { id: 'git', label: 'Git', keywords: 'git github commits 分支 工作树', icon: GitBranch },
+  { id: 'browser', label: 'Browser', keywords: 'browser playwright chromium automation 浏览器 预览', icon: MonitorPlay },
+  { id: 'tasks', label: 'Tasks', keywords: 'tasks taskmaster 任务', icon: ListChecks },
+  { id: 'plugins', label: 'Plugins', keywords: 'plugins extensions integrations 扩展 插件', icon: Plug },
+  { id: 'notifications', label: 'Notifications', keywords: 'notifications alerts push 通知 提醒 推送', icon: Bell },
+  { id: 'about', label: 'About', keywords: 'about version info mintcli 版本 许可', icon: Info },
 ];
+
+/** Ordered pages and search terms used to open the corresponding appearance controls directly. */
+export const APPEARANCE_PAGES: readonly { id: AppearancePage; keywords: string }[] = [
+  { id: 'theme', keywords: 'theme light dark wallpaper reading mode bubbles radius 主题 壁纸 皮肤 背景 阅读模式 极简 气泡 圆角 明暗' },
+  { id: 'text', keywords: 'font size weight color colour typography scale density 字体 文字 字号 字色 加粗 颜色 配色 色相 间距 密度' },
+  { id: 'motion', keywords: 'motion gradient slide animation companion 动效 渐变 划入 滑入 过渡 动画 搭子' },
+  { id: 'layout', keywords: 'ui layout width sidebar quota drawer minimap mobile toolbar tabs 布局 宽度 侧栏 侧边栏 额度 抽屉 时间线 手机 导航 工具栏 标签 任务首页' },
+  { id: 'preferences', keywords: 'language editor sort suggestions next thread 习惯 语言 编辑器 换行 字号 项目 排序 展开 提示 建议 跳转' },
+];
+
+/** Light/dark HSL channels for main and secondary text on the installed theme surfaces. */
+export const UI_TEXT_PALETTES: Record<Exclude<UiTextTone, 'theme' | 'custom'>, { light: [string, string]; dark: [string, string] }> = {
+  contrast: { light: ['30.0 20.0% 3.9%', '30.0 8.2% 23.9%'], dark: ['0.0 0.0% 98.0%', '0.0 0.0% 82.0%'] },
+  soft: { light: ['220.0 9.8% 23.9%', '222.9 8.0% 34.1%'], dark: ['217.5 7.8% 80.0%', '218.2 7.2% 70.0%'] },
+  warm: { light: ['23.2 35.6% 17.1%', '26.7 17.6% 30.0%'], dark: ['34.8 43.7% 86.1%', '33.6 17.5% 72.0%'] },
+  blue: { light: ['215.7 42.5% 17.1%', '215.6 20.3% 31.0%'], dark: ['211.0 47.5% 88.0%', '211.0 21.8% 73.9%'] },
+  green: { light: ['156.9 36.1% 14.1%', '159.0 14.1% 27.8%'], dark: ['140.0 25.9% 84.1%', '140.0 12.2% 71.0%'] },
+  plum: { light: ['316.2 28.3% 18.0%', '315.8 11.7% 32.0%'], dark: ['315.8 33.3% 88.8%', '315.8 14.3% 73.9%'] },
+};
 
 // ---------------------------
 

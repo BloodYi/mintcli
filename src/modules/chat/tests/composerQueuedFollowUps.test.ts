@@ -348,6 +348,50 @@ test('queueing behind background work adds to a message already waiting there', 
   assert.equal(view.result.current.queuedDraft?.content, 'after the job: A\n\nafter the job: B');
 });
 
+test('a stale card cannot edit or delete the queue after switching conversations', async () => {
+  const { view } = render();
+  await submit(view, 'only in A', [new File(['A'], 'a.png', { type: 'image/png' })]);
+  const { editQueuedDraft, deleteQueuedDraft } = view.result.current;
+  view.rerender({ session: SESSION_2, isLoading: false, model: 'model-1', processingSessions: BACKGROUND_SESSIONS });
+  act(() => view.result.current.setInput('only in B'));
+  await act(async () => {
+    editQueuedDraft();
+    deleteQueuedDraft();
+  });
+  assert.equal(view.result.current.input, 'only in B');
+  assert.equal(view.result.current.attachedFiles.length, 0);
+  assert.equal(queuedOnServer()?.content, 'only in A');
+  view.rerender({ session: SESSION_1, isLoading: false, model: 'model-1', processingSessions: BACKGROUND_SESSIONS });
+  assert.equal(view.result.current.queuedDraft?.content, 'only in A');
+  await act(async () => view.result.current.editQueuedDraft());
+  assert.equal(view.result.current.attachedFiles[0].name, 'a.png');
+});
+
+test('editing a queued turn after a switch keeps both its image and the unsent draft in that chat', async () => {
+  const { view } = render();
+  const pending = new File(['new'], 'pending.png', { type: 'image/png' });
+  await submit(view, 'first', [new File(['queued'], 'queued.png', { type: 'image/png' })]);
+  await act(async () => {
+    view.result.current.setInput('unsent');
+    view.result.current.setAttachedFiles([pending]);
+  });
+  const switchTo = (session: ProjectSession) => view.rerender({
+    session, isLoading: false, model: 'model-1', processingSessions: BACKGROUND_SESSIONS,
+  });
+  switchTo(SESSION_2);
+  act(() => view.result.current.setInput('second chat'));
+  switchTo(SESSION_1);
+  await act(async () => view.result.current.editQueuedDraft());
+  assert.equal(view.result.current.input, 'first\n\nunsent');
+  const restored = view.result.current.attachedFiles;
+  assert.deepEqual(restored.map(file => file.name), ['queued.png', 'pending.png']);
+  assert.equal(restored[1], pending);
+  assert.equal(view.result.current.attachmentUploads.get(restored[0])?.attachment?.path, '/uploads/queued.png');
+  switchTo(SESSION_2);
+  assert.equal(view.result.current.input, 'second chat');
+  assert.equal(view.result.current.attachedFiles.length, 0);
+});
+
 test('editing the merged card brings every follow-up back and takes it off the queue', async () => {
   const fileA = new File(['a'], 'a.txt', { type: 'text/plain' });
   const fileB = new File(['b'], 'b.txt', { type: 'text/plain' });
@@ -635,8 +679,11 @@ test('Edit after another tab added a file to the queued message still brings bac
   assert.equal(view.result.current.queuedDraft?.uploadedAttachments?.length, 2, 'the card shows both files');
   await act(async () => { view.result.current.editQueuedDraft(); });
 
-  // x.txt was uploaded by the other tab, so this page has no browser file for it.
-  assert.deepEqual(view.result.current.attachedFiles.map((file) => file.name), ['a.txt']);
+  // The descriptor from the other tab stays editable alongside this tab's original File.
+  assert.deepEqual(view.result.current.attachedFiles.map((file) => file.name), ['a.txt', 'x.txt']);
+  assert.equal(view.result.current.attachedFiles[0], fileA);
+  const remote = view.result.current.attachedFiles[1];
+  assert.equal(view.result.current.attachmentUploads.get(remote)?.attachment?.path, '/uploads/x.txt');
 }, 10_000);
 
 test('a tab that is shown again catches up with the queued message at once', async () => {

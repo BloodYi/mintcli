@@ -114,7 +114,7 @@ function SidebarProjectItem({
   const isSelected = selectedProject?.projectId === project.projectId;
   const totalSessionCount = Number(project.sessionMeta?.total ?? sessions.length);
   const sessionCountDisplay = getSessionCountDisplay(project, sessions);
-  const sessionCountLabel = `${sessionCountDisplay} session${totalSessionCount === 1 ? '' : 's'}`;
+  const sessionCountLabel = t('sessions.count', { count: totalSessionCount });
   const taskStatus = getTaskIndicatorStatus(hasTaskmaster, mcpServerStatus);
   const mobileRenameInputRef = useRef<HTMLInputElement>(null);
 
@@ -159,12 +159,12 @@ function SidebarProjectItem({
 
   return (
     <div className={cn('md:space-y-1', isDeleting && 'opacity-50 pointer-events-none')}>
-      <div className="sticky top-0 z-10 md:group group">
+      <div className="group sticky top-0 z-10">
         {isCompact && (
         <div className="bg-background">
           <div
             className={cn(
-              'p-3 mx-3 my-1 rounded-lg bg-card border border-border/50 active:scale-[0.98] transition-all duration-150',
+              'sidebar-project-card mx-3 my-1 rounded-lg border border-border/50 bg-card p-3 transition-all duration-150 active:scale-[0.98]',
               isSelected && 'bg-primary/5 border-primary/20',
               isStarred &&
                 !isSelected &&
@@ -172,7 +172,7 @@ function SidebarProjectItem({
             )}
             onClick={toggleProject}
           >
-            <div className="flex items-center justify-between">
+            <div className="sidebar-project-row flex items-center justify-between">
               <div className="flex min-w-0 flex-1 items-center gap-3">
                 <button
                   className={cn(
@@ -231,7 +231,7 @@ function SidebarProjectItem({
                       <div className="flex min-w-0 flex-1 items-center justify-between gap-1.5">
                         <div className="flex min-w-0 items-center gap-1.5">
                           <ProjectFavicon projectId={project.projectId} className="h-3.5 w-3.5" />
-                          <h3 className="truncate text-sm font-normal text-foreground">{project.displayName}</h3>
+                          <h3 className="truncate text-sm font-normal text-foreground" title={project.displayName}>{project.displayName}</h3>
                         </div>
                         {tasksEnabled && (
                           <TaskIndicator
@@ -241,7 +241,7 @@ function SidebarProjectItem({
                           />
                         )}
                       </div>
-                      <p className="text-xs text-muted-foreground">{sessionCountLabel}</p>
+                      <p className="truncate text-xs text-muted-foreground">{sessionCountLabel}</p>
                     </>
                   )}
                 </div>
@@ -251,6 +251,7 @@ function SidebarProjectItem({
                 {isEditing ? (
                   <>
                     <button
+                      aria-label={t('tooltips.save')}
                       className="flex h-8 w-8 items-center justify-center rounded-lg bg-green-500 shadow-sm transition-all duration-150 active:scale-90 active:shadow-none dark:bg-green-600"
                       onClick={(event) => {
                         event.stopPropagation();
@@ -260,6 +261,7 @@ function SidebarProjectItem({
                       <Check className="h-4 w-4 text-white" />
                     </button>
                     <button
+                      aria-label={t('tooltips.cancel')}
                       className="flex h-8 w-8 items-center justify-center rounded-lg bg-gray-500 shadow-sm transition-all duration-150 active:scale-90 active:shadow-none dark:bg-gray-600"
                       onClick={(event) => {
                         event.stopPropagation();
@@ -272,6 +274,7 @@ function SidebarProjectItem({
                 ) : (
                   <>
                     <button
+                      aria-label={t('projects.deleteProject')}
                       className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 bg-red-500/10 active:scale-90 dark:border-red-800 dark:bg-red-900/30"
                       onClick={(event) => {
                         event.stopPropagation();
@@ -282,6 +285,7 @@ function SidebarProjectItem({
                     </button>
 
                     <button
+                      aria-label={t('projects.renameProject')}
                       className="flex h-8 w-8 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 active:scale-90 dark:border-primary/30 dark:bg-primary/20"
                       onClick={(event) => {
                         event.stopPropagation();
@@ -310,7 +314,7 @@ function SidebarProjectItem({
         <Button
           variant="ghost"
           className={cn(
-            'sticky top-0 z-10 flex w-full justify-between p-2 h-auto font-normal hover:bg-accent/50',
+            'sidebar-project-button sticky top-0 z-10 flex h-auto w-full justify-between p-2 font-normal hover:bg-accent/50',
             isSelected
               ? 'bg-accent text-accent-foreground'
               : isStarred
@@ -376,7 +380,7 @@ function SidebarProjectItem({
                     <ProjectFavicon projectId={project.projectId} className="h-3.5 w-3.5" />
                     <span className="truncate text-sm font-normal text-foreground">{project.displayName}</span>
                   </div>
-                  <div className="text-xs text-muted-foreground">
+                  <div className="truncate text-xs text-muted-foreground">
                     {sessionCountDisplay}
                     {project.fullPath !== project.displayName && (
                       <span className="ml-1 opacity-60" title={project.fullPath}>

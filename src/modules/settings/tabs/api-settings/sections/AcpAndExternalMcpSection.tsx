@@ -220,7 +220,8 @@ mintcli thread send <sessionId> "继续优化性能" --wait`}
               value={webhookUrl}
               onChange={(e) => setWebhookUrl(e.target.value)}
               placeholder="https://example.com/mintcli-webhook"
-              className="flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs"
+              aria-label="Webhook URL"
+              className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs"
             />
             <button
               type="button"

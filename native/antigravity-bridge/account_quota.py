@@ -366,6 +366,8 @@ def _parse_usage_output(usage_text: str) -> list[dict]:
                             "type_name": l_type or type_code,
                             "label": type_label,
                             "percentage": pct,
+                            # The UI rounds to whole percents. Automation needs to distinguish 99.9% from 100%.
+                            "remaining_fraction": frac,
                             "resets_at": str(bucket.get("reset_time") or "").strip(),
                         })
                 return items

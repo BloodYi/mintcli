@@ -4,6 +4,7 @@ export { agentConnectionsRoutes } from './connections.routes.js';
 // used by runtime dispatchers, Agent API routes, and scheduled-messages auto-continue for CLI balance slots, guards, and active account resolution.
 export {
   agentConnectionsService,
+  quotaAutoStart,
   assertAccountOverageAllowed,
   resolveCanonicalConnectionIdForTurn,
 } from './connections.service.js';

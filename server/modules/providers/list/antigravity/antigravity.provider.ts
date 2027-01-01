@@ -9,6 +9,7 @@ import { antigravityBridge } from '@/modules/antigravity/index.js';
 import { sessionsDb } from '@/modules/database/index.js';
 import { connectionService, validateConnectionEndpoint, startApiRelay } from '@/modules/codex-connections/index.js';
 import { sessionHistoryCache } from '@/modules/providers/services/session-history-cache.service.js';
+import { AntigravitySkillsProvider } from './antigravity-skills.provider.js';
 import type { IProvider, IProviderRuntime } from '@/shared/interfaces.js';
 import type { AnyRecord, CliVersionProbe, FetchHistoryOptions, NormalizedMessage, ProviderAuthStatus } from '@/shared/types.js';
 import { AppError, createNormalizedMessage, createCompleteMessage, readObjectRecord, sliceTailPage } from '@/shared/utils.js';
@@ -918,7 +919,5 @@ export class AntigravityProvider implements IProvider {
     async listServers() { return { user: [], project: [], local: [] }; }, async listServersForScope() { return []; },
     async upsertServer(): Promise<never> { throw new Error('请在 agy 原生配置中管理 MCP'); }, async removeServer(): Promise<never> { throw new Error('请在 agy 原生配置中管理 MCP'); },
   };
-  readonly skills = {
-    async listSkills() { return []; }, async addSkills(): Promise<never> { throw new Error('请在 agy 原生配置中管理技能'); }, async removeSkill(): Promise<never> { throw new Error('请在 agy 原生配置中管理技能'); },
-  };
+  readonly skills = new AntigravitySkillsProvider();
 }
