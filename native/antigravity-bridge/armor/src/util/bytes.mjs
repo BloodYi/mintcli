@@ -1,8 +1,13 @@
-// 等长字节补丁引擎：任何替换的长度必须 <= 原文，差额用空格补齐，
-// 保证 PE 头与文件长度不变、字符串边界不被破坏。
+// 字节工具：等长补丁的唯一实现。
+//
+// 三条硬规则（评审 A1/A2/A5 的落点）：
+//  - 任何替换长度必须 <= 原文，差额用空格补齐，文件长度与 PE 结构不变
+//  - 句级锚**不得含换行**（含换行的锚会把段落拍平），含换行一律走行级
+//  - 所有编辑排序后必须无重叠，重叠直接丢（完全包含）或裁齐（部分相交），并计数上报
 export const SPACE = 0x20
+export const NL = 0x0a
 
-/** 构造等长替换缓冲；放不下返回 null */
+/** 构造等长替换；放不下返回 null */
 export function equalLength(find, repl) {
   const f = Buffer.from(find, 'utf8')
   const r = Buffer.from(repl, 'utf8')
@@ -10,61 +15,106 @@ export function equalLength(find, repl) {
   return Buffer.concat([r, Buffer.alloc(f.length - r.length, SPACE)])
 }
 
-/** 把 [start, end) 扩展到整行边界（换行为界） */
 export function lineBounds(buf, at) {
   let a = at
-  while (a > 0 && buf[a - 1] !== 0x0a) a--
+  while (a > 0 && buf[a - 1] !== NL) a--
   let b = at
-  while (b < buf.length && buf[b] !== 0x0a) b++
+  while (b < buf.length && buf[b] !== NL) b++
   return [a, b]
 }
 
+export function countOccurrences(buf, needle) {
+  const b = Buffer.from(needle, 'utf8')
+  let i = 0, n = 0
+  for (;;) { const k = buf.indexOf(b, i); if (k < 0) break; n++; i = k + 1 }
+  return n
+}
+
 /**
- * 收集补丁编辑区间（不写入）。
- * mode: 'substring' 只替换命中串本身；'line' 扩展到整行（行长 <= maxLineUnwrapped）
- * 返回 { edits: [{from,to,repl}], applied, skipped }
+ * 收集编辑（不写入）。
+ * mode: 'substring' 只替换命中串；'line' 扩展到整行（行内不能超 maxLine）
+ * 返回 { edits, skipped, reasons }
  */
-export function collectEdits(buf, entries, { mode = 'substring', maxLineUnwrapped = 1400 } = {}) {
+export function collectEdits(buf, entries, { mode = 'substring', maxLine = 1400 } = {}) {
   const edits = []
+  const reasons = []
   let skipped = 0
-  for (const e of entries) {
-    const probe = Buffer.from(e.probe, 'utf8')
-    const repl = e.repl
-    const rl = Buffer.byteLength(repl, 'utf8')
+  for (const [idx, e] of (entries || []).entries()) {
+    const probe = String(e.probe ?? '')
+    if (!probe) { skipped++; reasons.push('empty-probe'); continue }
+    const repl = String(e.repl ?? '')
+    const hasNewline = probe.includes('\n')
+    if (mode === 'substring' && hasNewline) {
+      // A2：句级锚含换行 → 空格填充会吃掉 \n，直接跳过让人看见
+      skipped++
+      reasons.push('probe-has-newline:' + probe.slice(0, 24))
+      continue
+    }
+    const pbuf = Buffer.from(probe, 'utf8')
+    const rbytes = Buffer.byteLength(repl, 'utf8')
     let i = 0
-    while (true) {
-      const k = buf.indexOf(probe, i)
+    for (;;) {
+      const k = buf.indexOf(pbuf, i)
       if (k < 0) break
       i = k + 1
       if (mode === 'line') {
         const [a, b] = lineBounds(buf, k)
-        if (b - a > maxLineUnwrapped) {
-          if (rl > probe.length) { skipped++; continue }
-          edits.push({ from: k, to: k + probe.length, repl })
+        if (b - a > maxLine) {
+          if (rbytes > pbuf.length) { skipped++; reasons.push('line-too-long'); continue }
+          edits.push({ from: k, to: k + pbuf.length, repl, entry: idx })
         } else {
-          if (rl > b - a) { skipped++; continue }
-          edits.push({ from: a, to: b, repl })
+          if (rbytes > b - a) { skipped++; reasons.push('line-fit'); continue }
+          edits.push({ from: a, to: b, repl, entry: idx })
         }
       } else {
-        if (rl > probe.length) { skipped++; continue }
-        edits.push({ from: k, to: k + probe.length, repl })
+        if (rbytes > pbuf.length) { skipped++; reasons.push('fit'); continue }
+        edits.push({ from: k, to: k + pbuf.length, repl, entry: idx })
       }
     }
   }
-  return { edits, applied: edits.length, skipped }
+  return { edits, skipped, reasons }
 }
 
-/** 应用编辑，返回新 buffer（不修改入参） */
+/**
+ * 重叠消解（A1）。输入必须已按 from 升序。
+ * 完全被包含 → 丢小的；部分相交 → 前者裁到后者起点；其余保留。
+ * 返回 { edits, dropped, clipped }
+ */
+export function resolveOverlaps(edits) {
+  const sorted = [...edits].sort((a, b) => a.from - b.from || a.to - b.to)
+  const out = []
+  let dropped = 0
+  let clipped = 0
+  for (const e of sorted) {
+    const prev = out[out.length - 1]
+    if (!prev) { out.push({ ...e }); continue }
+    if (e.from >= prev.to) { out.push({ ...e }); continue }
+    // 相交
+    if (e.to <= prev.to) { dropped++; continue }        // 完全落在前一个里面
+    prev.to = e.from                                  // 裁齐
+    clipped++
+    if (prev.to - prev.from < 1) { out.pop(); dropped++ }
+    out.push({ ...e })
+    // 裁齐后可能放不下，交给 apply 时的等长判定
+  }
+  return { edits: out, dropped, clipped }
+}
+
+/** 应用编辑（不修改入参）；放不下的编辑会留原样并计数 */
 export function applyEdits(buf, edits) {
   const out = Buffer.from(buf)
+  let applied = 0
+  let unfit = 0
   for (const e of edits) {
+    const span = e.to - e.from
     const r = Buffer.from(e.repl, 'utf8')
-    Buffer.concat([r, Buffer.alloc(e.to - e.from - r.length, SPACE)]).copy(out, e.from)
+    if (r.length > span) { unfit++; continue }
+    Buffer.concat([r, Buffer.alloc(span - r.length, SPACE)]).copy(out, e.from)
+    applied++
   }
-  return out
+  return { out, applied, unfit }
 }
 
-/** 两个 buffer 的变化区间（用于验证「只动了预期位置」） */
 export function diffRanges(a, b) {
   if (a.length !== b.length) return { sameLength: false, ranges: [], bytes: 0, span: null }
   const ranges = []
@@ -80,10 +130,12 @@ export function diffRanges(a, b) {
   return { sameLength: true, ranges, bytes, span: ranges.length ? [ranges[0][0], ranges[ranges.length - 1][1]] : null }
 }
 
-/** 统计 needle 出现次数 */
-export function countOccurrences(buf, needle) {
-  const b = Buffer.from(needle, 'utf8')
-  let i = 0, n = 0
-  while (true) { const k = buf.indexOf(b, i); if (k < 0) break; n++; i = k + 1 }
-  return n
+/** 变化区间是否全被计划区间覆盖 */
+export function changesWithin(diff, edits) {
+  const outside = []
+  for (const [s, e] of diff.ranges) {
+    const covered = edits.some((ed) => s >= ed.from && e <= ed.to)
+    if (!covered) outside.push([s, e])
+  }
+  return outside
 }

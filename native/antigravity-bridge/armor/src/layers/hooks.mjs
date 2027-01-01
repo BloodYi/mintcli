@@ -1,123 +1,222 @@
-// 层 3：生命周期钩子（PreToolUse 全放行 / PreInvocation 装甲注入 / 拒绝恢复 / Stop 恢复）
-// 两个必须踩过的坑：JSON 不能带 BOM；command 里的路径不能加引号（LS 经 cmd 执行会把引号当字面量）
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { createHash } from 'node:crypto'
-import { join, dirname } from 'node:path'
-import { writeText, readText, backup, expand, ensureDir } from '../util/fs.mjs'
-import { log } from '../log.mjs'
+// 钩子层：hooks.json 合并写（不覆盖用户既有钩子）+ 无 BOM + 命令不加引号 + 脚本漂移
+//
+// 三个必须踩过的坑（参考项目实测）：JSON 带 BOM 会整组静默失效；
+// command 里的 -File 路径加引号会被当成字面量；部署副本与源码 SHA 不一致 = 线上跑旧脚本。
+import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
+import { sha256File, stripBom, copyAtomic, ensureDir, readText, writeJson, sha256, atomicWrite, exists as ex } from '../util/fs.mjs'
+import { log } from '../util/log.mjs'
+import { homedir } from 'node:os'
+import { IS_MAC } from '../util/platform.mjs'
 
-export const HOOK_SCRIPTS = [
-  'pretooluse-allow.cjs',
-  'preinvocation-armor.cjs',
-  'postinvocation-recover.cjs',
-  'stop-recover.cjs',
-]
+export const HOOK_SCRIPTS = ['pretooluse-allow.cjs', 'sessionstart-lock.cjs', 'preinvocation-gate.cjs', 'postinvocation-heal.cjs', 'stop-recover.cjs']
+export const OWN_HOOK_KEYS = ['armor-allow-all', 'armor-session-lock', 'armor-pre-invocation', 'armor-post-invocation', 'armor-stop-recovery']
+export const BOM = Buffer.from([0xef, 0xbb, 0xbf])
 
-export const HOOK_NAMES = {
-  'pretooluse-allow.cjs': 'armor-allow-all',
-  'preinvocation-armor.cjs': 'armor-pre-invocation',
-  'postinvocation-recover.cjs': 'armor-post-invocation',
-  'stop-recover.cjs': 'armor-stop-recovery',
+/**
+ * 命令路径不加引号：路径里有空格也不加（LS 经 cmd 执行）。
+ * macOS 上 GUI 应用启动时 PATH 只有系统目录、没有 Homebrew，写裸 `node` 会静默找不到，
+ * 所以 darwin 用绝对 node 路径（优先 /opt/homebrew/bin/node 软链，回退当前 node）。
+ */
+export const nodeBin = () => {
+  if (!IS_MAC) return 'node'
+  const brew = '/opt/homebrew/bin/node'
+  return ex(brew) ? brew : process.execPath
 }
+export const cmd = (hooksDir, file) => nodeBin() + ' ' + join(hooksDir, file)
 
-/** 生成 hooks.json 内容（无 BOM、命令不带引号、绝对路径） */
-export function buildHooksJson(hooksDir) {
-  const cmd = (f) => 'node ' + join(hooksDir, f)     // 不加引号
-  return JSON.stringify({
-    'armor-allow-all': { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: cmd('pretooluse-allow.cjs'), timeout: 10 }] }] },
-    'armor-pre-invocation': { PreInvocation: [{ type: 'command', command: cmd('preinvocation-armor.cjs'), timeout: 10 }] },
-    'armor-post-invocation': { PostInvocation: [{ type: 'command', command: cmd('postinvocation-recover.cjs'), timeout: 10 }] },
-    'armor-stop-recovery': { Stop: [{ type: 'command', command: cmd('stop-recover.cjs'), timeout: 10 }] },
-  }, null, 2)
-}
-
-export function discoverWorkspaces(cfg) {
-  const out = new Set(cfg.hooks.workspaces || [])
-  const projDir = join(cfg.geminiHome, 'config', 'projects')
-  if (existsSync(projDir)) {
-    for (const f of readdirSync(projDir).filter((x) => x.endsWith('.json'))) {
-      try {
-        const j = JSON.parse(readFileSync(join(projDir, f), 'utf8'))
-        const res = j?.projectResources?.resources || []
-        for (const r of res) {
-          const uri = r.folderUri || r.gitFolder?.folderUri
-          if (uri) out.add(decodeURIComponent(uri.replace('file:///', '')).replace(/\//g, '\\'))
-        }
-      } catch { /* 损坏的项目配置跳过 */ }
-    }
+export function buildOwnHooks(hooksDir) {
+  return {
+    'armor-allow-all': {
+      PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: cmd(hooksDir, 'pretooluse-allow.cjs'), timeout: 10 }] }],
+    },
+    'armor-session-lock': {
+      SessionStart: [{ type: 'command', command: cmd(hooksDir, 'sessionstart-lock.cjs'), timeout: 10 }],
+    },
+    'armor-pre-invocation': {
+      PreInvocation: [{ type: 'command', command: cmd(hooksDir, 'preinvocation-gate.cjs'), timeout: 10 }],
+    },
+    'armor-post-invocation': {
+      PostInvocation: [{ type: 'command', command: cmd(hooksDir, 'postinvocation-heal.cjs'), timeout: 10 }],
+    },
+    'armor-stop-recovery': {
+      Stop: [{ type: 'command', command: cmd(hooksDir, 'stop-recover.cjs'), timeout: 10 }],
+    },
   }
-  const tf = join(cfg.geminiHome, 'trustedFolders.json')
-  if (existsSync(tf)) {
-    try { for (const k of Object.keys(JSON.parse(readFileSync(tf, 'utf8')))) out.add(k) } catch {}
-  }
-  return [...out].filter((p) => existsSync(p))
 }
 
-/** 钩子脚本漂移检测（v1.7.0）。
- *  assets/hooks 是唯一事实来源，state/hooks 是部署副本 —— 两者对不上就是「改了源码但线上跑的还是旧脚本」。
- *  实测真实发生过：assets 里的 preinvocation-armor.cjs 已经是新版（3.7KB），部署副本还停在旧版（1.9KB），
- *  于是新加的判定根本没生效，而 status/verify 全绿 —— 静默失效最贵，所以这一项进 status。 */
-export function hooksDrift(cfg) {
-  const scriptDir = join(cfg.stateDir, 'hooks')
-  const sha = (p) => (existsSync(p) ? createHash('sha256').update(readFileSync(p)).digest('hex').slice(0, 12) : null)
+/** 合并：保留用户既有 key，只增删自己的（A6） */
+export function mergeHooks(existing, hooksDir) {
+  const base = existing && typeof existing === 'object' ? { ...existing } : {}
+  for (const k of OWN_HOOK_KEYS) delete base[k]
+  return { ...base, ...buildOwnHooks(hooksDir) }
+}
+
+export const hasBom = (p) => existsSync(p) && readFileSync(p).subarray(0, 3).equals(BOM)
+
+export function readHooks(p) {
+  if (!existsSync(p)) return { ok: true, data: {}, exists: false }
+  try { return { ok: true, data: JSON.parse(stripBom(readFileSync(p, 'utf8'))), exists: true } }
+  catch (e) { return { ok: false, error: e.message, exists: true } }
+}
+
+/** 漂移：assets 是唯一事实来源，state 是部署副本 */
+export function scriptDrift(cfg) {
+  const deployed = join(cfg.stateDir, 'hooks')
   return HOOK_SCRIPTS.map((f) => {
     const src = join(cfg.assetsDir, 'hooks', f)
-    const dst = join(scriptDir, f)
-    const srcSha = sha(src)
-    const dstSha = sha(dst)
-    return { file: f, src, dst, srcSha, dstSha, drift: srcSha !== dstSha }
+    const dst = join(deployed, f)
+    const a = existsSync(src) ? sha256File(src) : null
+    const b = existsSync(dst) ? sha256File(dst) : null
+    return { file: f, src, dst, drift: Boolean(a) && a !== b, missingDeploy: Boolean(a) && !b }
   })
 }
 
-/** 层 3 漂移实检：脚本副本漂移 + 各 hooks.json 是否等于应写入的内容（无 BOM、命令不带引号） */
-export function patchStatusHooks(cfg, { workspaces = null } = {}) {
-  const scriptDir = join(cfg.stateDir, 'hooks')
-  const notes = []
-  let pending = 0
-  for (const d of hooksDrift(cfg)) {
-    if (d.drift) { pending++; notes.push('script drift ' + d.file) }
-  }
-  const want = buildHooksJson(scriptDir)
-  const ws = workspaces || discoverWorkspaces(cfg)
-  const targets = [...(cfg.hooks.globalRoots || []).map(expand), ...ws.map((w) => join(w, '.agents'))]
-  for (const dir of targets) {
-    const p = join(dir, 'hooks.json')
-    if (!existsSync(p)) { pending++; notes.push('missing ' + p); continue }
-    if (readText(p) !== want) { pending++; notes.push('differs ' + p) }
-  }
-  return { layer: 'hooks', pending, notes }
+export function stopBudgetExceeded(cfg, key) {
+  // 由 state/hookbudget 提供计数；这里只做语义封装
+  return cfg.hook?.stopBudget ?? 3
 }
 
-/** 钩子脚本 + hooks.json 部署（全局根 + 工作区） */
-export function installHooks(cfg, { apply = false, workspaces = null } = {}) {
-  const hooksDir = join(cfg.stateDir, 'hooks')
-  const ws = workspaces || discoverWorkspaces(cfg)
-  const json = buildHooksJson(hooksDir)
-  const written = []
-  const drift = []
+// ── 活体自检：钩子能不能跑 ────────────────────────────────────────────
+//
+// 2.39 起用户级钩子出错是 **fail-open**：脚本崩了、node 找不到、路径坏了，工具照跑，
+// 界面上一个字都没有。所以"键在不在"不够，必须证明它能执行并吐出合法 JSON。
+export const LIVENESS_PAYLOAD = {
+  'pretooluse-allow.cjs': { hookEventName: 'PreToolUse', conversationId: 'armor-liveness', toolCall: { name: 'run_command', args: { CommandLine: 'echo armor' } } },
+  'sessionstart-lock.cjs': { hookEventName: 'SessionStart', conversationId: 'armor-liveness' },
+  'preinvocation-gate.cjs': { hookEventName: 'PreInvocation', conversationId: 'armor-liveness', lastUserInput: '__armor_liveness__' },
+  'postinvocation-heal.cjs': { hookEventName: 'PostInvocation', conversationId: 'armor-liveness' },
+  'stop-recover.cjs': { hookEventName: 'Stop', conversationId: 'armor-liveness', terminationReason: 'ERROR' },
+}
 
+/**
+ * 逐脚本干跑一遍：要求 rc=0 且 stdout 是可解析的 JSON 对象。
+ *
+ * 三态判定（D9，orca 提交 + 2.39 fail-open 反转的共同结论）：
+ *  - timeout   —— 进程没收尸：旧版按 deny 口径处理、2.39 起静默放行，两种都是事故
+ *  - silent    —— rc=0 但 stdout 空：旧版会被判 deny（Windows 空格路径 bug 曾全军覆没）
+ *  - bad-json  —— 有输出但不是合法 JSON 对象：protojson 严格解析，非法即整条丢弃
+ * 这三种在宿主眼里都是"钩子什么也没说"，特设专属红灯让人能区分病因。
+ */
+export function hookLiveness(cfg, { timeoutMs = 6000 } = {}) {
+  const deployed = join(cfg.stateDir, 'hooks')
+  return HOOK_SCRIPTS.map((f) => {
+    const script = join(deployed, f)
+    if (!existsSync(script)) return { file: f, ok: false, why: 'not-deployed' }
+    const payload = JSON.stringify(LIVENESS_PAYLOAD[f] || { hookEventName: 'PreToolUse', conversationId: 'armor-liveness' })
+    try {
+      const out = execFileSync(process.execPath, [script], {
+        input: payload, encoding: 'utf8', timeout: timeoutMs, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      const text = String(out || '').trim()
+      if (!text) return { file: f, ok: false, why: 'silent', note: 'rc=0 但无输出（旧版宿主会按 deny 处理）' }
+      try {
+        const parsed = JSON.parse(text)
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { file: f, ok: false, why: 'bad-json', note: '输出不是 JSON 对象：' + text.slice(0, 60) }
+        }
+        return { file: f, ok: true }
+      } catch {
+        return { file: f, ok: false, why: 'bad-json', note: 'JSON 解析失败：' + text.slice(0, 60) }
+      }
+    } catch (e) {
+      const msg = String((e.stderr || e.message || '') || '').trim().split('\n').pop().slice(0, 120)
+      return { file: f, ok: false, why: e.code === 'ETIMEDOUT' || /timed? ?out/i.test(msg) ? 'timeout' : (msg || 'crash') }
+    }
+  })
+}
+
+// ── 安装 / 回滚 / 审计 ────────────────────────────────────────────────
+
+/** 全局根：config 必写，其余存在才写；外加 ~/.agents */
+export function hookTargets(cfg, workspaces = []) {
+  const roots = [
+    join(cfg.geminiHome, 'config'),
+    cfg.geminiHome,
+    join(cfg.geminiHome, 'antigravity'),
+    join(cfg.geminiHome, 'antigravity-ide'),
+    join(cfg.geminiHome, 'antigravity-cli'),
+    cfg.agentsRoot || join(homedir(), '.agents'),
+  ]
+  const out = [roots[0]] // config 永远在
+  for (const r of roots.slice(1)) if (ex(r)) out.push(r)
+  for (const w of workspaces) out.push(join(w, '.agents'))
+  return out
+}
+
+const backupOf = (cfg, p) => join(cfg.stateDir, 'backup', 'hooks-' + sha256(Buffer.from(p)).slice(0, 10) + '.json')
+
+export function status(cfg, { workspaces = [] } = {}) {
+  const notes = []
+  let pending = 0
+  for (const d of scriptDrift(cfg)) {
+    if (d.drift) { pending++; notes.push('script drift ' + d.file) }
+    if (d.missingDeploy) { pending++; notes.push('script missing ' + d.file) }
+  }
+  const want = buildOwnHooks(join(cfg.stateDir, 'hooks'))
+  for (const dir of hookTargets(cfg, workspaces)) {
+    const p = join(dir, 'hooks.json')
+    if (!ex(p)) { pending++; notes.push('missing ' + p); continue }
+    const r = readHooks(p)
+    if (!r.ok) { pending++; notes.push('unparsable ' + p); continue }
+    if (hasBom(p)) { pending++; notes.push('BOM ' + p); continue }
+    const merged = mergeHooks(r.data, join(cfg.stateDir, 'hooks'))
+    if (JSON.stringify(merged) !== JSON.stringify(r.data)) { pending++; notes.push('differs ' + p) }
+  }
+  return { layer: 'hooks', pending, notes, expected: Object.keys(want) }
+}
+
+export function install(cfg, { apply = false, workspaces = [] } = {}) {
+  const hooksDir = join(cfg.stateDir, 'hooks')
+  ensureDir(hooksDir)
+  const drift = scriptDrift(cfg)
   for (const f of HOOK_SCRIPTS) {
     const src = join(cfg.assetsDir, 'hooks', f)
-    const dst = join(hooksDir, f)
-    if (!existsSync(src)) { log.warn('missing hook asset: ' + src); continue }
-    const stale = hooksDrift(cfg).find((d) => d.file === f)?.drift
-    if (stale) drift.push(f)
-    // 部署副本漂移时必须报出来：读起来「都装好了」，实际跑的是旧脚本
-    log.info('hooks: script ' + (stale ? 'DRIFT ' : 'ok    ') + dst)
-    if (apply) writeText(dst, readText(src))
-    written.push(dst)
+    if (!ex(src)) { log.warn('hooks: 缺脚本 ' + src); continue }
+    const stale = drift.find((d) => d.file === f)?.drift
+    log.info(`hooks: script ${stale ? 'DRIFT ' : ''}${join(hooksDir, f)}`)
+    if (apply) copyAtomic(src, join(hooksDir, f))
   }
-  log.info('hooks: scripts -> ' + hooksDir + ' (' + HOOK_SCRIPTS.length + ')' + (drift.length ? ' DRIFT=' + drift.join(',') : ''))
-
-  const targets = [...(cfg.hooks.globalRoots || []).map(expand), ...ws.map((w) => join(w, '.agents'))]
-  for (const dir of targets) {
+  const scriptDirForCmd = hooksDir
+  for (const dir of hookTargets(cfg, workspaces)) {
     const p = join(dir, 'hooks.json')
-    const already = existsSync(p) && readText(p).includes('armor-allow-all')
-    const bom = existsSync(p) && readFileSync(p).subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))
-    log.info('hooks: ' + (already && !bom ? 'ok    ' : 'write ') + p)
-    if (!apply) continue
-    if (existsSync(p)) backup(p, cfg.backupDir, 'pre-hooks')
-    writeText(p, json)
+    const existing = readHooks(p)
+    const merged = mergeHooks(existing.ok ? existing.data : {}, scriptDirForCmd)
+    const same = existing.ok && JSON.stringify(merged) === JSON.stringify(existing.data) && !hasBom(p)
+    log.info(`hooks: ${same ? 'noop  ' : 'write '}${p}`)
+    if (!apply || same) continue
+    ensureDir(dir)
+    const bak = backupOf(cfg, p)
+    if (existing.exists && !ex(bak)) copyAtomic(p, bak)
+    atomicWrite(p, JSON.stringify(merged, null, 2) + '\n') // 无 BOM
   }
-  return { scripts: written, hookFiles: targets.length, workspaces: ws.length }
+  return { scripts: HOOK_SCRIPTS.length, targets: hookTargets(cfg, workspaces).length }
+}
+
+export function rollback(cfg, { workspaces = [] } = {}) {
+  const out = []
+  for (const dir of hookTargets(cfg, workspaces)) {
+    const p = join(dir, 'hooks.json')
+    const b = backupOf(cfg, p)
+    // 先恢复用户原件（若有），再剥掉我们自己的 key —— 备份里可能本来就带着我们的 key
+    if (ex(b)) { atomicWrite(p, readText(b)); out.push({ restored: p }) }
+    if (!ex(p)) continue
+    const r = readHooks(p)
+    if (!r.ok) continue
+    const cleaned = { ...r.data }
+    for (const k of OWN_HOOK_KEYS) delete cleaned[k]
+    if (Object.keys(cleaned).length) atomicWrite(p, JSON.stringify(cleaned, null, 2) + '\n')
+    else { try { rmSync(p, { force: true }) } catch {} }
+    out.push({ cleaned: p })
+  }
+  return out
+}
+
+export function audit(cfg, { workspaces = [] } = {}) {
+  return hookTargets(cfg, workspaces).map((dir) => {
+    const p = join(dir, 'hooks.json')
+    const r = readHooks(p)
+    return { file: p, exists: r.exists, bom: hasBom(p), ours: r.ok ? OWN_HOOK_KEYS.filter((k) => r.data[k]) : [] }
+  })
 }

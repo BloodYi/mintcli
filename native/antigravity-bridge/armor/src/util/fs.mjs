@@ -1,74 +1,46 @@
-// 文件工具：BOM 安全读写、原子写、备份/还原、时间戳
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, renameSync, copyFileSync } from 'node:fs'
-import { dirname, join, basename } from 'node:path'
+// 文件工具：展开 ~、哈希、原子写、JSON、目录
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 
-export const BOM = Buffer.from([0xef, 0xbb, 0xbf])
-
-/** 展开 ~ / 反斜杠，返回绝对路径 */
-export function expand(p) {
-  if (!p) return p
-  let out = p
-  if (out.startsWith('~/') || out === '~') out = join(homedir(), out.slice(1))
-  return out
-}
+export const expand = (p) => String(p || '').replace(/^~(?=$|[\\/])/, homedir())
+export const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
+export const sha256File = (p) => sha256(readFileSync(p))
+export const sha16 = (buf) => sha256(buf).slice(0, 16)
 
 export function ensureDir(p) { mkdirSync(p, { recursive: true }); return p }
 
-/** 读文本并剥离 BOM —— Antigravity 的 JSON 解析器不认 BOM，这是本工程踩过的坑 */
-export function readText(p) {
-  const buf = readFileSync(p)
-  const body = buf.subarray(0, 3).equals(BOM) ? buf.subarray(3) : buf
-  return body.toString('utf8')
-}
+let tmpSeq = 0
+const tmpPathFor = (p) => join(dirname(p), `.${process.pid}.${Date.now()}.${++tmpSeq}.tmp`)
 
-export function hasBom(p) {
-  if (!existsSync(p)) return false
-  const buf = readFileSync(p)
-  return buf.subarray(0, 3).equals(BOM)
-}
-
-/** 原子写，永不写 BOM */
-export function writeText(p, text) {
+/** 原子写：临时文件 + rename（同目录，避免跨卷） */
+export function atomicWrite(p, data) {
   ensureDir(dirname(p))
-  const tmp = p + '.tmp-' + process.pid
-  writeFileSync(tmp, Buffer.from(text, 'utf8'))
-  renameSync(tmp, p)
+  const tmp = tmpPathFor(p)
+  writeFileSync(tmp, data)
+  try { renameSync(tmp, p) } catch (e) { try { rmSync(tmp, { force: true }) } catch {} ; throw e }
   return p
 }
 
-export function readJson(p) { return JSON.parse(readText(p)) }
+export function readText(p) { return readFileSync(p, 'utf8') }
+/** Windows 上 PS5.1 的 Set-Content 会带 BOM；JSON/文本一律先剥 BOM */
+export const stripBom = (t) => String(t).replace(/^\uFEFF/, '')
+export function readJson(p, fallback = null) {
+  try { return JSON.parse(stripBom(readFileSync(p, 'utf8'))) } catch { return fallback }
+}
+export function writeJson(p, obj) { return atomicWrite(p, JSON.stringify(obj, null, 2) + '\n') }
 
-export function backup(p, backupDir, tag = 'bak') {
-  if (!existsSync(p)) return null
-  ensureDir(backupDir)
-  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
-  const dest = join(backupDir, stamp + '-' + tag + '-' + basename(p).replace(/[^\w.-]/g, '_'))
-  copyFileSync(p, dest)
-  return dest
+export function copyAtomic(src, dst) {
+  ensureDir(dirname(dst))
+  const tmp = tmpPathFor(dst)
+  copyFileSync(src, tmp)
+  try { renameSync(tmp, dst) } catch (e) { try { rmSync(tmp, { force: true }) } catch {} ; throw e }
+  return dst
 }
 
-export function listBackups(backupDir, tag) {
-  if (!existsSync(backupDir)) return []
-  return readdirSync(backupDir)
-    .filter((f) => !tag || f.includes(tag))
-    .map((f) => ({ name: f, path: join(backupDir, f), mtime: statSync(join(backupDir, f)).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime)
-}
+export const exists = (p) => existsSync(p)
+export const abs = (root, rel) => resolve(root, rel)
 
-export function restore(from, to) {
-  copyFileSync(from, to)
-  return to
-}
-
-/** 从 CWD 向上找 repo 根（含 .git 的目录），用于工作区归属判断 */
-export function findRepoRoot(start = process.cwd()) {
-  let cur = start
-  for (let i = 0; i < 40; i++) {
-    if (existsSync(join(cur, '.git'))) return cur
-    const parent = dirname(cur)
-    if (parent === cur) return null
-    cur = parent
-  }
-  return null
-}
+/** 路径里带空格时给命令用（钩子命令不能加引号，所以只用于展示） */
+export const q = (p) => (/\s/.test(p) ? `"${p}"` : p)
